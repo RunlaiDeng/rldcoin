@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-T1Xg0L2g3Ulu4Qd013q/Q22tnF9Wkzl5GjXboC12/P4='; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Rldcoin 挖矿入门 · 离线演示</title>
+<style>
+:root{color-scheme:light; font-family:system-ui,-apple-system,sans-serif;color:#102335;background:#ecf4f6}
+*{box-sizing:border-box}
+body{margin:0;padding:clamp(20px,6vw,60px) 16px}
+main{max-width:540px;margin:auto;padding:clamp(18px,5vw,36px);background:#fff;border:1px solid #cadce4;border-radius:24px;box-shadow:0 16px 44px #17394b12}
+small{font-size:.9rem;color:#214560;font-weight:700}
+h1{font-size:clamp(1.8rem,6vw,2.4rem);margin:.5rem 0}
+h2{font-size:1.2rem;margin:0}
+p{line-height:1.5;color:#445e6d}
+output{display:block;font-size:1.45rem;font-weight:750;overflow-wrap:anywhere}
+.status{padding:18px;background:#eff6fa;border-radius:16px;margin:20px 0}
+button{font:inherit;min-height:44px;max-width:100%;border:1px solid #bdd0db;background:#fff;color:#16384b;border-radius:12px;padding:8px 13px;cursor:pointer}
+button:focus-visible{outline:3px solid #175c74;outline-offset:2px}
+button:disabled{opacity:.55;cursor:default}
+#primary{width:100%;background:#164857;color:white;font-weight:750;border-color:#164857}
+.controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+aside{margin-top:20px;color:#536a76;line-height:1.5;font-size:.9rem}
+</style>
+</head>
+<body><main>
+<small>RLDCOIN 研究夹具 · 不可交易</small>
+<h1>挖矿入门演示</h1>
+<p>三个动作：建立演示钱包、点开始、查看模拟确认。所有数值都是本页夹具，不产生代币。</p>
+<div id="wallet"></div>
+<section class="status" aria-live="polite">
+  <h2 id="status"></h2><p id="detail"></p>
+  <output id="balance" aria-label="模拟余额"></output>
+  <p id="history"></p>
+</section>
+<button id="primary"></button>
+<div class="controls">
+<button id="secondary" hidden>暂停演示</button>
+<button id="reject" hidden>模拟任务过期</button>
+<button id="offline">模拟失联</button>
+<button id="reset">清空演示</button>
+</div>
+<aside>无真实钱包、私钥、节点连接、后台工作或收益。此页面不保存状态；重载将重新开始。</aside>
+<noscript>需要启用 JavaScript 才可运行本地模拟。</noscript>
+</main><script>(() => {
+  "use strict";
+  const REWARD = 5_126_953_125_000_000_000_000n;
+  const ATOMS = 10n ** 24n;
+  const MAX_FIXTURES = 32;
+  const scope = "rld-offline-ui-fixture-v1";
+  const initial = () => ({
+    wallet: false, phase: "setup", beforeOffline: null, online: true, paused: false,
+    number: 0, paid: [], balance: 0n, alert: "", last: "",
+  });
+  const idOf = state => state.number ? "offline-mint-" + state.number : null;
+  const binding = state => ({ scope, id: idOf(state), owner: "offline-demo-wallet" });
+  const matches = (s, event) => s.number > 0 && event.scope === scope
+    && event.id === idOf(s) && event.owner === "offline-demo-wallet";
+
+  function dispatch(s, event) {
+    switch (event.type) {
+      case "wallet":
+        return s.phase === "setup" ? { ...s, wallet: true, phase: "ready" } : s;
+      case "start":
+        return s.online && s.wallet && s.number < MAX_FIXTURES
+          && ["ready", "credited", "rejected"].includes(s.phase)
+          ? { ...s, phase: "working", number: s.number + 1, paused: false, alert: "", last: "" } : s;
+      case "pause":
+        return s.online && s.phase === "working" && !s.paused ? { ...s, paused: true } : s;
+      case "resume":
+        return s.online && s.phase === "working" && s.paused ? { ...s, paused: false } : s;
+      case "found":
+        return s.online && s.phase === "working" && !s.paused && matches(s, event)
+          ? { ...s, phase: "found" } : s;
+      case "queue":
+        return s.online && s.phase === "found" && matches(s, event) ? { ...s, phase: "queued" } : s;
+      case "credit":
+        if (!s.online || s.phase !== "queued" || !matches(s, event)
+          || event.checkpoint !== "offline-checkpoint-" + s.number || event.atoms !== REWARD
+          || s.paid.includes(event.id)) return s;
+        return {
+          ...s, phase: "credited", paid: [...s.paid, event.id],
+          balance: s.balance + REWARD, last: event.checkpoint,
+        };
+      case "reject":
+        return s.online && s.phase === "queued" && matches(s, event)
+          ? { ...s, phase: "rejected", alert: "演示任务已过期，未入账。" } : s;
+      case "disconnect":
+        return s.online && s.wallet ? { ...s, online: false, beforeOffline: s.phase, phase: "unknown" } : s;
+      case "reconnect":
+        return !s.online && s.beforeOffline
+          ? { ...s, online: true, phase: s.beforeOffline, beforeOffline: null } : s;
+      case "reset":
+        return initial();
+      default:
+        return s;
+    }
+  }
+
+  function displayAtoms(n) {
+    const fraction = String(n % ATOMS).padStart(24, "0").replace(/0+$/, "");
+    return String(n / ATOMS) + (fraction ? "." + fraction : "");
+  }
+
+  const labels = {
+    setup: ["创建演示钱包", "不生成私钥，不连接节点。"],
+    ready: ["准备就绪", "点开始体验一轮。"],
+    working: ["模拟查找工作", "本演示不执行 CPU 挖矿。"],
+    found: ["模拟发现工作", "仅找到候选，未提交，未入账。"],
+    queued: ["模拟已入队", "等待检查点认证。入队不等于入账。"],
+    credited: ["模拟已认证入账", "只统计对应检查点的演示余额。"],
+    rejected: ["模拟已过期", "本轮并未获得奖励。"],
+    unknown: ["状态未知", "暂时无法确认，历史余额不代表当前余额。"],
+  };
+  function primary(s) {
+    if (!s.online) return ["重新模拟查询", "reconnect"];
+    switch (s.phase) {
+      case "setup": return ["建演示钱包", "wallet"];
+      case "ready": case "credited": case "rejected":
+        return s.number < MAX_FIXTURES ? ["开始演示挖矿", "start"] : ["清空演示", "reset"];
+      case "working": return s.paused ? ["继续演示", "resume"] : ["模拟找到解", "found"];
+      case "found": return ["模拟提交", "queue"];
+      case "queued": return ["模拟收到认证", "credit"];
+    }
+  }
+  function fixtureEvent(s, type) {
+    return { ...binding(s), type, atoms: REWARD, checkpoint: "offline-checkpoint-" + s.number };
+  }
+  if (typeof globalThis.__rldOfflineDemoTestHook === "function") {
+    globalThis.__rldOfflineDemoTestHook({ initial, dispatch, primary, fixtureEvent, displayAtoms, REWARD });
+  }
+
+  if (typeof document === "undefined") return;
+  let state = initial();
+  const byId = id => document.getElementById(id);
+  const main = byId("primary");
+  const secondary = byId("secondary");
+  const reject = byId("reject");
+  const reset = byId("reset");
+  function update(event) { state = dispatch(state, event); render(); }
+  function render() {
+    const [headline, note] = labels[state.phase];
+    byId("status").textContent = state.paused && state.phase === "working" ? "演示已暂停" : headline;
+    byId("detail").textContent = state.alert || note;
+    byId("balance").textContent = state.online ? displayAtoms(state.balance) + " 演示 RLD" : "未知";
+    byId("history").textContent = state.online
+      ? (state.last ? "最近认证演示检查点：" + state.last : "尚无模拟检查点")
+      : "上次模拟认证余额：" + displayAtoms(state.balance) + "（仅历史）";
+    byId("wallet").textContent = state.wallet ? "演示钱包 · 本页有效" : "尚未建立演示钱包";
+    main.textContent = primary(state)[0];
+    secondary.hidden = !state.online || state.phase !== "working" || state.paused;
+    reject.hidden = state.phase !== "queued";
+    byId("offline").disabled = !state.online || !state.wallet;
+  }
+  main.addEventListener("click", () => update(fixtureEvent(state, primary(state)[1])));
+  secondary.addEventListener("click", () => update({ type: "pause" }));
+  reject.addEventListener("click", () => update(fixtureEvent(state, "reject")));
+  byId("offline").addEventListener("click", () => update({ type: "disconnect" }));
+  reset.addEventListener("click", () => update({ type: "reset" }));
+  render();
+})();
+</script></body></html>

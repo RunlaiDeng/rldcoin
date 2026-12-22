@@ -21,3 +21,11 @@ python3 -B issuance_fixture.py
 After fetching the public samples and pinned dependencies, all probe/model steps run offline. Do not feed private or production wallet material into this directory. No input creates keys, attempts Argon2 work, calls an RPC, runs consensus, sends transactions, credits real RLD or changes issuance. The Python fixture uses hypothetical participant rates, a synthetic stale schedule and one contiguous issuance-root fixture. It is not a ledger or economics forecast.
 
 See [evidence](../../docs/roadmap/evidence/PQ_AND_MINING_OFFLINE_2026-12-22.zh-CN.md) and the linked launch gates.
+
+## Versioned strict authorization and offline onboarding
+
+The independent `src/strict_auth.rs` hosts one purpose-scoped CBOR/PQ wire *test prototype* and accepts only a trusted expected statement plus a registry of locally approved public keys. It is neither the RLD wire format nor a signer, wallet, node or verifier product. Test-only signing uses deliberate, public deterministic fixture seeds; never use them for any live purpose.
+
+Download and open `client/mining-demo.html` to walk through a simulated reward. The page does no networking, mining, payment, key generation or persistence. Tests check its CSP and browser-button logic using a DOM stub: `node --test client/mining-demo.test.mjs`. A real system install and screen check are unverified.
+
+[Versioned format and UX evidence](../../docs/roadmap/evidence/PQ_AUTH_AND_MINING_UI_2026-12-22.zh-CN.md).

@@ -120,3 +120,6 @@ mod tests {
             started.elapsed());
     }
 }
+
+#[cfg(test)]
+mod strict_auth;

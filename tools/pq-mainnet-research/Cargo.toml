@@ -10,3 +10,5 @@ publish = false
 
 [dev-dependencies]
 libcrux-ml-dsa = { version = "=0.0.13", default-features = false, features = ["mldsa65"] }
+minicbor = { version = "=0.25.1", features = ["std"] }
+sha2 = "=0.10.9"
