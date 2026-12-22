@@ -1930,6 +1930,7 @@ name = "rld-guest-parity"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "bincode",
  "risc0-binfmt",
  "risc0-zkos-v1compat",
  "risc0-zkvm",
