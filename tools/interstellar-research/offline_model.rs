@@ -13,6 +13,8 @@ enum Reject {
     NotAuthorized,
     OrderLimit,
     PeriodLimit,
+    StalePeriodOpening,
+    SkippedPeriodOpening,
     ReinvestmentLimit,
     InsufficientFunds,
     Conflict,
@@ -100,6 +102,14 @@ struct ReinvestmentApproval {
     cap: Amount,
 }
 
+// A modeled local account's already-authorized period-opening fact, not an
+// authenticated message, a clock tick, or the suggestion of an AI agent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PeriodOpening {
+    period: u64,
+    reinvestment: Option<ReinvestmentApproval>,
+}
+
 fn reinvestment_cap(
     prior_net_income: Amount,
     approval: Option<ReinvestmentApproval>,
@@ -158,6 +168,7 @@ struct OperatingBook {
     total: Amount,
     protected: Amount,
     period: u64,
+    last_opening: Option<PeriodOpening>,
     reserved: Amount,
     period_used: Amount,
     reinvestment_cap: Amount,
@@ -181,6 +192,7 @@ impl OperatingBook {
             total,
             protected,
             period: 0,
+            last_opening: None,
             reserved: 0,
             period_used: 0,
             reinvestment_cap: 0,
@@ -348,18 +360,34 @@ impl OperatingBook {
         Ok(Effect::Applied)
     }
 
-    fn begin_next_period(&mut self, approval: Option<ReinvestmentApproval>) -> ModelResult<()> {
-        let period = self.period.checked_add(1).ok_or(Reject::Overflow)?;
-        let cap = reinvestment_cap(self.period_net_income, approval)?;
+    fn apply_local_period_opening(&mut self, opening: PeriodOpening) -> ModelResult<Effect> {
+        if opening.period == 0 || opening.period < self.period {
+            return Err(Reject::StalePeriodOpening);
+        }
+        if opening.period == self.period {
+            return if self.last_opening == Some(opening) {
+                Ok(Effect::AlreadyApplied)
+            } else {
+                Err(Reject::Conflict)
+            };
+        }
+        let next = self.period.checked_add(1).ok_or(Reject::Overflow)?;
+        if opening.period != next {
+            return Err(Reject::SkippedPeriodOpening);
+        }
+        // Check before mutation; a conflicting/replayed opening cannot reset
+        // actually used authorization or net income gathered in this period.
+        let cap = reinvestment_cap(self.period_net_income, opening.reinvestment)?;
         let pending_reinvestment = self.entries.values()
             .filter(|e| e.state != OrderState::Settled && e.order.funding == Funding::Reinvestment)
             .try_fold(0, |sum, entry| add(sum, entry.order.total()?))?;
-        self.period = period;
+        self.period = next;
+        self.last_opening = Some(opening);
         self.period_used = self.reserved;
         self.reinvestment_used = pending_reinvestment;
         self.reinvestment_cap = cap;
         self.period_net_income = 0;
-        Ok(())
+        Ok(Effect::Applied)
     }
 }
 
@@ -742,9 +770,10 @@ mod tests {
         let mut on = off.clone();
         let first = order("first", "equipment-shop", Purpose::Equipment, q(2), 0);
         let second = order("second", "equipment-shop", Purpose::Equipment, q(1) - 1, 1);
-        off.begin_next_period(None).unwrap();
+        assert_eq!(off.apply_local_period_opening(PeriodOpening { period: 1, reinvestment: None }), Ok(Effect::Applied));
         assert_eq!(off.reserve_suggestion(first.clone()), Err(Reject::ReinvestmentLimit));
-        on.begin_next_period(Some(ReinvestmentApproval { basis_points: 2500, cap: q(5) })).unwrap();
+        let grant = ReinvestmentApproval { basis_points: 2500, cap: q(5) };
+        assert_eq!(on.apply_local_period_opening(PeriodOpening { period: 1, reinvestment: Some(grant) }), Ok(Effect::Applied));
         assert_eq!(on.snapshot().unwrap().reinvestment_remaining, q(3));
         on.reserve_suggestion(first.clone()).unwrap();
         on.reserve_suggestion(second.clone()).unwrap();
@@ -763,7 +792,7 @@ mod tests {
     #[test]
     fn a_pending_order_survives_a_period_boundary_without_double_charge() {
         let (mut book, order) = d02_fixture();
-        book.begin_next_period(None).unwrap();
+        assert_eq!(book.apply_local_period_opening(PeriodOpening { period: 1, reinvestment: None }), Ok(Effect::Applied));
         assert_eq!(book.snapshot().unwrap().authorization_remaining, q(30));
         assert_eq!(book.reserved, q(20));
         book.record_accepted_terms(&order).unwrap();
@@ -771,6 +800,71 @@ mod tests {
         assert_eq!(book.snapshot().unwrap().authorization_remaining, q(30));
         assert_eq!(book.reserved, 0);
         assert_eq!(book.total, q(50));
+    }
+
+    fn proportional_opening(period: u64) -> PeriodOpening {
+        PeriodOpening { period, reinvestment: Some(ReinvestmentApproval { basis_points: 2500, cap: q(5) }) }
+    }
+
+    #[test]
+    fn d04_repeated_opening_does_not_reopen_used_budget_or_erase_reinvestment() {
+        let mut book = d03_fixture();
+        let opening = proportional_opening(1);
+        assert_eq!(book.apply_local_period_opening(opening), Ok(Effect::Applied));
+        let gear=order("normal-gear", "equipment-shop", Purpose::Equipment, q(1), 0);
+        assert_eq!(book.reserve_suggestion(gear.clone()), Ok(Effect::Applied));
+        assert_eq!(book.record_accepted_terms(&gear), Ok(Effect::Applied));
+        assert_eq!(book.settle_confirmed(&gear), Ok(Effect::Applied));
+        let before = book.clone();
+        let available = book.snapshot().unwrap();
+        assert_eq!((book.period, available.authorization_remaining, available.reinvestment_remaining), (1, q(49), q(2)));
+        assert_eq!(book.apply_local_period_opening(opening), Ok(Effect::AlreadyApplied));
+        assert_eq!(book, before);
+        println!("fixed same replay: period={}, authorization={}, reinvestment={}",book.period,
+                 available.authorization_remaining/ATOMS_PER_RLD,available.reinvestment_remaining/ATOMS_PER_RLD);
+    }
+
+    #[test]
+    fn d07_model_refuses_conflicting_unsequenced_or_late_openings() {
+        let mut book = d03_fixture();
+        assert_eq!(book.apply_local_period_opening(proportional_opening(1)), Ok(Effect::Applied));
+        let before = book.clone();
+        assert_eq!(book.apply_local_period_opening(PeriodOpening { period:1, reinvestment:None }), Err(Reject::Conflict));
+        assert_eq!(book.apply_local_period_opening(proportional_opening(3)), Err(Reject::SkippedPeriodOpening));
+        assert_eq!(book.apply_local_period_opening(proportional_opening(0)), Err(Reject::StalePeriodOpening));
+        assert_eq!(book.apply_local_period_opening(PeriodOpening { period:2,
+            reinvestment:Some(ReinvestmentApproval { basis_points:10_001,cap:q(5) }) }), Err(Reject::Invalid));
+        assert_eq!(book, before);
+        assert_eq!(book.apply_local_period_opening(PeriodOpening { period:2,reinvestment:None }), Ok(Effect::Applied));
+        let current = book.clone();
+        assert_eq!(book.apply_local_period_opening(proportional_opening(1)), Err(Reject::StalePeriodOpening));
+        assert_eq!(book, current);
+    }
+
+    #[test]
+    fn d07_model_pending_obligation_and_current_net_receipt_survive_retry() {
+        let mut book = d03_fixture();
+        let opened = proportional_opening(1);
+        assert_eq!(book.apply_local_period_opening(opened), Ok(Effect::Applied));
+        let equipment=order("held-gear", "equipment-shop", Purpose::Equipment, q(1), 0);
+        assert_eq!(book.reserve_suggestion(equipment.clone()), Ok(Effect::Applied));
+        assert_eq!(book.record_accepted_terms(&equipment), Ok(Effect::Applied));
+        assert_eq!(book.issue_invoice("current-service",q(4)), Ok(Effect::Applied));
+        assert_eq!(book.record_confirmed_net_receipt("current-service",q(4)), Ok(Effect::Applied));
+        let before=book.clone();
+        assert_eq!((before.period_net_income,before.reserved,before.total), (q(4),q(1),q(66)));
+        assert_eq!(book.apply_local_period_opening(opened), Ok(Effect::AlreadyApplied));
+        assert_eq!(book, before);
+        assert_eq!(book.apply_local_period_opening(proportional_opening(2)), Ok(Effect::Applied));
+        let current=book.clone();
+        let snapshot=current.snapshot().unwrap();
+        assert_eq!((current.period,current.reinvestment_cap,snapshot.reserved,snapshot.reinvestment_remaining),
+                   (2,q(1),q(1),0));
+        assert_eq!(book.apply_local_period_opening(opened), Err(Reject::StalePeriodOpening));
+        assert_eq!(book, current);
+        assert_eq!(book.settle_confirmed(&equipment), Ok(Effect::Applied));
+        assert_eq!(book.settle_confirmed(&equipment), Ok(Effect::AlreadyApplied));
+        assert_eq!((book.total,book.reserved,book.snapshot().unwrap().authorization_remaining),(q(65),0,q(49)));
     }
 
     #[test]
