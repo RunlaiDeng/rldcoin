@@ -1,0 +1,12 @@
+[package]
+name = "rld-pq-research-tests"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.98"
+publish = false
+
+# Keep this isolated from the node and proof workspaces.
+[workspace]
+
+[dev-dependencies]
+libcrux-ml-dsa = { version = "=0.0.13", default-features = false, features = ["mldsa65"] }
