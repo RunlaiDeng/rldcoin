@@ -288,3 +288,96 @@ fn dedicated_research_profile_and_budget_are_enforced() {
     oversized.authorizations[0].signatures = vec![op.authorizations[0].signatures[0].clone(); MAX_TOTAL_SIGS+1];
     fail(c.execute(oversized), "research transfer size");
 }
+
+// Multiplicity fixtures exercise the real LocalTransfer state path, not a mock verifier.
+fn set_input_ids(op: &mut Operation, mut ids: Vec<Id>) {
+    ids.sort_unstable();
+    let Command::LocalTransfer { inputs, .. } = &mut op.command else {
+        panic!("only transfer fixtures");
+    };
+    *inputs = ids;
+}
+fn add_input(c: &mut Case, id: Id, owner: &Owner, amount: u128) {
+    c.state.outputs.insert(Output {
+        id, owner: owner.clone(), home: c.state.domain, components: components(c.cover, amount),
+    }).unwrap();
+    c.state.minted = c.state.minted.add(Amount(amount)).unwrap();
+}
+fn emit_multiplicity(c: &Case, name: &str, op: Operation, accept: bool) {
+    let req = codec::encode(&FixtureRequest {
+        currency: c.currency.clone(), state: c.state.clone(), predecessor: c.predecessor,
+        batch: Batch { operations: vec![op] },
+    });
+    let result = execute_fixture(&req);
+    assert_eq!(result.is_ok(), accept, "{name}: {result:?}");
+    if let Ok(dir) = std::env::var("RLD_PQ_MULTIPLICITY_OUTPUT") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::write(dir.join(format!("{name}.cbor")), req).unwrap();
+        if let Ok(journal) = result {
+            std::fs::write(dir.join(format!("{name}.journal")), journal).unwrap();
+        }
+    }
+}
+#[test]
+fn multiplicity_four_inputs_one_two_of_three_policy_and_duplicate_input() {
+    let mut c = case();
+    let payer = c.state.outputs.get(c.input).unwrap().unwrap().owner;
+    let mut ids = vec![c.input];
+    for tag in ["same-owner-extra-1", "same-owner-extra-2", "same-owner-extra-3"] {
+        let id = marker(tag);
+        add_input(&mut c,id,&payer,100);
+        ids.push(id);
+    }
+    let mut op = c.operation(c.input,&c.recipient,397,31);
+    set_input_ids(&mut op,ids.clone());
+    sign(&c.state,c.predecessor,&mut op,&payer,&[&c.sender_keys[0],&c.sender_keys[1]]);
+    let out_id = hash("RLD-OUTPUT-ID", op.currency, &(op.id(), 0u32));
+    let (after,_) = c.execute(op.clone()).unwrap();
+    for old in &ids {
+        assert!(after.outputs.get(*old).unwrap().is_none());
+    }
+    assert_eq!(after.outputs.get(out_id).unwrap().unwrap().components,components(c.cover,397));
+    assert_eq!(after.minted, c.state.minted);
+    let mut duplicate = op.clone();
+    set_input_ids(&mut duplicate,vec![ids[0],ids[0],ids[1],ids[2]]);
+    sign(&c.state,c.predecessor,&mut duplicate,&payer,&[&c.sender_keys[0],&c.sender_keys[1]]);
+    fail(c.execute(duplicate.clone()),"research transfer size, identity or order");
+    emit_multiplicity(&c,"four-input-same-owner",op,true);
+    emit_multiplicity(&c,"duplicate-input",duplicate,false);
+}
+#[test]
+fn multiplicity_mixed_owners_cannot_reuse_authorizations() {
+    let mut c = case();
+    let payer = owner(c.state.currency,1,&[&c.sender_keys[0]]);
+    let second_owner = c.recipient.clone();
+    let mut first = c.state.outputs.remove(c.input).unwrap().unwrap();
+    first.owner=payer.clone();
+    c.state.outputs.insert(first).unwrap();
+    let second = marker("different-owner-extra");
+    add_input(&mut c,second,&second_owner,100);
+    let mut op=c.operation(c.input,&c.service,197,32);
+    set_input_ids(&mut op,vec![c.input,second]);
+    sign(&c.state,c.predecessor,&mut op,&payer,&[&c.sender_keys[0]]);
+    let payer_rows=std::mem::take(&mut op.authorizations);
+    sign(&c.state,c.predecessor,&mut op,&second_owner,&[&c.recipient_key]);
+    op.authorizations.extend(payer_rows);
+    let currency=op.currency;
+    op.authorizations.sort_by_key(|row|row.owner.id(currency));
+    assert_eq!(op.authorizations.len(),2);
+    assert_ne!(payer, second_owner);
+    let mut missing=op.clone();
+    missing.authorizations.retain(|row|row.owner==payer);
+    fail(c.execute(missing.clone()),"unexpected owner rows");
+    let mut copied=op.clone();
+    let other=copied.authorizations.iter().find(|row|row.owner==payer).unwrap().signatures[0].clone();
+    copied.authorizations.iter_mut().find(|row|row.owner==second_owner).unwrap().signatures[0]=other;
+    fail(c.execute(copied.clone()),"PQ owner key commitment");
+    let mut different_op=op.clone();
+    different_op.nonce=marker("same-inputs-altered-operation");
+    fail(c.execute(different_op.clone()),"authorization invalid");
+    emit_multiplicity(&c,"mixed-owners",op,true);
+    emit_multiplicity(&c,"missing-owner",missing,false);
+    emit_multiplicity(&c,"copied-owner-signature",copied,false);
+    emit_multiplicity(&c,"different-operation",different_op,false);
+}
+

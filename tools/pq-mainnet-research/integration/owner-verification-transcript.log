@@ -1,0 +1,120 @@
+==== baseline-four-input ====
+Error: isolated r0vm execution
+
+Caused by:
+    Session limit exceeded: 15000000 >= 15000000
+
+==== host-test ====
+Compiling rld-protocol v0.1.0 (<isolated-workspace>/multiplicity/host-fixed/crates/protocol)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.59s
+     Running unittests src/lib.rs (<isolated-workspace>/targets/host/debug/deps/rld_protocol-ce3dfeaecfc88145)
+
+running 8 tests
+test pq_transfer::tests::dedicated_research_profile_and_budget_are_enforced ... ok
+test pq_transfer::tests::canonical_fixture_wire_uses_same_guest_entry_function ... ok
+test pq_transfer::tests::native_execution_applies_payment_then_spends_the_exact_received_output ... ok
+test pq_transfer::tests::multiplicity_mixed_owners_cannot_reuse_authorizations ... ok
+test pq_transfer::tests::original_conservation_and_archival_fee_requirements_are_not_bypassed ... ok
+test pq_transfer::tests::threshold_duplicate_wrong_purpose_and_legacy_owner_fail_closed ... ok
+test pq_transfer::tests::wrong_domain_wrong_prestate_wrong_operation_and_replays_reject ... ok
+test pq_transfer::tests::multiplicity_four_inputs_one_two_of_three_policy_and_duplicate_input ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+
+==== fixed-fixture-hashes ====
+06546039d35a823c980f82c2226343576188212f8e072abaceccd0382878dd25  copied-owner-signature.cbor
+c57e2242a8efe30436fad9605845b97d8c5c7a3cb0b1fac7a0a8716fef682e97  different-operation.cbor
+9241e729f3cf994c6785289329e74b83300698440aa68047863ddad759ad140e  duplicate-input.cbor
+81705b4576fd1babd01598a89be6690e0c092455a8211300230f57ada506422e  four-input-same-owner.cbor
+013ae2dc55d9e4b5b688f7d5b938c59eab1286dc5b95b9394f1e5dfb6fd2d8a6  missing-owner.cbor
+9e73e4f8c3934c9dbf60846f4515d291c126fa4b8a30fb2f92289254ef6be308  mixed-owners.cbor
+b430023e7863fb82d81f2ca1cd3624f55bd3f2d1e546bfdf1885159ad5eb7cd0  four-input-same-owner.journal
+c1c95e73e1efe350dad2eab788f00e90c6b377038092d444d4b2122de4ba0638  mixed-owners.journal
+
+==== old-fixture-compare ====
+request.cbor: OK
+expected-journal.cbor: OK
+respend.cbor: OK
+expected-respend-journal.cbor: OK
+wrong-suite.cbor: OK
+bad-signature.cbor: OK
+threshold.cbor: OK
+wrong-predecessor.cbor: OK
+expected-reject.bin: OK
+
+==== new-fixture-compare ====
+copied-owner-signature.cbor: OK
+different-operation.cbor: OK
+duplicate-input.cbor: OK
+four-input-same-owner.cbor: OK
+missing-owner.cbor: OK
+mixed-owners.cbor: OK
+four-input-same-owner.journal: OK
+mixed-owners.journal: OK
+
+==== fixed-build ====
+<isolated-workspace>/toolchains/guest/lib/rustlib/riscv32im-risc0-zkvm-elf/lib
+   Compiling rld-protocol v0.1.0 (<isolated-workspace>/multiplicity/guest-fixed/crates/protocol)
+warning: unused import: `Absence`
+ --> crates/protocol/src/utxo.rs:5:14
+  |
+5 |     merkle::{Absence, Entry, Membership},
+  |              ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` on by default
+
+warning: unused import: `Context`
+  --> crates/protocol/src/utxo.rs:10:14
+   |
+10 | use anyhow::{Context, Result, ensure};
+   |              ^^^^^^^
+
+warning: unused import: `Context`
+ --> crates/protocol/src/mutable.rs:8:14
+  |
+8 | use anyhow::{Context, Result, ensure};
+  |              ^^^^^^^
+
+warning: `rld-protocol` (lib) generated 3 warnings (run `cargo fix --lib -p rld-protocol` to apply 3 suggestions)
+    Finished `release` profile [optimized] target(s) in 50.40s
+
+==== image-sha256 ====
+ff005e6ae06024a0e3d94b5b071445a66a0b3f8ae306010b625d07a7ac0f0bd1  ../pq-guest-dedup.elf
+8985d96692eaa7f7bd1f81f4ce62589c725c47d29e5583b3dfa44652d426fd1d  program.bin
+7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921  kernel.elf
+
+==== four-input-same-owner ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=10791457 segments=13 bytes=257
+
+==== mixed-owners ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=10704001 segments=12 bytes=257
+
+==== duplicate-input ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=518612 segments=1 bytes=36
+
+==== missing-owner ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=434489 segments=1 bytes=36
+
+==== copied-owner-signature ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=5493896 segments=7 bytes=36
+
+==== different-operation ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=5453494 segments=7 bytes=36
+
+==== request ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=10635879 segments=12 bytes=257
+
+==== respend ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=6203238 segments=8 bytes=257
+
+==== wrong-suite ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=966346 segments=2 bytes=36
+
+==== bad-signature ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=1036920 segments=2 bytes=36
+
+==== threshold ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=861258 segments=2 bytes=36
+
+==== wrong-predecessor ====
+EXACT_GUEST_HOST_JOURNAL_MATCH cycles=5411252 segments=7 bytes=36

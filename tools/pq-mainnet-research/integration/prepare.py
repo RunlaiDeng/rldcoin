@@ -11,6 +11,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--destination", required=True, type=pathlib.Path)
 parser.add_argument("--lock-profile", choices=("host", "guest"), default="host")
 parser.add_argument("--accelerate-sha256", action="store_true", help="use official full SHA-256 guest acceleration in the research copy")
+parser.add_argument("--dedup-owner-verification", action="store_true", help="cache complete successful owner checks only within one isolated local operation")
 args = parser.parse_args()
 repo, dst = here.parents[2], args.destination.resolve()
 if dst.exists() or dst.is_relative_to(repo):
@@ -88,6 +89,24 @@ s = replace_once(s,
                     crate::pq_transfer::authorize(owner, op, self, committed_prestate, research_predecessor))?;
                 ensure!(
                     !outputs.is_empty() && outputs.len() + fees.len() <= 64,""")
+if args.dedup_owner_verification:
+    s = replace_once(s, "authorize: impl Fn(&Owner) -> Result<()>", "mut authorize: impl FnMut(&Owner) -> Result<()>")
+    s = replace_once(s, """                let values = self.input_parts_with(inputs, |owner|
+                    crate::pq_transfer::authorize(owner, op, self, committed_prestate, research_predecessor))?;""",
+"""                // Cache only successful complete checks in this one operation.
+                // The closure's signed operation, domain, pre-state, predecessor
+                // and sequence cannot change during input validation. Cache keys
+                // use full Owner equality, not a caller's key or signature IDs.
+                let mut fully_checked_owners: Vec<Owner> = Vec::new();
+                let values = self.input_parts_with(inputs, |owner| {
+                    if !fully_checked_owners.contains(owner) {
+                        crate::pq_transfer::authorize(
+                            owner, op, self, committed_prestate, research_predecessor,
+                        )?;
+                        fully_checked_owners.push(owner.clone());
+                    }
+                    Ok(())
+                })?;""")
 state.write_text(s)
 if args.accelerate_sha256:
     codec = protocol / "src/codec.rs"

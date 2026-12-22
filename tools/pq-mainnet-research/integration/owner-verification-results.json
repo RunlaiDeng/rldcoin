@@ -1,0 +1,138 @@
+{
+  "scope": "Isolated synthetic local-transfer guest execute-only; no proof or network",
+  "host_passed": 8,
+  "guest_matched": 12,
+  "guest_cycle_cap": 15000000,
+  "baseline": {
+    "guest_elf_sha256": "23d619ff34c9959247ce75d0b02c76a728ae25163946706ed47a4676b1d4163a",
+    "fixture": "four-input-same-owner",
+    "outcome": "session-exhausted-no-journal"
+  },
+  "fixed_guest_elf_sha256": "ff005e6ae06024a0e3d94b5b071445a66a0b3f8ae306010b625d07a7ac0f0bd1",
+  "fixed_program_sha256": "8985d96692eaa7f7bd1f81f4ce62589c725c47d29e5583b3dfa44652d426fd1d",
+  "fixed_kernel_sha256": "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921",
+  "fixed_research_image_id": "c9debcdfe8f129463748c4af6ac2eb3d4a8e0f3afcfbaa6d23c741bc58ed5b1a",
+  "guest_lock_sha256": "a719f0845556a6f66c13cdc1a6cc1e71c9e049e02a1aa1845bdaf5d6afb07ab7",
+  "cases": [
+    {
+      "fixture": "four-input-same-owner",
+      "input_sha256": "81705b4576fd1babd01598a89be6690e0c092455a8211300230f57ada506422e",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "b430023e7863fb82d81f2ca1cd3624f55bd3f2d1e546bfdf1885159ad5eb7cd0",
+      "guest_user_cycles": 10791457,
+      "guest_segments": 13,
+      "journal_bytes": 257,
+      "expected_semantics": "accept"
+    },
+    {
+      "fixture": "mixed-owners",
+      "input_sha256": "9e73e4f8c3934c9dbf60846f4515d291c126fa4b8a30fb2f92289254ef6be308",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "c1c95e73e1efe350dad2eab788f00e90c6b377038092d444d4b2122de4ba0638",
+      "guest_user_cycles": 10704001,
+      "guest_segments": 12,
+      "journal_bytes": 257,
+      "expected_semantics": "accept"
+    },
+    {
+      "fixture": "duplicate-input",
+      "input_sha256": "9241e729f3cf994c6785289329e74b83300698440aa68047863ddad759ad140e",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_user_cycles": 518612,
+      "guest_segments": 1,
+      "journal_bytes": 36,
+      "expected_semantics": "reject"
+    },
+    {
+      "fixture": "missing-owner",
+      "input_sha256": "013ae2dc55d9e4b5b688f7d5b938c59eab1286dc5b95b9394f1e5dfb6fd2d8a6",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_user_cycles": 434489,
+      "guest_segments": 1,
+      "journal_bytes": 36,
+      "expected_semantics": "reject"
+    },
+    {
+      "fixture": "copied-owner-signature",
+      "input_sha256": "06546039d35a823c980f82c2226343576188212f8e072abaceccd0382878dd25",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_user_cycles": 5493896,
+      "guest_segments": 7,
+      "journal_bytes": 36,
+      "expected_semantics": "reject"
+    },
+    {
+      "fixture": "different-operation",
+      "input_sha256": "c57e2242a8efe30436fad9605845b97d8c5c7a3cb0b1fac7a0a8716fef682e97",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_user_cycles": 5453494,
+      "guest_segments": 7,
+      "journal_bytes": 36,
+      "expected_semantics": "reject"
+    },
+    {
+      "fixture": "request",
+      "input_sha256": "85fcb0d3afc3e301fc6ec74c498bce85b5fcece419159ea68d2bf888aae2a987",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "53d5c7712eb166c3507101e8291925a46cbb4bf80528930cf7c89b27f5eb4623",
+      "guest_user_cycles": 10635879,
+      "guest_segments": 12,
+      "journal_bytes": 257,
+      "expected_semantics": "accept"
+    },
+    {
+      "fixture": "respend",
+      "input_sha256": "37afc784c2867eff929c7675b6903f026f71a3637485f3c5b5f4d618b48bd601",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "b7b1ea5e5529a65318e9e4323ec7bf70ae0d40e0937a7030025775fbac3db237",
+      "guest_user_cycles": 6203238,
+      "guest_segments": 8,
+      "journal_bytes": 257,
+      "expected_semantics": "accept"
+    },
+    {
+      "fixture": "wrong-suite",
+      "input_sha256": "278399a8d3023e1153c90b4daf4225e4ef6d2b55b10fc885bf6d33be5cfd48cb",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_user_cycles": 966346,
+      "guest_segments": 2,
+      "journal_bytes": 36,
+      "expected_semantics": "reject"
+    },
+    {
+      "fixture": "bad-signature",
+      "input_sha256": "5b704599595d7bd5bb2de133f49c2ebd2f4a52e21405bfd9e2c35743424249d8",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_user_cycles": 1036920,
+      "guest_segments": 2,
+      "journal_bytes": 36,
+      "expected_semantics": "reject"
+    },
+    {
+      "fixture": "threshold",
+      "input_sha256": "3a769a2db0d1358b78768b78a259597864fbefcb70d04fc82706c14320e0eeab",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_user_cycles": 861258,
+      "guest_segments": 2,
+      "journal_bytes": 36,
+      "expected_semantics": "reject"
+    },
+    {
+      "fixture": "wrong-predecessor",
+      "input_sha256": "d40c572e315d261005586a58d2a5a2d66415db684dd2ddd14e84ad8761a2022c",
+      "host_guest_matched": true,
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_user_cycles": 5411252,
+      "guest_segments": 7,
+      "journal_bytes": 36,
+      "expected_semantics": "reject"
+    }
+  ]
+}
