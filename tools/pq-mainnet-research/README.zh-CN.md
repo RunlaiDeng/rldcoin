@@ -29,3 +29,23 @@ The independent `src/strict_auth.rs` hosts one purpose-scoped CBOR/PQ wire *test
 Download and open `client/mining-demo.html` to walk through a simulated reward. The page does no networking, mining, payment, key generation or persistence. Tests check its CSP and browser-button logic using a DOM stub: `node --test client/mining-demo.test.mjs`. A real system install and screen check are unverified.
 
 [Versioned format and UX evidence](../../docs/roadmap/evidence/PQ_AUTH_AND_MINING_UI_2026-12-22.zh-CN.md).
+
+## Independent CBOR / OpenSSL cross-check
+
+On the tested Linux x86_64 host, use Python 3.12 and OpenSSL 3.5.x headers/libcrypto with ML-DSA plus the pinned Rust toolchain. Prep just the public samples and locked dependency caches as above. Pin the exact CPython 3.12 glibc x86_64 cbor2 wheel recorded in `interop/requirements-linux-cp312.txt`. The wheel can be downloaded into a scratch cache with `pip download --no-deps --only-binary=:all: --require-hashes`; install locally only after matching the pinned hash, never upstream to a repo or global interpreter. With prerequisites ready, from this directory:
+
+```sh
+work=$(mktemp -d)
+# local wheel cache populated first, scratch install has no egress
+python3 -m pip install --no-index --no-deps --find-links "$WHEEL_CACHE" \
+  --require-hashes -r interop/requirements-linux-cp312.txt --target "$work/python"
+cc -O2 -std=c11 -Wall -Wextra -Werror interop/openssl_verify.c \
+  -o "$work/openssl_verify" $(pkg-config --cflags --libs openssl)
+RLD_PQ_EMIT_PUBLIC_FIXTURE=1 cargo test --release --locked --offline \
+  emit_public_interop_fixture -- --nocapture > "$work/public-fixture.txt"
+PYTHONPATH="$work/python" python3 -B interop/verify_interop.py \
+  "$work/openssl_verify" acvp-ml-dsa65-pure.tsv "$work/public-fixture.txt"
+python3 -B a01/check_a01_pair.py --self-test
+```
+
+Only public fixture output is exported. The OpenSSL path verifies but creates no key. Read [scope and test results](../../docs/roadmap/evidence/PQ_INTEROP_2026-12-22.zh-CN.md) and [A01 provenance](../../docs/roadmap/evidence/A01_PROVENANCE_AND_REPRODUCTION.zh-CN.md). A01 comparator self-test fixtures are not completed builds, proof runs, or qualification.

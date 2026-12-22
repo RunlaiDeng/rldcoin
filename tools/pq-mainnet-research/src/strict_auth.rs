@@ -324,4 +324,29 @@ mod tests {
         e.array(2).unwrap().bytes(&bytes).unwrap().array(u64::MAX).unwrap();
         assert_eq!(verify(&e.into_writer(), &s, &p), Err(Reject::Count));
     }
+
+    #[test]
+    fn emit_public_interop_fixture() {
+        // The known seed fixture keys and randomness are public; never export secret keys.
+        let k = fixtures(4);
+        let p = policy(Purpose::NativeCommit, 3, &k);
+        let statement = statement(&p);
+        let raw = statement.signing_bytes();
+        let wire = package(&raw, &sign(&k[..3], &raw, CONTEXT));
+        assert_eq!(verify(&wire, &statement, &p), Ok(3));
+        if std::env::var_os("RLD_PQ_EMIT_PUBLIC_FIXTURE").is_some() {
+            fn hex(bytes: &[u8]) -> String {
+                use std::fmt::Write;
+                let mut out = String::with_capacity(2 * bytes.len());
+                for b in bytes { write!(out, "{b:02x}").unwrap(); }
+                out
+            }
+            println!("RLD_PUBLIC_FIXTURE statement {}", hex(&raw));
+            println!("RLD_PUBLIC_FIXTURE wire {}", hex(&wire));
+            for key in &k {
+                let pk = key.verification_key.as_ref();
+                println!("RLD_PUBLIC_FIXTURE key {} {}", hex(&key_id(pk)), hex(pk));
+            }
+        }
+    }
 }
