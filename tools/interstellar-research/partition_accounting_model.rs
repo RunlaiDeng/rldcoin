@@ -63,6 +63,27 @@ enum Stage {
     Returned,
 }
 
+// A review revision belongs to one transfer ticket, not to a route or lot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Review {
+    None,
+    Open(u32),
+    Cleared(u32),
+}
+
+impl Review {
+    fn revision(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::Open(revision) | Self::Cleared(revision) => revision,
+        }
+    }
+
+    fn active(self) -> bool {
+        matches!(self, Self::Open(_))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Lot {
     amount: Atoms,
@@ -71,7 +92,7 @@ struct Lot {
     origin: Domain,
     target: Domain,
     stage: Stage,
-    review: bool,
+    review: Review,
 }
 
 impl Lot {
@@ -117,8 +138,8 @@ enum TransferEvent {
     RefuseConfirmedFixture,
     RefusalRecordArrivedFixture,
     RedeemConfirmedFixture,
-    ReviewRequiredFixture,
-    ReviewClearedFixture,
+    ReviewRequiredFixture(u32),
+    ReviewClearedFixture(u32),
     RelayObserved,
     TimeoutObserved,
 }
@@ -158,8 +179,8 @@ impl Event {
             Self::Lot(_, RefuseConfirmedFixture) => "refuse_fixture",
             Self::Lot(_, RefusalRecordArrivedFixture) => "refusal_record_fixture",
             Self::Lot(_, RedeemConfirmedFixture) => "redeem_fixture",
-            Self::Lot(_, ReviewRequiredFixture) => "review_required_fixture",
-            Self::Lot(_, ReviewClearedFixture) => "review_cleared_fixture",
+            Self::Lot(_, ReviewRequiredFixture(_)) => "review_required_fixture",
+            Self::Lot(_, ReviewClearedFixture(_)) => "review_cleared_fixture",
             Self::Lot(_, RelayObserved) => "observe_relay",
             Self::Lot(_, TimeoutObserved) => "observe_timeout",
             Self::SetLink {
@@ -188,6 +209,7 @@ enum Outcome {
     InvalidRoute,
     AlreadyIssued,
     Reviewing,
+    ReviewRevisionMismatch,
     TemporaryPartition,
     PermanentPartition,
     ClosedLocalWindow,
@@ -221,7 +243,7 @@ impl World {
                 origin: Domain::A,
                 target: Domain::S,
                 stage: Stage::Source,
-                review: false,
+                review: Review::None,
             });
         }
         lots.insert(
@@ -306,19 +328,30 @@ impl World {
         let mut after = before;
         match event {
             RelayObserved | TimeoutObserved => return Ok(Outcome::NoEffectObservation),
-            ReviewRequiredFixture | ReviewClearedFixture => {
+            ReviewRequiredFixture(revision) | ReviewClearedFixture(revision) => {
                 if matches!(
                     before.stage,
                     Stage::Source | Stage::Destination | Stage::Returned
                 ) {
                     return Ok(Outcome::WrongStage);
                 }
-                after.review = event == ReviewRequiredFixture;
-                if before.review == after.review {
-                    return Ok(Outcome::Unchanged);
+                let current = before.review.revision();
+                if revision == 0 || revision < current {
+                    return Ok(Outcome::ReviewRevisionMismatch);
                 }
+                after.review = match (event, before.review) {
+                    (ReviewRequiredFixture(_), _) if revision > current => Review::Open(revision),
+                    (ReviewRequiredFixture(_), _) => return Ok(Outcome::Unchanged),
+                    (ReviewClearedFixture(_), Review::Open(r)) if r == revision => {
+                        Review::Cleared(revision)
+                    }
+                    (ReviewClearedFixture(_), Review::Cleared(r)) if r == revision => {
+                        return Ok(Outcome::Unchanged);
+                    }
+                    _ => return Ok(Outcome::ReviewRevisionMismatch),
+                };
             }
-            _ if before.review => return Ok(Outcome::Reviewing),
+            _ if before.review.active() => return Ok(Outcome::Reviewing),
             IssueFixture => {
                 let Some(owner) = before.active_owner() else {
                     return Ok(Outcome::WrongStage);
@@ -332,6 +365,7 @@ impl World {
                 after.epoch = before.epoch.checked_add(1).ok_or("lot epoch overflow")?;
                 after.origin = owner;
                 after.stage = Stage::Source;
+                after.review = Review::None;
             }
             Prepare(target) => {
                 let Some(owner) = before.active_owner() else {
@@ -344,6 +378,7 @@ impl World {
                 after.target = target;
                 after.epoch = before.epoch.checked_add(1).ok_or("lot epoch overflow")?;
                 after.stage = Stage::Locked;
+                after.review = Review::None;
             }
             ExportConfirmedFixture if before.stage == Stage::Locked => after.stage = Stage::Flight,
             CancelConfirmedFixture if before.stage == Stage::Locked => {
@@ -427,7 +462,7 @@ impl World {
             if lot.origin == lot.target && !matches!(lot.stage, Stage::Source) {
                 return Err("a transfer crossed no domain");
             }
-            if lot.review
+            if lot.review.active()
                 && matches!(
                     lot.stage,
                     Stage::Source | Stage::Destination | Stage::Returned
@@ -535,8 +570,8 @@ impl Schedule {
                     8 => RefuseConfirmedFixture,
                     9 => RefusalRecordArrivedFixture,
                     10 => RedeemConfirmedFixture,
-                    11 => ReviewRequiredFixture,
-                    12 => ReviewClearedFixture,
+                    11 => ReviewRequiredFixture(b.lots[id].review.revision().saturating_add(1)),
+                    12 => ReviewClearedFixture(b.lots[id].review.revision()),
                     13 => RelayObserved,
                     _ => TimeoutObserved,
                 };
@@ -663,9 +698,9 @@ impl Run<'_> {
         self.by_lot(3, Prepare(S), Applied);
         self.by_lot(3, ExportConfirmedFixture, Applied);
         self.by_lot(3, CancelConfirmedFixture, WrongStage);
-        self.by_lot(3, ReviewRequiredFixture, Applied);
+        self.by_lot(3, ReviewRequiredFixture(1), Applied);
         self.by_lot(3, RefuseConfirmedFixture, Reviewing);
-        self.by_lot(3, ReviewClearedFixture, Applied);
+        self.by_lot(3, ReviewClearedFixture(1), Applied);
         self.by_lot(3, RefuseConfirmedFixture, Applied);
         self.by_lot(3, AcceptConfirmedFixture, WrongStage);
         self.by_lot(3, RedeemConfirmedFixture, WrongStage);
@@ -822,4 +857,144 @@ fn b07_seeded_partition_accounting_audits_both_books_after_each_business_event()
     for ((event, outcome), count) in counts.classified {
         println!("{event:24} {outcome:?}: {count}");
     }
+}
+
+#[test]
+fn e04_prior_review_clearance_never_releases_a_new_hold() {
+    use Domain::*;
+    use Outcome::*;
+    use TransferEvent::*;
+    let mut world = World::new();
+    let lot = 4;
+    assert_eq!(
+        world.apply_lot(world.ticket(lot), IssueFixture),
+        Ok(Applied)
+    );
+    assert_eq!(world.apply_lot(world.ticket(lot), Prepare(B)), Ok(Applied));
+    let ticket = world.ticket(lot);
+    assert_eq!(world.apply_lot(ticket, ExportConfirmedFixture), Ok(Applied));
+    let original_book = world.book;
+    assert_eq!(
+        world.apply_lot(ticket, ReviewRequiredFixture(1)),
+        Ok(Applied)
+    );
+    assert_eq!(
+        world.apply_lot(ticket, ReviewClearedFixture(1)),
+        Ok(Applied)
+    );
+    assert_eq!(
+        world.apply_lot(ticket, ReviewRequiredFixture(2)),
+        Ok(Applied)
+    );
+    for invalid in [
+        ReviewClearedFixture(1),
+        ReviewClearedFixture(3),
+        ReviewRequiredFixture(1),
+    ] {
+        let before = world.clone();
+        let observed = world.apply_lot(ticket, invalid);
+        assert_eq!(observed, Ok(ReviewRevisionMismatch));
+        assert_eq!(world, before);
+        assert_eq!(world.lots[lot].review, Review::Open(2));
+        assert_eq!(world.book, original_book);
+        world.audit().unwrap();
+    }
+    println!("prior review clearance withheld; second hold and both books unchanged");
+    for blocked in [
+        AcceptConfirmedFixture,
+        RefuseConfirmedFixture,
+        RedeemConfirmedFixture,
+    ] {
+        assert_eq!(world.apply_lot(ticket, blocked), Ok(Reviewing));
+    }
+    assert_eq!(
+        world.apply_lot(ticket, ReviewClearedFixture(2)),
+        Ok(Applied)
+    );
+    assert_eq!(
+        world.apply_lot(ticket, ReviewRequiredFixture(2)),
+        Ok(Unchanged)
+    );
+    assert_eq!(
+        world.apply_lot(ticket, ReviewClearedFixture(2)),
+        Ok(Unchanged)
+    );
+    assert_eq!(world.lots[lot].review, Review::Cleared(2));
+    assert_eq!(world.book, original_book);
+    world.audit().unwrap();
+}
+
+#[test]
+fn e04_review_clearance_scoped_to_ticket_and_recovery_still_needs_return_record() {
+    use Domain::*;
+    use Outcome::*;
+    use TransferEvent::*;
+    let mut world = World::new();
+    let lot = 3;
+    assert_eq!(
+        world.apply_lot(world.ticket(lot), IssueFixture),
+        Ok(Applied)
+    );
+    assert_eq!(world.apply_lot(world.ticket(lot), Prepare(B)), Ok(Applied));
+    let old = world.ticket(lot);
+    assert_eq!(world.apply_lot(old, ExportConfirmedFixture), Ok(Applied));
+    assert_eq!(
+        world.apply_lot(old, ReviewClearedFixture(1)),
+        Ok(ReviewRevisionMismatch)
+    );
+    assert_eq!(
+        world.apply_lot(old, ReviewRequiredFixture(0)),
+        Ok(ReviewRevisionMismatch)
+    );
+    assert_eq!(world.apply_lot(old, ReviewRequiredFixture(1)), Ok(Applied));
+    assert_eq!(world.apply_lot(old, ReviewClearedFixture(1)), Ok(Applied));
+    assert_eq!(world.apply_lot(old, RefuseConfirmedFixture), Ok(Applied));
+    assert_eq!(world.apply_lot(old, RedeemConfirmedFixture), Ok(WrongStage));
+    assert_eq!(
+        world.apply(Event::SetLink {
+            from: B,
+            to: A,
+            state: Link::Temporary
+        }),
+        Ok(Applied)
+    );
+    assert_eq!(
+        world.apply_lot(old, RefusalRecordArrivedFixture),
+        Ok(TemporaryPartition)
+    );
+    assert_eq!(
+        world.apply_lot(old, TimeoutObserved),
+        Ok(NoEffectObservation)
+    );
+    assert_eq!(world.apply_lot(old, RedeemConfirmedFixture), Ok(WrongStage));
+    assert_eq!(
+        world.apply(Event::SetLink {
+            from: B,
+            to: A,
+            state: Link::Open
+        }),
+        Ok(Applied)
+    );
+    assert_eq!(
+        world.apply_lot(old, RefusalRecordArrivedFixture),
+        Ok(Applied)
+    );
+    assert_eq!(world.apply_lot(old, RedeemConfirmedFixture), Ok(Applied));
+    assert_eq!(world.apply_lot(old, RedeemConfirmedFixture), Ok(WrongStage));
+    assert_eq!(world.apply_lot(old, Prepare(S)), Ok(Applied));
+    let next = world.ticket(lot);
+    assert_eq!(world.apply_lot(next, ReviewRequiredFixture(1)), Ok(Applied));
+    let before = world.clone();
+    assert_eq!(
+        world.apply_lot(old, ReviewClearedFixture(1)),
+        Ok(StaleTicket)
+    );
+    assert_eq!(
+        world.apply_lot(old, RedeemConfirmedFixture),
+        Ok(StaleTicket)
+    );
+    assert_eq!(world, before);
+    assert_eq!(world.lots[lot].review, Review::Open(1));
+    assert_eq!(world.lots[lot].target, S);
+    world.audit().unwrap();
 }

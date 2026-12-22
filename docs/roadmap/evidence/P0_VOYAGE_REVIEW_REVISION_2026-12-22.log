@@ -1,0 +1,114 @@
+==== toolchain ====
+rustc 1.98.0 (88d9e12ae 2026-08-18)
+rustfmt 1.8.0-dev (de85b1d3d7 2025-06-26)
+
+==== c6ef9db baseline + standalone assertion (expected red, status 101) ====
+
+running 1 test
+test a_prior_review_clearance_never_releases_a_new_hold ... before/after modeled hold: true -> false; replay disposition: Ok(Applied); same books: true
+
+thread 'a_prior_review_clearance_never_releases_a_new_hold' (45) panicked at <isolated-workspace>/baseline.rs:848:5:
+old clearance must not clear the currently active review
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    a_prior_review_clearance_never_releases_a_new_hold
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+
+==== candidate changed partition model ====
+
+running 3 tests
+test b07_seeded_partition_accounting_audits_both_books_after_each_business_event ... B07 offline model seed=0x7a63b00720261219; scenarios=12; events=180636; business inputs=123670; explicitly duplicated inputs=19629; one audit per event, plus initial snapshot checks
+accept_fixture           Applied: 133
+accept_fixture           StaleTicket: 951
+accept_fixture           WrongStage: 1485
+accept_fixture           Reviewing: 3970
+accept_fixture           TemporaryPartition: 305
+accept_fixture           PermanentPartition: 2583
+accept_fixture           ClosedLocalWindow: 161
+cancel_fixture           Applied: 212
+cancel_fixture           StaleTicket: 956
+cancel_fixture           WrongStage: 4418
+cancel_fixture           Reviewing: 4073
+clock_offset             Applied: 7164
+clock_offset             Unchanged: 1213
+clock_tick               Applied: 9880
+export_fixture           Applied: 423
+export_fixture           StaleTicket: 1877
+export_fixture           WrongStage: 8704
+export_fixture           Reviewing: 7994
+issue_fixture            Applied: 161
+issue_fixture            StaleTicket: 946
+issue_fixture            WrongStage: 4135
+issue_fixture            AlreadyIssued: 190
+issue_fixture            Reviewing: 4039
+link_open                Applied: 1813
+link_open                Unchanged: 2336
+link_open                PermanentPartition: 901
+link_permanent           Applied: 12
+link_temporary           Applied: 1842
+link_temporary           Unchanged: 2252
+link_temporary           PermanentPartition: 863
+observe_relay            StaleTicket: 933
+observe_relay            NoEffectObservation: 8607
+observe_timeout          StaleTicket: 1854
+observe_timeout          NoEffectObservation: 17296
+prepare                  Applied: 637
+prepare                  StaleTicket: 2891
+prepare                  WrongStage: 12688
+prepare                  InvalidRoute: 314
+prepare                  Reviewing: 12240
+redeem_fixture           Applied: 303
+redeem_fixture           StaleTicket: 939
+redeem_fixture           WrongStage: 4362
+redeem_fixture           Reviewing: 3940
+refusal_record_fixture   Applied: 98
+refusal_record_fixture   StaleTicket: 938
+refusal_record_fixture   WrongStage: 3974
+refusal_record_fixture   Reviewing: 4125
+refusal_record_fixture   TemporaryPartition: 297
+refusal_record_fixture   PermanentPartition: 25
+refusal_record_fixture   ClosedLocalWindow: 155
+refuse_fixture           Applied: 121
+refuse_fixture           StaleTicket: 985
+refuse_fixture           WrongStage: 1407
+refuse_fixture           Reviewing: 3892
+refuse_fixture           TemporaryPartition: 285
+refuse_fixture           PermanentPartition: 2459
+refuse_fixture           ClosedLocalWindow: 163
+review_cleared_fixture   Applied: 3566
+review_cleared_fixture   Unchanged: 4050
+review_cleared_fixture   StaleTicket: 923
+review_cleared_fixture   WrongStage: 309
+review_cleared_fixture   ReviewRevisionMismatch: 575
+review_required_fixture  Applied: 7211
+review_required_fixture  Unchanged: 856
+review_required_fixture  StaleTicket: 893
+review_required_fixture  WrongStage: 304
+review_required_fixture  ReviewRevisionMismatch: 29
+ok
+test e04_prior_review_clearance_never_releases_a_new_hold ... prior review clearance withheld; second hold and both books unchanged
+ok
+test e04_review_clearance_scoped_to_ticket_and_recovery_still_needs_return_record ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.24s
+
+
+==== adjacent unchanged travel-wallet model ====
+
+running 7 tests
+test e03_availability_checks_rights_holds_and_fee_in_independent_integer_buckets ... ok
+test e03_known_local_zero_is_distinct_from_unverified_even_if_origin_has_receipt ... ok
+test e03_old_quote_and_mismatched_import_do_not_change_the_observed_balance ... ok
+test e03_true_local_observation_stays_usable_when_origin_receipt_is_lost_or_only_relayed ... ok
+test e03_wrong_party_domain_or_old_observation_cannot_unlock_local_view ... ok
+test e05_after_release_loss_of_contact_never_suggests_a_fresh_send ... ok
+test e05_departure_checks_exact_route_currency_units_and_current_readiness ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
