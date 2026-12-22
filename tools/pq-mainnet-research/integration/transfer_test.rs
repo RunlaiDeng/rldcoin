@@ -151,12 +151,25 @@ fn native_execution_applies_payment_then_spends_the_exact_received_output() {
     let mut second = c.operation(out, &destination, 94, 2);
     sign(&s1, h.id(), &mut second, &c.recipient, &[&c.recipient_key]);
     let return_id = hash("RLD-OUTPUT-ID", second.currency, &(second.id(),0u32));
-    let (s2, h2) = s1.execute_batch(&c.currency, h.id(), &Batch {operations:vec![second]}).unwrap();
+    let (s2, h2) = s1.execute_batch(&c.currency, h.id(), &Batch {operations:vec![second.clone()]}).unwrap();
     assert!(s2.outputs.get(out).unwrap().is_none());
     assert_eq!(s2.outputs.get(return_id).unwrap().unwrap().components, components(c.cover,94));
     assert_eq!(h2.old_root, h.new_root);
     assert_eq!(s2.minted, c.state.minted);
     assert_eq!(s2.retired, c.state.retired);
+    if let Ok(directory) = std::env::var("RLD_PQ_FIXTURE_OUTPUT") {
+        let d = std::path::PathBuf::from(directory);
+        let request = codec::encode(&FixtureRequest {
+            currency: c.currency, state: s1, predecessor: h.id(),
+            batch: Batch {operations: vec![second]},
+        });
+        let expected = execute_fixture(&request).unwrap();
+        let report: FixtureJournal = codec::decode(&expected,4096).unwrap();
+        assert_eq!(report.old_root,h.new_root);
+        assert_eq!(report.new_root,h2.new_root);
+        std::fs::write(d.join("respend.cbor"), request).unwrap();
+        std::fs::write(d.join("expected-respend-journal.cbor"), expected).unwrap();
+    }
 }
 #[test]
 fn canonical_fixture_wire_uses_same_guest_entry_function() {
@@ -174,6 +187,26 @@ fn canonical_fixture_wire_uses_same_guest_entry_function() {
         let d = std::path::PathBuf::from(directory);
         std::fs::write(d.join("request.cbor"), &bytes).unwrap();
         std::fs::write(d.join("expected-journal.cbor"), journal).unwrap();
+        let signer = &req.batch.operations[0].authorizations[0].signatures[0].bytes.0;
+        let mut bad_cases = Vec::new();
+        for (name, mutate) in [
+            ("wrong-suite", 0u8), ("bad-signature", 1), ("threshold", 2), ("wrong-predecessor", 3),
+        ] {
+            let mut bad: FixtureRequest = codec::decode(&bytes, MAX_FIXTURE_BYTES).unwrap();
+            let row = &mut bad.batch.operations[0].authorizations[0].signatures;
+            match mutate {
+                0 => row[0].bytes.0[1] = 2,
+                1 => row[0].bytes.0[signer.len()-1] ^= 1,
+                2 => { row.pop(); },
+                _ => bad.predecessor = marker("other-predecessor"),
+            }
+            bad_cases.push((name,codec::encode(&bad)));
+        }
+        for (name, invalid) in bad_cases {
+            assert!(execute_fixture(&invalid).is_err());
+            std::fs::write(d.join(format!("{name}.cbor")),invalid).unwrap();
+        }
+        std::fs::write(d.join("expected-reject.bin"),b"RLD-LOCAL-MLDSA65-FIXTURE-1-REJECTED").unwrap();
     }
     bytes.push(0);
     assert!(execute_fixture(&bytes).is_err());
@@ -255,4 +288,3 @@ fn dedicated_research_profile_and_budget_are_enforced() {
     oversized.authorizations[0].signatures = vec![op.authorizations[0].signatures[0].clone(); MAX_TOTAL_SIGS+1];
     fail(c.execute(oversized), "research transfer size");
 }
-

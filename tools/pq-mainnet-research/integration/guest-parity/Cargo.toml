@@ -1,0 +1,12 @@
+[package]
+name = "rld-guest-parity"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+[dependencies]
+anyhow = "1.0"
+risc0-binfmt = "=3.0.5"
+risc0-zkos-v1compat = "=2.2.3"
+risc0-zkvm = { version = "=3.0.6", default-features = false, features = ["client", "std", "disable-dev-mode"] }

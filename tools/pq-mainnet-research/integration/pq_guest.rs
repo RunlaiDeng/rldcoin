@@ -10,12 +10,13 @@ fn main() {
     assert!((len as usize) <= rld_protocol::pq_transfer::MAX_FIXTURE_BYTES);
     let mut bytes = vec![0u8; len as usize];
     risc0_zkvm::guest::env::read_slice(&mut bytes);
-    let journal = rld_protocol::pq_transfer::execute_fixture(&bytes).expect("invalid isolated research transfer fixture");
-    risc0_zkvm::guest::env::commit_slice(&journal);
+    match rld_protocol::pq_transfer::execute_fixture(&bytes) {
+        Ok(journal) => risc0_zkvm::guest::env::commit_slice(&journal),
+        Err(_) => risc0_zkvm::guest::env::commit_slice(b"RLD-LOCAL-MLDSA65-FIXTURE-1-REJECTED"),
+    }
 }
 
 #[cfg(not(target_os = "zkvm"))]
 fn main() {
     panic!("research guest needs the official riscv32im-risc0-zkvm-elf target");
 }
-

@@ -42,3 +42,5 @@ sha256sum "$out/artifacts/"*.cbor
 
 Cargo 在新机器上可能先需补齐锁定依赖；有缓存时可加 `--offline`。只需本地执行测试，不联网上链。客体源码位于 `pq_guest.rs`，不要用宿主 shim 运行来伪证 zkVM。
 
+
+更新：见 [研究 guest 验证断点](GUEST-CHECKPOINT.zh-CN.md)；两种上游工具已验证且真实 guest 目标编译已尝试，但云机清空前未有客体结果。

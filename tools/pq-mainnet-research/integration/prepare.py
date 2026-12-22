@@ -9,6 +9,7 @@ import tomllib
 here = pathlib.Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
 parser.add_argument("--destination", required=True, type=pathlib.Path)
+parser.add_argument("--lock-profile", choices=("host", "guest"), default="host")
 args = parser.parse_args()
 repo, dst = here.parents[2], args.destination.resolve()
 if dst.exists() or dst.is_relative_to(repo):
@@ -86,9 +87,12 @@ s = replace_once(s,
                 ensure!(
                     !outputs.is_empty() && outputs.len() + fees.len() <= 64,""")
 state.write_text(s)
-lockfile = here / "Cargo.research.lock"
-if lockfile.exists():
-    shutil.copyfile(lockfile, dst / "Cargo.lock")
-else:
-    shutil.copyfile(repo / "Cargo.lock", dst / "Cargo.lock")
-
+lockfile = here / ("Cargo.guest-research.lock" if args.lock_profile == "guest" else "Cargo.research.lock")
+if not lockfile.is_file() and args.lock_profile == "guest":
+    # Seed only the disposable copy. The honest next step is to derive and
+    # review a separate guest research lock, not write the production lock.
+    lockfile = repo / "methods/guest/Cargo.lock"
+    print("Seeded from frozen guest dependencies; derive/review the experimental lock before locked compilation.")
+if not lockfile.is_file():
+    raise SystemExit(f"expected reviewed experimental lock: {lockfile.name}")
+shutil.copyfile(lockfile, dst / "Cargo.lock")
