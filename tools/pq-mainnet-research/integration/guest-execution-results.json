@@ -1,0 +1,97 @@
+{
+  "scope": "Non-monetary synthetic RLD local state-transition guest; execute-only, not an on-chain payment or proof.",
+  "research_base": "686499188e4f68d1e654c7420300dfc406f17f7c",
+  "production_locks_unchanged": true,
+  "host_rust": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
+  "host_cargo": "cargo 1.98.0 (797e8a9bc 2026-08-05)",
+  "guest_rust": "rustc 1.88.0-dev (de85b1d3d 2025-06-26)",
+  "r0vm": "risc0-r0vm 3.0.6",
+  "guest_elf_sha256": "23d619ff34c9959247ce75d0b02c76a728ae25163946706ed47a4676b1d4163a",
+  "guest_elf_bytes": 2719632,
+  "guest_elf_target": "riscv32im-risc0-zkvm-elf",
+  "guest_research_lock_sha256": "a719f0845556a6f66c13cdc1a6cc1e71c9e049e02a1aa1845bdaf5d6afb07ab7",
+  "adapter_research_lock_sha256": "6fb2a205b98ce52af6f89852b8c1b971eda08c30c704e0b4bbc90f1ce0920c9c",
+  "adapter_source_sha256": "3e889bfb64c92860a0dc25f05cc2157145f00672e689de0045550218b9d39a83",
+  "strict_adapter_binary_sha256": "ac39033c38672cec60b47eadf4fcc233eb5e71714c7de4ba40863f4875fabe4b",
+  "session_cycle_limit": 15000000,
+  "cases": [
+    {
+      "case": "request",
+      "outcome": "valid_transition",
+      "input_sha256": "85fcb0d3afc3e301fc6ec74c498bce85b5fcece419159ea68d2bf888aae2a987",
+      "expected_journal_sha256": "53d5c7712eb166c3507101e8291925a46cbb4bf80528930cf7c89b27f5eb4623",
+      "guest_journal_sha256": "53d5c7712eb166c3507101e8291925a46cbb4bf80528930cf7c89b27f5eb4623",
+      "journal_bytes": 257,
+      "user_cycles": 10636273,
+      "segment_count": 12
+    },
+    {
+      "case": "respend",
+      "outcome": "valid_transition",
+      "input_sha256": "37afc784c2867eff929c7675b6903f026f71a3637485f3c5b5f4d618b48bd601",
+      "expected_journal_sha256": "b7b1ea5e5529a65318e9e4323ec7bf70ae0d40e0937a7030025775fbac3db237",
+      "guest_journal_sha256": "b7b1ea5e5529a65318e9e4323ec7bf70ae0d40e0937a7030025775fbac3db237",
+      "journal_bytes": 257,
+      "user_cycles": 6203874,
+      "segment_count": 8
+    },
+    {
+      "case": "wrong-suite",
+      "outcome": "explicit_rejection",
+      "input_sha256": "278399a8d3023e1153c90b4daf4225e4ef6d2b55b10fc885bf6d33be5cfd48cb",
+      "expected_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "journal_bytes": 36,
+      "user_cycles": 966657,
+      "segment_count": 2
+    },
+    {
+      "case": "bad-signature",
+      "outcome": "explicit_rejection",
+      "input_sha256": "5b704599595d7bd5bb2de133f49c2ebd2f4a52e21405bfd9e2c35743424249d8",
+      "expected_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "journal_bytes": 36,
+      "user_cycles": 1037231,
+      "segment_count": 2
+    },
+    {
+      "case": "threshold",
+      "outcome": "explicit_rejection",
+      "input_sha256": "3a769a2db0d1358b78768b78a259597864fbefcb70d04fc82706c14320e0eeab",
+      "expected_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "journal_bytes": 36,
+      "user_cycles": 861477,
+      "segment_count": 2
+    },
+    {
+      "case": "wrong-predecessor",
+      "outcome": "explicit_rejection",
+      "input_sha256": "d40c572e315d261005586a58d2a5a2d66415db684dd2ddd14e84ad8761a2022c",
+      "expected_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "guest_journal_sha256": "19336ec76731f0430ce47b3f934b1979843b655e0a7d37cc0e9ee60ad4aa5d76",
+      "journal_bytes": 36,
+      "user_cycles": 5411563,
+      "segment_count": 7
+    }
+  ],
+  "baseline": {
+    "guest_elf_sha256": "d2f302641044c561e0dfeb6e777a3bc15fecfc82f501e7c24f7d224d31c0390e",
+    "guest_elf_bytes": 2724780,
+    "strict_cases_matched": 5,
+    "strict_cases_total": 6,
+    "request_at_strict_limit": "session_exhausted_without_journal",
+    "characterization_only_limit": 25000000,
+    "request_characterization_cycles": 16541464,
+    "request_characterization_segments": 18,
+    "request_characterization_journal_sha256": "53d5c7712eb166c3507101e8291925a46cbb4bf80528930cf7c89b27f5eb4623",
+    "respend_at_strict_limit_cycles": 11630856
+  },
+  "optimization": "Target-only use of upstream RISC Zero full SHA-256 in digest(); no framing, authority, ML-DSA, or budget changes.",
+  "artifact_bundle": {
+    "name": "rld-pq-guest-20261222.zip",
+    "sha256": "d51928cabc380e89cdafec3667a283a4831be98d3449e3c35d265c3bcff00197",
+    "bytes": 2032301
+  }
+}

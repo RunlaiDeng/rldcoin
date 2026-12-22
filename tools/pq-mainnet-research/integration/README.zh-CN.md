@@ -44,3 +44,5 @@ Cargo 在新机器上可能先需补齐锁定依赖；有缓存时可加 `--offl
 
 
 更新：见 [研究 guest 验证断点](GUEST-CHECKPOINT.zh-CN.md)；两种上游工具已验证且真实 guest 目标编译已尝试，但云机清空前未有客体结果。
+
+更新：实际补完、修复并通过严格上限的 [RISC Zero guest 6/6](GUEST-EXECUTION.zh-CN.md)；本页中的未运行/掉线说明是此前断点，不是最后状态。

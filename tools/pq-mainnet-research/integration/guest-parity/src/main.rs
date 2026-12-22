@@ -9,7 +9,7 @@ fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
 }
 fn main() -> Result<()> {
     let paths: Vec<_> = std::env::args_os().skip(1).collect();
-    ensure!(paths.len() == 4, "usage: guest-parity PINNED_R0VM GUEST_ELF REQUEST_CBOR EXPECTED_JOURNAL");
+    ensure!(matches!(paths.len(), 4 | 5), "usage: guest-parity PINNED_R0VM GUEST_ELF REQUEST_CBOR EXPECTED_JOURNAL [ACTUAL_JOURNAL]");
     let guest_file = Path::new(&paths[1]);
     let elf = read_bounded(guest_file, 32 * 1024 * 1024)?;
     let request = read_bounded(Path::new(&paths[2]), 192 * 1024)?;
@@ -24,7 +24,13 @@ fn main() -> Result<()> {
         .execute(env, &program).context("isolated r0vm execution")?;
     ensure!(matches!(session.exit_code, ExitCode::Halted(0)), "guest exit: {:?}", session.exit_code);
     ensure!(session.journal.bytes == expected, "guest and host journals differ");
+    if let Some(path) = paths.get(4) {
+        use std::io::Write;
+        std::fs::OpenOptions::new().write(true).create_new(true).open(path)?
+            .write_all(&session.journal.bytes)?;
+    }
     println!("EXACT_GUEST_HOST_JOURNAL_MATCH cycles={} segments={} bytes={}",
         session.cycles(), session.segments.len(), session.journal.bytes.len());
     Ok(())
 }
+

@@ -10,6 +10,7 @@ here = pathlib.Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
 parser.add_argument("--destination", required=True, type=pathlib.Path)
 parser.add_argument("--lock-profile", choices=("host", "guest"), default="host")
+parser.add_argument("--accelerate-sha256", action="store_true", help="use official full SHA-256 guest acceleration in the research copy")
 args = parser.parse_args()
 repo, dst = here.parents[2], args.destination.resolve()
 if dst.exists() or dst.is_relative_to(repo):
@@ -19,6 +20,7 @@ checks = {
     "Cargo.lock": "ca0537810764cf03c067b103402ca94f42262c9e95d13b95a8bcff38e9b162ee",
     "methods/guest/Cargo.lock": "9c4942dd1f2398e495a85b7246f21784172e2d78043613047627bf9ca1d982c8",
     "crates/protocol/Cargo.toml": "d5c0d4c8c685d885f2c92ecbd01ec95f32a633b0e2b5e071fabff33bd6716875",
+    "crates/protocol/src/codec.rs": "27a4bb4418e243e1c60b8e02800b776bb0c964eaa7170e2c806012e9631bce95",
     "crates/protocol/src/state.rs": "08604c0f05c238fc371899f3a65076cd44c4d4e172b72240a1d16d2af5929c17",
     "crates/protocol/src/lib.rs": "1847e4440d414016fd4d2e89d815a938665701e0d037102a3aacf8dee08feb4c",
 }
@@ -87,6 +89,24 @@ s = replace_once(s,
                 ensure!(
                     !outputs.is_empty() && outputs.len() + fees.len() <= 64,""")
 state.write_text(s)
+if args.accelerate_sha256:
+    codec = protocol / "src/codec.rs"
+    code = replace_once(codec.read_text(), "use sha2::{Digest, Sha256};",
+                        '#[cfg(not(target_os = "zkvm"))]\nuse sha2::{Digest, Sha256};')
+    code = replace_once(code, "        Self(Sha256::digest(bytes).into())", """        #[cfg(not(target_os = "zkvm"))]
+        {
+            Self(Sha256::digest(bytes).into())
+        }
+        #[cfg(target_os = "zkvm")]
+        {
+            // RISC Zero's full FIPS 180-4 SHA-256 API, not its compression or
+            // raw-word APIs. No changes to framing, tags or digest bytes.
+            use risc0_zkvm::sha::{Impl, Sha256};
+            let mut digest = [0; 32];
+            digest.copy_from_slice(Impl::hash_bytes(bytes).as_bytes());
+            Self(digest)
+        }""")
+    codec.write_text(code)
 lockfile = here / ("Cargo.guest-research.lock" if args.lock_profile == "guest" else "Cargo.research.lock")
 if not lockfile.is_file() and args.lock_profile == "guest":
     # Seed only the disposable copy. The honest next step is to derive and
@@ -96,3 +116,4 @@ if not lockfile.is_file() and args.lock_profile == "guest":
 if not lockfile.is_file():
     raise SystemExit(f"expected reviewed experimental lock: {lockfile.name}")
 shutil.copyfile(lockfile, dst / "Cargo.lock")
+

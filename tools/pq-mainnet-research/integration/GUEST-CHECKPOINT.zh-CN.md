@@ -26,3 +26,5 @@
 - Host 按 [README](README.zh-CN.md) 生成六个输入和对应预期。将 `prepare.py --lock-profile guest --destination` 指到新的隔离目录；在该目录以宿主 Cargo `cargo tree -p rld-protocol --features fixture-guest --target riscv32im-risc0-zkvm-elf -i ruint` 派生客体研究锁，坚持原 guest 的 `ruint 1.17.2`，复查加包／替代版本和锁哈希。若摘要改变，不默认认可，先复查可验证来源和依赖差异。以后仅 `--locked` 读取新研究锁；不要改生产锁。
 - 以 `build_guest.py --worktree ISOLATED --guest-rustc ABSOLUTE_CHECKSUM_VERIFIED_RUSTC` 编译实际 guest user ELF。另把 `guest-parity/` 复制到独立临时目录；以原宿主 `Cargo.lock` 作版本种子，加 SDK client 后在临时目录解析；核对上面适配器摘要再用 `cargo build --locked`。适配器仅调用 execute；是 SDK 子进程在 127.0.0.1 上的短时 IPC，不启动 RLD 节点、跨域网络、云证明或任何有价交易。
 - 使用 `rld-guest-parity PINNED_R0VM USER_ELF INPUT_CBOR EXPECTED_JOURNAL` 逐个跑两个有效状态、四个拒绝。预期两笔逐字节与宿主一致，负例必须以明确拒绝标记结束，不能把执行崩溃算拒绝。记录 guest ELF 摘要、原始 exit code、cycles、段数、journal 摘要和 host parity。资源上限压测、证明、A01、真实多节点 A02 和主网仍是不同门槛。
+
+更新：实际补完、修复并通过严格上限的 [RISC Zero guest 6/6](GUEST-EXECUTION.zh-CN.md)；本页中的未运行/掉线说明是此前断点，不是最后状态。
