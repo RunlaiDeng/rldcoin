@@ -1,0 +1,4 @@
+BOUNDED_LOCAL_RUN utc=2026-12-22T19:13:48.782572+00:00 wall_seconds=780 rss_limit_kib=5242880 mem_reserve_kib=1843200 rayon_threads=1 segment_limit_po2=19
+SUCCINCT_PROVE_START image=5b5674e1f3460698c2a8ae42bdaebf0e3076a78097e1fb6fed2f4a0998fd2014 session_cycle_limit=15000000 dev_mode=false segment_limit_po2=Some(19)
+2026-12-22T19:13:55.794005Z  INFO risc0_zkvm::host::server::exec::executor: execution time: 462.144425ms
+BOUNDED_LOCAL_RESULT stop=shared_memory_reserve return_code=-15 peak_group_rss_kib=4480988 max_observed_group_members=2 min_available_kib=1829784 elapsed_s=294.8

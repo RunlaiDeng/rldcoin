@@ -1,0 +1,37 @@
+{
+  "scope": "Isolated synthetic research succinct proof, never monetary/production",
+  "image_id": "5b5674e1f3460698c2a8ae42bdaebf0e3076a78097e1fb6fed2f4a0998fd2014",
+  "guest_execution_limit_cycles": 15000000,
+  "dev_mode": false,
+  "receipt_kind_requested": "Succinct",
+  "r0vm_version": "3.0.6",
+  "research_adapter_lock_sha256": "05c89de3714a151cd78d446ea85691e28c68b8d6d23bed29bc4c4990d194e2df",
+  "attempts": [
+    {
+      "started_at_utc": "2026-12-22T19:11:28.121616+00:00",
+      "segment_limit_po2": "sdk_default",
+      "threads": 2,
+      "environment_reserve_limit_kib": 1843200,
+      "last_observed_available_kib": 1819180,
+      "elapsed_seconds": 83.9,
+      "stop": "shared_memory_reserve",
+      "return_code": -15,
+      "receipt_written": false,
+      "independent_receipt_verification": "not_run"
+    },
+    {
+      "started_at_utc": "2026-12-22T19:13:48.782572+00:00",
+      "segment_limit_po2": 19,
+      "threads": 1,
+      "environment_reserve_limit_kib": 1843200,
+      "last_observed_available_kib": 1829784,
+      "observed_peak_prover_group_rss_kib": 4480988,
+      "observed_group_members_at_max": 2,
+      "elapsed_seconds": 294.8,
+      "stop": "shared_memory_reserve",
+      "return_code": -15,
+      "receipt_written": false,
+      "independent_receipt_verification": "not_run"
+    }
+  ]
+}

@@ -17,3 +17,5 @@
 2. 先只生成第一笔的真实 succinct 收据；记录成功或失败、实际镜像、收据 SHA-256 与字节数、固定验证参数摘要、完整本地证明时间与可观察资源。若固定旧版本的本地递归/CPU 运行依赖或资源不足，保留具体报错，最低前置是同版官方工具或能承载这笔固定研究证明的独立 CPU 环境；禁止用 fake/dev/composite 替代此 gate。
 3. 独立进程按项目已存在的[验证规则](../../../crates/protocol/src/proof.rs)的等价测试约束：收据长度上限、严格反序列化不允许尾部字节、必须是固定参数的真正 `Succinct`、精确 journal、随后 `receipt.verify(research_image_id)`。用固定错误 Image ID、journal 不符及错误收据类别分别确认拒绝。仅当无改动正例与负例的收据实证均齐，才看复用该方法证明第二笔并复核首款／再花状态根串接。这不会建立 PQ 共识或多节点最终性。
 4. 原 [A01 正式差异取证](../../../docs/roadmap/evidence/A01_PROVENANCE_AND_REPRODUCTION.zh-CN.md) 是独立门槛。现在有的是上述**新**研究程序工件，不是原始匹配的发布工件。解除旧镜像差异归因的最小前置仍是从原发布/构建归档拿到此前匹配的 native/controller 原始组合程序（或等价的 user/kernel ELF 与真正发出的 release 二进制及执行时 `profile`），并在另一独立环境对固定源码与原锁重建/比较。当前新程序不能改写旧锁，单机官方工具复跑不能证明旧 A01。
+
+实测更新：[已发起两次真实本地 succinct 求证，因共享内存保留均安全停机，尚无收据](SUCCINCT-ATTEMPT.zh-CN.md)。此前客体 execute-only 6/6 仍有效。
