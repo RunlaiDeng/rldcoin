@@ -1,0 +1,61 @@
+==== old-observed-summary.json ====
+{
+  "result": "RECORDED_FIELDS_MATCH_ONLY",
+  "independence_established_by_this_script": false,
+  "executed_build_or_prover": false,
+  "a01_passed_by_this_script": false,
+  "mainnet_readiness_established": false
+}
+
+==== self-test.log ====
+test_an_optional_file_cannot_be_counted_without_recalculation (__main__.CompareTests.test_an_optional_file_cannot_be_counted_without_recalculation) ... ok
+test_archive_bytes_are_measured_not_accepted_as_declared_metadata (__main__.CompareTests.test_archive_bytes_are_measured_not_accepted_as_declared_metadata) ... ok
+test_cannot_replace_the_expected_image_spec_or_relabel_guest_lock (__main__.CompareTests.test_cannot_replace_the_expected_image_spec_or_relabel_guest_lock) ... ok
+test_matching_manifests_never_qualify_themselves (__main__.CompareTests.test_matching_manifests_never_qualify_themselves) ... ok
+test_original_linux_prover_pair_refuses_even_if_host_agrees (__main__.CompareTests.test_original_linux_prover_pair_refuses_even_if_host_agrees) ... ok
+test_renamed_same_platform_and_duplicate_json_refuse (__main__.CompareTests.test_renamed_same_platform_and_duplicate_json_refuse) ... ok
+test_unknown_architecture_and_unpinned_archive_refuse (__main__.CompareTests.test_unknown_architecture_and_unpinned_archive_refuse) ... ok
+test_wrong_but_genuine_vendor_archive_refuses_for_the_other_platform (__main__.CompareTests.test_wrong_but_genuine_vendor_archive_refuses_for_the_other_platform) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.004s
+
+OK
+
+==== linux-raw-archive.log ====
+{
+  "result": "GUEST_ARCHIVE_BYTES_MATCH_ONLY",
+  "guest_toolchain_release": "r0.1.88.0",
+  "archive": {
+    "platform": "x86_64-unknown-linux-gnu",
+    "file": "rust-toolchain-x86_64-unknown-linux-gnu.tar.gz",
+    "bytes": 490849318,
+    "sha256": "222651797ba58f0bafd959191a48d23b35b3266d9e082fc49fb4d84733064fce"
+  },
+  "executed_build_or_prover": false,
+  "a01_passed_by_this_script": false
+}
+
+==== wrong-architecture.log ====
+A01 guest archive check failed: guest_archive_size
+
+==== compare-one-real-archive.log ====
+{
+  "result": "RECORDED_FIELDS_MATCH_ONLY",
+  "guest_toolchain_release": "r0.1.88.0",
+  "guest_toolchain_archives_read_and_hashed": {
+    "first": {
+      "platform": "x86_64-unknown-linux-gnu",
+      "file": "rust-toolchain-x86_64-unknown-linux-gnu.tar.gz",
+      "bytes": 490849318,
+      "sha256": "222651797ba58f0bafd959191a48d23b35b3266d9e082fc49fb4d84733064fce"
+    }
+  },
+  "independence_established_by_this_script": false,
+  "executed_build_or_prover": false,
+  "a01_passed_by_this_script": false,
+  "mainnet_readiness_established": false
+}
+
+==== metadata-mismatch-after.log ====
+A01 recorded comparison failed: second:guest_toolchain_archive_platform_mismatch

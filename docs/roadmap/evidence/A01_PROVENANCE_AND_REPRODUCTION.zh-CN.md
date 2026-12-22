@@ -24,3 +24,7 @@
 4. 生成每侧工件观测摘要：`format`、`source_commit`、`profile_file_sha256`、`source_digest`、`host_lock_sha256`、`guest_lock_sha256`、`tested_originals`、`worktree_clean_pre_and_post`、`guest_locked_flag_observed`、`build_scope`（独立工作编号）、`platform`（平台及架构描述）、`operator`（匿名编号）、`rustc_version_vv_sha256`、`cargo_version_vv_sha256`、`guest_toolchain_archive_sha256`、`guest_rustc_version_vv_sha256`、`guest_rustc_args_log_sha256`、`rld_sha256`、`rld_prover_sha256`、`native_embedded_program_sha256`、`controller_embedded_program_sha256`、`full_release_log_sha256`、`actual_host_profile`（五字段）、`actual_prover_profile`（五字段）。详情与日志签名、归档和复核链不得用模糊占位补齐。机器可比较：
    `python3 -B tools/pq-mainnet-research/a01/check_a01_pair.py --published-profile PATH --first FIRST.json --second SECOND.json`。
 5. 比较器只证明**提供的摘要**符合固定格式及一致性，不验证摘要来源、两机是否独立、实际运行、已经符合 A01，更不批准主网。结果必须补独立见证/输出、直接执行和审定；任何不一致保留失败，不能更新期待镜像来掩盖。后继 PQ profile 若以后获明确采用，另选受审版本从零做等价门禁，不用本脚本的古值假装是新方案。
+
+## 2026-12-22 补充：guest 归档与平台必须一致
+
+[已复现并修复](A01_ARCHIVE_BINDING_2026-12-22.zh-CN.md)：旧辅助脚本只检查归档摘要形式，没要求它与报告平台绑定。对这次审核过的官方 Rust guest `r0.1.88.0`，观测 `platform` 统一使用 `x86_64-unknown-linux-gnu` 或 `aarch64-apple-darwin`，各自匹配该平台的官方归档 SHA-256。未经核实的平台不能只更改标签绕过。可用 `--first-guest-archive` 与 `--second-guest-archive` 逐个提供手头原归档，脚本只流式重算，不下载、不解包、不执行；未提供的归档不算实测。没有改变 A01 的证明材料、正式构建或通过条件。
