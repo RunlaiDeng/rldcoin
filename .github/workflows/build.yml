@@ -29,4 +29,20 @@ jobs:
           curl --fail --show-error --location https://risczero.com/install -o /tmp/rzup-install.sh
           bash /tmp/rzup-install.sh
           "$HOME/.risc0/bin/rzup" install rust 1.88.0
-      - run: cargo build --workspace --locked
+      - name: Build with the verified RISC Zero recursion archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          # This URL resolves the official Git LFS object from the exact revision
+          # used to publish risc0-circuit-recursion 4.0.5. The crate verifies the
+          # same SHA-256 again before it uses the archive.
+          revision=8c215e2f4ccdd935f0517bf05d90f1ae032840a9
+          sha256=744b999f0a35b3c86753311c7efb2a0054be21727095cf105af6ee7d3f4d8849
+          archive="$(mktemp -d "$RUNNER_TEMP/rld-recursion.XXXXXXXX")/recursion_zkr.zip"
+          curl --fail --show-error --silent --location --retry 2 \
+            --connect-timeout 15 --max-time 180 --max-filesize 59768781 \
+            --proto '=https' --proto-redir '=https' --output "$archive" \
+            "https://media.githubusercontent.com/media/risc0/risc0/$revision/risc0/circuit/recursion/src/recursion_zkr.zip"
+          test "$(wc -c < "$archive")" -eq 59768781
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --strict
+          RECURSION_SRC_PATH="$archive" cargo build --workspace --locked
