@@ -7,6 +7,7 @@ use rld_node::{
     runtime::{Initial, Node},
     service,
     store::{MAX_RECORD, private_create, read_bounded},
+    work_pages::{self, WorkCursor},
 };
 use rld_protocol::{
     codec::{Amount, Blob, Id, decode, encode, hash},
@@ -619,21 +620,29 @@ fn client(api: &Api) -> Result<reqwest::Client> {
         api.tls_certificate.is_none() && api.tls_pin.is_none(),
         "certificate and pin must be supplied together"
     );
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .min_tls_version(reqwest::tls::Version::TLS_1_3)
+        .timeout(Duration::from_secs(30));
     if url.scheme() == "http" {
         ensure!(
             url.host_str()
-                .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+                .map(|host| {
+                    // URL serialization brackets IPv6; IpAddr parsing does not.
+                    host.strip_prefix('[')
+                        .and_then(|inside| inside.strip_suffix(']'))
+                        .unwrap_or(host)
+                })
+                .and_then(|host| host.parse::<std::net::IpAddr>().ok())
                 .is_some_and(|ip| ip.is_loopback()),
             "unencrypted API is restricted to literal loopback"
         );
+        // Keep the accepted unencrypted request on the local machine.
+        builder = builder.no_proxy();
     } else {
         ensure!(url.scheme() == "https", "HTTPS required");
     }
-    Ok(reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .min_tls_version(reqwest::tls::Version::TLS_1_3)
-        .timeout(Duration::from_secs(30))
-        .build()?)
+    Ok(builder.build()?)
 }
 async fn response(mut response: reqwest::Response) -> Result<Vec<u8>> {
     let status = response.status();
@@ -656,31 +665,71 @@ async fn response(mut response: reqwest::Response) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 async fn get(api: &Api, path: &str) -> Result<Vec<u8>> {
-    response(
-        client(api)?
-            .get(format!("{}{}", api.node.trim_end_matches('/'), path))
-            .send()
-            .await?,
-    )
-    .await
+    let client = client(api)?;
+    let url = format!("{}{}", api.node.trim_end_matches('/'), path);
+    let mut reply = client.get(&url).send().await?;
+    if reply.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        // Only this read-only GET may be retried. A long server request is
+        // not silently shortened, and a signed submission never uses get().
+        let delay = mining_retry_after(reply.headers()).unwrap_or(Duration::from_secs(1));
+        if delay <= Duration::from_secs(2) {
+            drop(reply);
+            tokio::time::sleep(delay).await;
+            reply = client.get(&url).send().await?;
+        }
+        ensure!(
+            reply.status() != reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            "node temporarily unavailable (HTTP 503); no verified result"
+        );
+    }
+    response(reply).await
 }
-async fn post<T: minicbor::Encode<()>>(api: &Api, path: &str, value: &T) -> Result<()> {
-    let bytes = encode(value);
-    ensure!(bytes.len() <= rld_protocol::MAX_CAPSULE, "submission size");
-    let result = response(
-        client(api)?
-            .post(format!("{}{}", api.node.trim_end_matches('/'), path))
-            .header("content-type", "application/cbor")
-            .body(bytes)
-            .send()
-            .await?,
-    )
-    .await?;
-    println!("{}", String::from_utf8_lossy(&result));
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct CandidateQueueAcknowledgement {
+    queued: bool,
+    settled: bool,
+}
+
+async fn submit_controller_candidate(
+    api: &Api,
+    payload: &rld_protocol::consensus::Payload,
+) -> Result<()> {
+    let client = client(api)?;
+    let url = format!("{}/v1/candidate", api.node.trim_end_matches('/'));
+    let ack = async {
+        let body = post_queue_acknowledgement(&client, &url, payload).await?;
+        let pending: CandidateQueueAcknowledgement =
+            serde_json::from_slice(&body).context("invalid controller queue acknowledgement")?;
+        ensure!(pending.queued && !pending.settled, "controller candidate was not acknowledged as pending");
+        Ok::<_, anyhow::Error>(pending)
+    }
+    .await
+    .context("Controller queue acknowledgement not confirmed; check the certified outcome before trying again")?;
+    println!("{}", serde_json::to_string(&ack)?);
     Ok(())
 }
+fn ensure_wallet_authorization_capacity(op: &Operation, requested: Option<&Owner>) -> Result<()> {
+    // Match the native cap on owner authorization groups, not the separate
+    // threshold or member limit inside each group.
+    const MAX_OWNER_GROUPS: usize = 64;
+    ensure!(
+        op.authorizations.len() <= MAX_OWNER_GROUPS,
+        "authorization group limit (64): draft already exceeds the native limit"
+    );
+    if let Some(policy) = requested {
+        ensure!(
+            op.authorizations.len() < MAX_OWNER_GROUPS
+                || op.authorizations.iter().any(|group| &group.owner == policy),
+            "authorization group limit (64): cannot add another owner policy"
+        );
+    }
+    Ok(())
+}
+
 fn add_signature(op: &mut Operation, policy: Owner, key: &Vault) -> Result<()> {
     policy.validate()?;
+    ensure_wallet_authorization_capacity(op, Some(&policy))?;
     let bytes = op.signing_bytes();
     for existing in &op.authorizations {
         for sig in &existing.signatures {
@@ -1634,17 +1683,21 @@ async fn main() -> Result<()> {
                 policy,
                 output,
             } => {
-                let vault = open_key(&key)?;
-                let policy = if let Some(path) = policy {
-                    json::<Owner>(&path)?
-                } else {
-                    Owner {
-                        threshold: 1,
-                        keys: vec![vault.binding().identity],
-                    }
-                };
                 let mut op: Operation = json(&operation)?;
+                let policy = policy.as_deref().map(json::<Owner>).transpose()?;
+                ensure_wallet_authorization_capacity(&op, policy.as_ref())?;
+                rld_protocol::codec::encode_bounded(&op, rld_protocol::MAX_CAPSULE)
+                    .context("operation exceeds the node transport limit; refusing to sign")?;
+                let vault = open_key(&key)?;
+                let policy = policy.unwrap_or_else(|| Owner {
+                    threshold: 1,
+                    keys: vec![vault.binding().identity],
+                });
                 add_signature(&mut op, policy, &vault)?;
+                // The accepted upload bound is on the exact signed wire
+                // bytes, not the unsigned intent or its JSON representation.
+                rld_protocol::codec::encode_bounded(&op, rld_protocol::MAX_CAPSULE)
+                    .context("signed operation exceeds the node transport limit")?;
                 save(&output, &op)?;
                 println!("{}", op.id());
             }
@@ -1709,12 +1762,8 @@ async fn main() -> Result<()> {
                     covers: w.covers,
                     material: w.material,
                 };
-                post(
-                    &api,
-                    "/v1/candidate",
-                    &rld_protocol::consensus::Payload::Export(r),
-                )
-                .await?;
+                submit_controller_candidate(&api, &rld_protocol::consensus::Payload::Export(r))
+                    .await?;
             }
             ControllerCommand::CancelDraft {
                 store,
@@ -1824,12 +1873,8 @@ async fn main() -> Result<()> {
             }
             ControllerCommand::CancelSubmit { api, input } => {
                 let c: Cancellation = json(&input)?;
-                post(
-                    &api,
-                    "/v1/candidate",
-                    &rld_protocol::consensus::Payload::Cancel(c),
-                )
-                .await?;
+                submit_controller_candidate(&api, &rld_protocol::consensus::Payload::Cancel(c))
+                    .await?;
             }
         },
         Command::Mine(args) => mine(args).await?,
@@ -1844,6 +1889,14 @@ async fn main() -> Result<()> {
 }
 
 fn print_balance(state: &rld_protocol::state::State, key: Id) -> Result<()> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&balance_report(state, key)?)?
+    );
+    Ok(())
+}
+
+fn balance_report(state: &rld_protocol::state::State, key: Id) -> Result<serde_json::Value> {
     let mut owned = Amount(0);
     let mut shared = Amount(0);
     let mut quarantined = Amount(0);
@@ -1856,17 +1909,8 @@ fn print_balance(state: &rld_protocol::state::State, key: Id) -> Result<()> {
         let n = rld_protocol::state::sum(&out.components)?;
         let mut blocked = false;
         for component in &out.components {
-            let cover = state
-                .covers
-                .get(component.cover)?
-                .context("wallet cover missing")?;
-            for family in &cover.families {
-                if state.incidents.known(family.family, family.anchor)? {
-                    blocked = true;
-                    break;
-                }
-            }
-            if blocked {
+            if builder::cover_quarantined(state, component.cover)? {
+                blocked = true;
                 break;
             }
         }
@@ -1879,13 +1923,15 @@ fn print_balance(state: &rld_protocol::state::State, key: Id) -> Result<()> {
         }
         outputs.push(out);
     }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(
-            &serde_json::json!({"currency":state.currency,"height":state.sequence,"spendable_atomic":owned,"threshold_shared_atomic":shared,"quarantined_atomic":quarantined,"outputs":outputs,"prepared_escrow_excluded":true})
-        )?
-    );
-    Ok(())
+    Ok(serde_json::json!({
+        "currency": state.currency,
+        "height": state.sequence,
+        "spendable_atomic": owned,
+        "threshold_shared_atomic": shared,
+        "quarantined_atomic": quarantined,
+        "outputs": outputs,
+        "prepared_escrow_excluded": true,
+    }))
 }
 fn codec_command(kind: &str, input: &Path, output: Option<&Path>) -> Result<()> {
     macro_rules! convert {
@@ -1948,9 +1994,67 @@ const MAX_MINING_BACKOFF: Duration = Duration::from_secs(60);
 const MAX_MINING_RETRY_AFTER_SECS: u64 = 60 * 60;
 
 enum MiningPoll {
-    Ready(Vec<(Grant, Segment)>),
-    Empty,
+    Snapshot {
+        tasks: Vec<(Grant, Segment)>,
+        page: Option<Option<WorkCursor>>,
+        domain: Id,
+    },
     Unavailable(Option<Duration>),
+}
+
+#[derive(Clone, Copy, Default)]
+struct MiningWorkRequest {
+    limit: Option<usize>,
+    after: Option<WorkCursor>,
+}
+
+#[derive(Default)]
+struct MiningPager {
+    enabled: bool,
+    after: Option<WorkCursor>,
+    domain: Option<Id>,
+}
+
+fn work_page_headers(headers: &reqwest::header::HeaderMap) -> Result<Option<Option<WorkCursor>>> {
+    let one = |name: &str| -> Result<Option<&str>> {
+        let values = headers.get_all(name);
+        let mut values = values.iter();
+        let value = values.next().map(|value| value.to_str()).transpose()?;
+        ensure!(values.next().is_none(), "ambiguous work pagination header");
+        Ok(value)
+    };
+    let page = one(work_pages::PAGE_HEADER)?;
+    let next = one(work_pages::NEXT_HEADER)?
+        .map(WorkCursor::parse)
+        .transpose()?;
+    ensure!(
+        page.is_none_or(|v| v == "1") && (page.is_some() || next.is_none()),
+        "unsupported work pagination"
+    );
+    Ok(page.map(|_| next))
+}
+
+fn validate_work_page(
+    tasks: &[(Grant, Segment)],
+    page: Option<Option<WorkCursor>>,
+    request: MiningWorkRequest,
+) -> Result<()> {
+    if let Some(next) = page {
+        ensure!(
+            tasks.len() <= request.limit.unwrap_or(work_pages::MAX_PAGE),
+            "work page length"
+        );
+        let key = |item: &(Grant, Segment)| WorkCursor::from_segment(&item.1);
+        let first = tasks.first().map(key);
+        let last = tasks.last().map(key);
+        ensure!(
+            tasks.windows(2).all(|pair| key(&pair[0]) < key(&pair[1]))
+                && first.is_none_or(|first| request.after.is_none_or(|after| after < first))
+                && next.is_none_or(|next| Some(next) == last),
+            "inconsistent work continuation or page order"
+        );
+    }
+    Ok(())
 }
 
 fn mining_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
@@ -1976,8 +2080,16 @@ async fn poll_mining_work(
     client: &reqwest::Client,
     work_url: &str,
     currency: &Currency,
+    page_request: MiningWorkRequest,
 ) -> Result<MiningPoll> {
-    let res = match client.get(work_url).send().await {
+    let mut request = client.get(work_url);
+    if let Some(limit) = page_request.limit {
+        request = request.query(&[("limit", limit)]);
+    }
+    if let Some(after) = page_request.after {
+        request = request.query(&[("after", after.to_string())]);
+    }
+    let res = match request.send().await {
         Ok(res) => res,
         Err(error) if retryable_mining_transport(&error) => {
             return Ok(MiningPoll::Unavailable(None));
@@ -1987,6 +2099,11 @@ async fn poll_mining_work(
     if matches!(res.status().as_u16(), 408 | 429 | 502 | 503 | 504) {
         return Ok(MiningPoll::Unavailable(mining_retry_after(res.headers())));
     }
+    let page = if res.status().is_success() {
+        work_page_headers(res.headers())?
+    } else {
+        None
+    };
     let bytes = match response(res).await {
         Ok(bytes) => bytes,
         Err(error)
@@ -2023,11 +2140,12 @@ async fn poll_mining_work(
         }),
         "invalid issuance frontier relationship or bounds"
     );
-    if tasks.is_empty() {
-        Ok(MiningPoll::Empty)
-    } else {
-        Ok(MiningPoll::Ready(tasks))
-    }
+    validate_work_page(&tasks, page, page_request)?;
+    Ok(MiningPoll::Snapshot {
+        tasks,
+        page,
+        domain: config.domain,
+    })
 }
 
 async fn wait_mining_work(
@@ -2035,23 +2153,68 @@ async fn wait_mining_work(
     work_url: &str,
     currency: &Currency,
     refresh: Duration,
+    workers: usize,
+    pager: &mut MiningPager,
 ) -> Result<Vec<(Grant, Segment)>> {
     let mut last_notice = None;
+    let mut snapped_mode = false;
     let mut delay = refresh;
     loop {
-        let (notice, retry_after) = match poll_mining_work(client, work_url, currency).await? {
-            MiningPoll::Ready(tasks) => {
-                if last_notice.is_some() {
-                    eprintln!("Issuance frontiers available; resuming local search.");
-                }
-                return Ok(tasks);
-            }
-            MiningPoll::Empty => ("No active issuance frontiers; waiting for work.", None),
-            MiningPoll::Unavailable(retry_after) => (
-                "Work endpoint temporarily unavailable; retrying.",
-                retry_after,
-            ),
+        let request = MiningWorkRequest {
+            limit: pager.enabled.then_some(workers),
+            after: pager.after,
         };
+        let (notice, retry_after) =
+            match poll_mining_work(client, work_url, currency, request).await? {
+                MiningPoll::Snapshot {
+                    tasks,
+                    page,
+                    domain,
+                } => {
+                    let switched_domain = page.is_some()
+                        && request.after.is_some()
+                        && pager.domain.is_some_and(|old| old != domain);
+                    let changed_mode = pager.enabled != page.is_some();
+                    pager.enabled = page.is_some();
+                    pager.domain = page.map(|_| domain);
+                    pager.after = page.flatten();
+                    if switched_domain {
+                        ensure!(
+                            !snapped_mode,
+                            "work endpoint switched domains during pagination"
+                        );
+                        snapped_mode = true;
+                        pager.after = None;
+                        continue;
+                    }
+                    if changed_mode && !snapped_mode && !tasks.is_empty() {
+                        // Discovery begins with the old request, so proxies that
+                        // do not preserve our header do not shrink the legacy view.
+                        // Request the first sized page before using its continuation.
+                        snapped_mode = true;
+                        pager.after = None;
+                        continue;
+                    }
+                    if tasks.is_empty() {
+                        // An advancing state can remove everything after the
+                        // previous key. Wrap once; only an empty first page waits.
+                        if pager.enabled && request.after.is_some() {
+                            pager.after = None;
+                            continue;
+                        }
+                        ("No active issuance frontiers; waiting for work.", None)
+                    } else {
+                        if last_notice.is_some() {
+                            eprintln!("Issuance frontiers available; resuming local search.");
+                        }
+                        return Ok(tasks);
+                    }
+                }
+                MiningPoll::Unavailable(retry_after) => (
+                    "Work endpoint temporarily unavailable; retrying.",
+                    retry_after,
+                ),
+            };
         if last_notice != Some(notice) {
             eprintln!("{notice}");
             last_notice = Some(notice);
@@ -2070,13 +2233,13 @@ struct OperationQueueAcknowledgement {
     settled: bool,
 }
 
-async fn submit_operation_for_queue(
+async fn post_queue_acknowledgement<T: minicbor::Encode<()>>(
     client: &reqwest::Client,
     submit_url: &str,
-    operation: &Operation,
-) -> Result<OperationQueueAcknowledgement> {
+    payload: &T,
+) -> Result<Vec<u8>> {
     const MAX_ACKNOWLEDGEMENT: usize = 4096;
-    let payload = encode(operation);
+    let payload = encode(payload);
     ensure!(
         payload.len() <= rld_protocol::MAX_CAPSULE,
         "submission size"
@@ -2103,6 +2266,15 @@ async fn submit_operation_for_queue(
         );
         body.extend_from_slice(&chunk);
     }
+    Ok(body)
+}
+
+async fn submit_operation_for_queue(
+    client: &reqwest::Client,
+    submit_url: &str,
+    operation: &Operation,
+) -> Result<OperationQueueAcknowledgement> {
+    let body = post_queue_acknowledgement(client, submit_url, operation).await?;
     let ack: OperationQueueAcknowledgement =
         serde_json::from_slice(&body).context("invalid operation queue acknowledgement")?;
     // Node::submit may report the previous canonical ID for four equivalent
@@ -2122,6 +2294,56 @@ async fn submit_operation_for_queue(
         "queue acknowledgement does not match operation or pending status"
     );
     Ok(ack)
+}
+
+type MiningFrontierKey = (Id, u32);
+
+fn mining_frontier_key((grant, segment): &(Grant, Segment)) -> MiningFrontierKey {
+    (grant.id, segment.lo)
+}
+
+fn mining_worker_assignments<'a>(
+    tasks: &'a mut [(Grant, Segment)],
+    workers: usize,
+    after: &mut Option<MiningFrontierKey>,
+) -> impl Iterator<Item = &'a (Grant, Segment)> {
+    // Remember only an ordering key, never a prior frontier or cursor. Its
+    // successor in the fresh response still works if that frontier disappeared.
+    tasks.sort_unstable_by_key(mining_frontier_key);
+    let first = after.map_or(0, |previous| {
+        tasks.partition_point(|task| mining_frontier_key(task) <= previous)
+    });
+    if !tasks.is_empty() && workers != 0 {
+        *after = Some(mining_frontier_key(
+            &tasks[(first + workers - 1) % tasks.len()],
+        ));
+    }
+    tasks.iter().cycle().skip(first).take(workers)
+}
+
+struct MiningWorkers<T> {
+    jobs: tokio::task::JoinSet<Result<Option<T>>>,
+}
+
+impl<T: Send + 'static> MiningWorkers<T> {
+    fn new() -> Self {
+        Self {
+            jobs: tokio::task::JoinSet::new(),
+        }
+    }
+
+    fn spawn(&mut self, search: impl FnOnce() -> Result<Option<T>> + Send + 'static) {
+        self.jobs.spawn_blocking(search);
+    }
+
+    async fn next(&mut self) -> Result<Option<Option<T>>> {
+        // Consume by completion, so a found solution can be handled while
+        // other workers still search their frontiers until the refresh cutoff.
+        match self.jobs.join_next().await {
+            Some(result) => Ok(Some(result??)),
+            None => Ok(None),
+        }
+    }
 }
 
 async fn mine(args: MineArgs) -> Result<()> {
@@ -2145,43 +2367,51 @@ async fn mine(args: MineArgs) -> Result<()> {
     let work_url = format!("{base}/v1/work");
     let submit_url = format!("{base}/v1/submit");
     let refresh = Duration::from_secs(args.refresh_seconds);
+    let mut after = None;
+    let mut pager = MiningPager::default();
     loop {
-        let tasks = wait_mining_work(&client, &work_url, &currency, refresh).await?;
-        let mut workers = Vec::new();
-        for worker in 0..args.threads {
-            let (grant, segment) = tasks[worker % tasks.len()].clone();
+        let mut tasks = wait_mining_work(
+            &client,
+            &work_url,
+            &currency,
+            refresh,
+            args.threads,
+            &mut pager,
+        )
+        .await?;
+        let mut workers = MiningWorkers::new();
+        for assignment in mining_worker_assignments(&mut tasks, args.threads, &mut after) {
+            let (grant, segment) = assignment.clone();
             let payout = payout.clone();
             let c = currency.id();
             let duration = refresh;
-            workers.push(tokio::task::spawn_blocking(
-                move || -> Result<Option<Work>> {
-                    let until = Instant::now() + duration;
-                    let mut work = Work {
-                        grant: grant.id,
-                        slot: segment.cursor,
-                        home: grant.home,
-                        anchor: segment.mint_anchor,
-                        payout,
-                        cover: grant.cover,
-                        nonce: random(),
-                        signature: Signature {
-                            key: Id::ZERO,
-                            bytes: Blob(vec![]),
-                        },
-                    };
-                    while Instant::now() < until {
-                        let z = work::mint_bytes(c, &work);
-                        if work::meets(work::evaluate(c, &z)?, 1) {
-                            return Ok(Some(work));
-                        }
-                        work.nonce = random();
+            workers.spawn(move || -> Result<Option<Work>> {
+                let until = Instant::now() + duration;
+                let mut work = Work {
+                    grant: grant.id,
+                    slot: segment.cursor,
+                    home: grant.home,
+                    anchor: segment.mint_anchor,
+                    payout,
+                    cover: grant.cover,
+                    nonce: random(),
+                    signature: Signature {
+                        key: Id::ZERO,
+                        bytes: Blob(vec![]),
+                    },
+                };
+                while Instant::now() < until {
+                    let z = work::mint_bytes(c, &work);
+                    if work::meets(work::evaluate(c, &z)?, 1) {
+                        return Ok(Some(work));
                     }
-                    Ok(None)
-                },
-            ));
+                    work.nonce = random();
+                }
+                Ok(None)
+            });
         }
-        for worker in workers {
-            if let Some(mut solution) = worker.await?? {
+        while let Some(result) = workers.next().await? {
+            if let Some(mut solution) = result {
                 let z = work::mint_bytes(currency.id(), &solution);
                 solution.signature = vault
                     .lock()
@@ -2211,3 +2441,69 @@ async fn mine(args: MineArgs) -> Result<()> {
 
 #[cfg(test)]
 mod mining_api_tests;
+
+#[cfg(test)]
+mod node_endpoint_tests {
+    use super::*;
+    use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::TcpListener, time::timeout};
+
+    fn api(node: &str) -> Api {
+        Api {
+            node: node.into(),
+            tls_certificate: None,
+            tls_pin: None,
+        }
+    }
+
+    #[test]
+    fn plaintext_uses_only_literal_loopback_endpoints() {
+        for endpoint in ["http://127.0.0.1:8777", "http://[0:0:0:0:0:0:0:1]:8777"] {
+            assert!(client(&api(endpoint)).is_ok(), "{endpoint}");
+        }
+        for endpoint in [
+            "http://localhost:8777",
+            "http://192.0.2.1:8777",
+            "http://[2001:db8::1]:8777",
+            "http://[::ffff:127.0.0.1]:8777",
+        ] {
+            let err = client(&api(endpoint)).unwrap_err();
+            assert!(err.to_string().contains("literal loopback"), "{endpoint}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ipv6_loopback_node_status_reaches_local_listener() {
+        let listener = match TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)).await {
+            Ok(listener) => listener,
+            Err(error)
+                if [io::ErrorKind::AddrNotAvailable, io::ErrorKind::Unsupported]
+                    .contains(&error.kind()) =>
+            {
+                // The parsing-only test above still exercises IPv6 on hosts
+                // that disable it completely.
+                return;
+            }
+            Err(error) => panic!("cannot bind IPv6 loopback: {error}"),
+        };
+        let api = api(&format!("http://{}", listener.local_addr().unwrap()));
+        let peer = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                assert!(head.len() < 4096);
+                head.push(stream.read_u8().await.unwrap());
+            }
+            assert!(head.starts_with(b"GET /v1/status HTTP/1.1\r\n"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+        });
+        let outcome = timeout(Duration::from_secs(4), get(&api, "/v1/status"))
+            .await
+            .expect("local IPv6 status deadline")
+            .expect("IPv6 loopback status");
+        assert_eq!(outcome, b"{}");
+        peer.await.unwrap();
+    }
+}

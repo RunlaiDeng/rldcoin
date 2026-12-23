@@ -6,12 +6,15 @@ use crate::{
     runtime::{Committed, Node},
     store::{private_create, read_bounded},
     transport::{self, Acknowledgment, Challenge, Challenges, Exchange, Peer, Spool},
+    work_pages::{self, WorkCursor},
 };
 use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path as AxumPath, Query, State as AxumState},
+    extract::{
+        DefaultBodyLimit, FromRequest, Path as AxumPath, Query, Request, State as AxumState,
+    },
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -71,17 +74,29 @@ impl Drop for ServiceTasks {
     }
 }
 #[derive(Debug)]
-struct ApiError(anyhow::Error);
+enum ApiError {
+    Request(anyhow::Error),
+    PreAdmissionBusy(&'static str),
+    PreAdmissionReadTimeout,
+}
 impl<E: Into<anyhow::Error>> From<E> for ApiError {
     fn from(e: E) -> Self {
-        Self(e.into())
+        Self::Request(e.into())
     }
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let (status, message) = match self {
+            Self::Request(error) => (StatusCode::BAD_REQUEST, error.to_string()),
+            Self::PreAdmissionBusy(message) => (StatusCode::SERVICE_UNAVAILABLE, message.into()),
+            Self::PreAdmissionReadTimeout => (
+                StatusCode::REQUEST_TIMEOUT,
+                "direct upload timed out before admission".into(),
+            ),
+        };
         (
-            StatusCode::BAD_REQUEST,
-            axum::Json(serde_json::json!({"error":self.0.to_string(),"settled":false})),
+            status,
+            axum::Json(serde_json::json!({"error":message,"settled":false})),
         )
             .into_response()
     }
@@ -101,15 +116,72 @@ fn origin(headers: &HeaderMap) -> Result<()> {
     );
     Ok(())
 }
+const MAX_DIRECT_UPLOADS: usize = 4;
+const DIRECT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn ingress_capacity() -> &'static Arc<tokio::sync::Semaphore> {
+    static LIMIT: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+        std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_DIRECT_UPLOADS)));
+    &LIMIT
+}
+
+#[derive(Debug)]
+struct IngressBody {
+    bytes: Bytes,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+async fn read_direct_upload(
+    read: impl std::future::Future<
+        Output = std::result::Result<Bytes, axum::extract::rejection::BytesRejection>,
+    >,
+    deadline: Duration,
+) -> std::result::Result<Bytes, Response> {
+    match tokio::time::timeout(deadline, read).await {
+        Ok(result) => result.map_err(IntoResponse::into_response),
+        Err(_) => Err(ApiError::PreAdmissionReadTimeout.into_response()),
+    }
+}
+
+impl<S: Send + Sync> FromRequest<S> for IngressBody {
+    type Rejection = Response;
+    async fn from_request(request: Request, state: &S) -> std::result::Result<Self, Response> {
+        // Refuse Origin and acquire a slot before consuming any upload. Axum
+        // still enforces the existing per-request limit through Bytes.
+        origin(request.headers()).map_err(|error| ApiError::from(error).into_response())?;
+        let slot = capacity_permit(
+            ingress_capacity(),
+            "direct upload capacity exhausted before admission",
+        )
+        .map_err(IntoResponse::into_response)?;
+        let bytes =
+            read_direct_upload(Bytes::from_request(request, state), DIRECT_UPLOAD_TIMEOUT).await?;
+        Ok(Self { bytes, _slot: slot })
+    }
+}
+
+fn capacity_permit(
+    capacity: &Arc<tokio::sync::Semaphore>,
+    reason: &'static str,
+) -> ApiResult<tokio::sync::OwnedSemaphorePermit> {
+    capacity
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| ApiError::PreAdmissionBusy(reason))
+}
+fn public_job_permit() -> ApiResult<tokio::sync::OwnedSemaphorePermit> {
+    static PUBLIC_JOBS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+        std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
+    capacity_permit(
+        &PUBLIC_JOBS,
+        "public request capacity exhausted before admission",
+    )
+}
 async fn job<T: Send + 'static>(
     shared: SharedState,
     f: impl FnOnce(&mut Shared) -> Result<T> + Send + 'static,
 ) -> ApiResult<T> {
-    static PUBLIC_JOBS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
-        std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
-    let permit = PUBLIC_JOBS.clone().try_acquire_owned().map_err(|_| {
-        anyhow::anyhow!("public request capacity exhausted; retry without changing monetary intent")
-    })?;
+    let permit = public_job_permit()?;
     Ok(tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let mut guard = shared
@@ -142,10 +214,7 @@ async fn blocks(
     // live mutex. Disk reads and response encoding run outside it.
     static READERS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
         std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
-    let permit = READERS
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| anyhow::anyhow!("history query capacity exhausted"))?;
+    let permit = capacity_permit(&READERS, "history query capacity exhausted")?;
     Ok(tokio::task::spawn_blocking(move || -> Result<Response> {
         let _permit = permit;
         let history = {
@@ -175,10 +244,7 @@ async fn blocks(
 async fn snapshot(AxumState(s): AxumState<SharedState>) -> ApiResult<Response> {
     static READERS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
         std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
-    let permit = READERS
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| anyhow::anyhow!("snapshot query capacity exhausted"))?;
+    let permit = capacity_permit(&READERS, "snapshot query capacity exhausted")?;
     Ok(tokio::task::spawn_blocking(move || -> Result<Response> {
         let _permit = permit;
         let state = {
@@ -215,13 +281,10 @@ struct StateProofRequest {
     collection: String,
     key: String,
 }
-fn state_read_permit() -> Result<tokio::sync::OwnedSemaphorePermit> {
+fn state_read_permit() -> ApiResult<tokio::sync::OwnedSemaphorePermit> {
     static READS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
         std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
-    Ok(READS
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| anyhow::anyhow!("state proof readers busy"))?)
+    capacity_permit(&READS, "state proof readers busy")
 }
 async fn state_proof(
     AxumState(shared): AxumState<SharedState>,
@@ -252,56 +315,75 @@ async fn state_proof(
         .await??;
     Ok(wire(&result))
 }
-async fn work(AxumState(s): AxumState<SharedState>) -> ApiResult<Response> {
-    job(s, |s| {
-        let tasks: Vec<_> = s
-            .node
-            .core
-            .state
-            .segments
-            .iter()
-            .take(256)
+#[derive(Deserialize)]
+struct WorkPage {
+    after: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn work(
+    AxumState(s): AxumState<SharedState>,
+    Query(page): Query<WorkPage>,
+) -> ApiResult<Response> {
+    let after = page.after.as_deref().map(WorkCursor::parse).transpose()?;
+    let limit = work_pages::validate_limit(page.limit)?;
+    job(s, move |s| {
+        let state = &s.node.core.state;
+        let (segments, next) = work_pages::select(&state.segments, after, limit);
+        let tasks: Vec<_> = segments
+            .into_iter()
             .map(|segment| {
-                let grant = s
-                    .node
-                    .core
-                    .state
+                let grant = state
                     .grants
-                    .iter()
-                    .find(|g| g.id == segment.grant)
-                    .expect("validated grant");
-                (grant.clone(), segment.clone())
+                    .get(segment.grant)
+                    .context("mining grant missing")?;
+                Ok((grant.clone(), segment.clone()))
             })
-            .collect();
-        Ok(wire(&(
-            s.node.core.initial.currency.clone(),
-            s.node.core.state.configuration.clone(),
-            tasks
-                .iter()
-                .map(|(g, _)| g.cover)
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .map(|id| {
-                    s.node
-                        .core
-                        .state
-                        .covers
-                        .get(id)?
-                        .context("mining cover missing")
-                })
-                .collect::<anyhow::Result<Vec<_>>>()?,
-            tasks,
-        )))
+            .collect::<Result<_>>()?;
+        let covers = tasks
+            .iter()
+            .map(|(g, _)| g.cover)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|id| state.covers.get(id)?.context("mining cover missing"))
+            .collect::<Result<Vec<_>>>()?;
+        // The old CBOR tuple remains unchanged. A single response is always
+        // computed from the same state while holding the node's ordinary guard.
+        let bytes = rld_protocol::codec::encode_bounded(
+            &(
+                &s.node.core.initial.currency,
+                &state.configuration,
+                covers,
+                tasks,
+            ),
+            rld_protocol::MAX_CAPSULE,
+        )?;
+        let mut response = (
+            [
+                (axum::http::header::CONTENT_TYPE, "application/cbor"),
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+            ],
+            bytes,
+        )
+            .into_response();
+        let headers = response.headers_mut();
+        headers.insert(
+            work_pages::PAGE_HEADER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+        if let Some(next) = next {
+            headers.insert(
+                work_pages::NEXT_HEADER,
+                axum::http::HeaderValue::from_str(&next.to_string())?,
+            );
+        }
+        Ok(response)
     })
     .await
 }
-async fn submit(
-    AxumState(s): AxumState<SharedState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> ApiResult<Response> {
-    origin(&headers)?;
-    let op: Operation = decode(&body, rld_protocol::MAX_CAPSULE)?;
+async fn submit(AxumState(s): AxumState<SharedState>, body: IngressBody) -> ApiResult<Response> {
+    let op: Operation = decode(&body.bytes, rld_protocol::MAX_CAPSULE)?;
+    drop(body);
     job(s, move |s| {
         let id = s.node.submit(op)?;
         Ok(
@@ -311,13 +393,9 @@ async fn submit(
     })
     .await
 }
-async fn candidate(
-    AxumState(s): AxumState<SharedState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> ApiResult<Response> {
-    origin(&headers)?;
-    let payload: rld_protocol::consensus::Payload = decode(&body, rld_protocol::MAX_CAPSULE)?;
+async fn candidate(AxumState(s): AxumState<SharedState>, body: IngressBody) -> ApiResult<Response> {
+    let payload: rld_protocol::consensus::Payload = decode(&body.bytes, rld_protocol::MAX_CAPSULE)?;
+    drop(body);
     job(s, move |s| {
         s.node.queue_candidate(payload)?;
         Ok(axum::Json(serde_json::json!({"queued":true,"settled":false})).into_response())
@@ -326,11 +404,10 @@ async fn candidate(
 }
 async fn proof_upload(
     AxumState(s): AxumState<SharedState>,
-    headers: HeaderMap,
-    body: Bytes,
+    body: IngressBody,
 ) -> ApiResult<Response> {
-    origin(&headers)?;
-    let p: Certified = decode(&body, rld_protocol::MAX_CAPSULE)?;
+    let p: Certified = decode(&body.bytes, rld_protocol::MAX_CAPSULE)?;
+    drop(body);
     job(s, move |s| {
         s.node.certificate(p)?;
         Ok(StatusCode::NO_CONTENT.into_response())
@@ -348,13 +425,9 @@ async fn hello(AxumState(s): AxumState<SharedState>) -> ApiResult<Response> {
     })
     .await
 }
-async fn exchange(
-    AxumState(s): AxumState<SharedState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> ApiResult<Response> {
-    origin(&headers)?;
-    let request: Exchange = decode(&body, rld_protocol::MAX_CAPSULE)?;
+async fn exchange(AxumState(s): AxumState<SharedState>, body: IngressBody) -> ApiResult<Response> {
+    let request: Exchange = decode(&body.bytes, rld_protocol::MAX_CAPSULE)?;
+    drop(body);
     job(s, move |s| {
         let peer = s
             .peers
@@ -759,33 +832,46 @@ pub async fn serve(node: Node, transport: Vault, config: Config) -> Result<()> {
         .route("/v1/cancel/{id}", get(cancel_draft))
         .layer(DefaultBodyLimit::max(rld_protocol::MAX_CAPSULE))
         .with_state(shared.clone());
-    // Abort workers on every return path, including TLS/listener setup errors.
-    let mut tasks = ServiceTasks(vec![tokio::spawn(background(shared.clone()))]);
-    tasks
-        .0
-        .push(tokio::spawn(state_indexer::worker(shared.clone())));
-    for (peer, client) in clients {
+    serve_with_workers(&config, router, || {
+        let mut tasks = ServiceTasks(vec![tokio::spawn(background(shared.clone()))]);
         tasks
             .0
-            .push(tokio::spawn(peer_worker(shared.clone(), peer, client)));
-    }
-    let proof_task =
-        config
-            .proof_executable
-            .clone()
-            .zip(proof_workspace)
-            .map(|(exe, workspace)| {
-                tokio::spawn(proofs::worker(
-                    shared.clone(),
-                    exe,
-                    workspace,
-                    config.proof_concurrency,
-                    Duration::from_secs(config.proof_timeout_seconds),
-                ))
-            });
-    if let Some(task) = proof_task {
-        tasks.0.push(task);
-    }
+            .push(tokio::spawn(state_indexer::worker(shared.clone())));
+        for (peer, client) in clients {
+            tasks
+                .0
+                .push(tokio::spawn(peer_worker(shared.clone(), peer, client)));
+        }
+        let proof_task =
+            config
+                .proof_executable
+                .clone()
+                .zip(proof_workspace)
+                .map(|(exe, workspace)| {
+                    tokio::spawn(proofs::worker(
+                        shared.clone(),
+                        exe,
+                        workspace,
+                        config.proof_concurrency,
+                        Duration::from_secs(config.proof_timeout_seconds),
+                    ))
+                });
+        if let Some(task) = proof_task {
+            tasks.0.push(task);
+        }
+        tasks
+    })
+    .await
+}
+
+async fn serve_with_workers(
+    config: &Config,
+    router: Router,
+    start_workers: impl FnOnce() -> ServiceTasks,
+) -> Result<()> {
+    // Validate the listener policy and acquire the socket before the first
+    // worker can process a queue entry, sign, or contact a neighbor. Aborting
+    // a spawned worker is not enough once its blocking job has started.
     let result = if let (Some(certificate), Some(key)) = (&config.tls_certificate, &config.tls_key)
     {
         let certs = certificates(certificate)?;
@@ -797,8 +883,12 @@ pub async fn serve(node: Node, transport: Vault, config: Config) -> Result<()> {
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
-        axum_server::bind_rustls(
-            config.listen,
+        let listener = tokio::net::TcpListener::bind(config.listen)
+            .await?
+            .into_std()?;
+        let _tasks = start_workers();
+        axum_server::from_tcp_rustls(
+            listener,
             axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(tls)),
         )
         .serve(router.into_make_service())
@@ -811,9 +901,237 @@ pub async fn serve(node: Node, transport: Vault, config: Config) -> Result<()> {
                 && config.tls_key.is_none(),
             "external listeners require TLS 1.3 certificate and key"
         );
-        axum::serve(tokio::net::TcpListener::bind(config.listen).await?, router)
+        let listener = tokio::net::TcpListener::bind(config.listen).await?;
+        let _tasks = start_workers();
+        axum::serve(listener, router)
             .await
             .map_err(anyhow::Error::from)
     };
     result
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn plain_config(listen: SocketAddr) -> Config {
+        Config {
+            listen,
+            tls_certificate: None,
+            tls_key: None,
+            peers: vec![],
+            spool: PathBuf::new(),
+            spool_bytes: 0,
+            proof_executable: None,
+            proof_work: PathBuf::new(),
+            proof_bytes: 0,
+            proof_concurrency: 1,
+            proof_timeout_seconds: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn busy_or_disallowed_listeners_never_start_node_workers() {
+        let reserved = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let started = AtomicUsize::new(0);
+        let busy = plain_config(reserved.local_addr().unwrap());
+        let rejected = plain_config("0.0.0.0:0".parse().unwrap());
+        let record_start = || {
+            started.fetch_add(1, Ordering::Relaxed);
+            ServiceTasks(vec![])
+        };
+        let busy_error = serve_with_workers(&busy, Router::new(), record_start)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            busy_error
+                .downcast_ref::<std::io::Error>()
+                .map(|e| e.kind()),
+            Some(std::io::ErrorKind::AddrInUse)
+        );
+        let rejected_error = serve_with_workers(&rejected, Router::new(), record_start)
+            .await
+            .unwrap_err();
+        assert!(
+            rejected_error
+                .to_string()
+                .contains("external listeners require TLS")
+        );
+        assert_eq!(started.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn valid_loopback_binds_before_starting_workers_and_serves_http() {
+        let reserved = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = reserved.local_addr().unwrap();
+        drop(reserved);
+        let (started, observing) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let config = plain_config(addr);
+            let router = Router::new().route("/v1/status", get(|| async { "ready" }));
+            serve_with_workers(&config, router, || {
+                let second_bind = std::net::TcpListener::bind(addr).unwrap_err();
+                assert_eq!(second_bind.kind(), std::io::ErrorKind::AddrInUse);
+                started.send(()).unwrap();
+                ServiceTasks(vec![])
+            })
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), observing)
+            .await
+            .expect("listener startup deadline")
+            .expect("workers never started");
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap()
+            .get(format!("http://{addr}/v1/status"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "ready");
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn exhausted_proof_reader_is_temporary_and_recovers_after_release() {
+        let first = state_read_permit().unwrap();
+        let _second = state_read_permit().unwrap();
+        let denied = state_read_permit().expect_err("both reader slots are occupied");
+        let response = denied.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["settled"], false);
+        assert!(body.get("operation").is_none());
+        drop(first);
+        assert!(state_read_permit().is_ok());
+    }
+
+    #[tokio::test]
+    async fn node_job_saturation_is_not_an_acknowledgement_or_invalid_request() {
+        let first = public_job_permit().unwrap();
+        let _second = public_job_permit().unwrap();
+        let denied = public_job_permit().expect_err("both job slots are occupied");
+        let response = denied.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["settled"], false);
+        assert!(body.get("queued").is_none());
+        assert!(body.get("operation").is_none());
+        assert_eq!(
+            ApiError::from(anyhow::anyhow!("invalid operation"))
+                .into_response()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        drop(first);
+        assert!(public_job_permit().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod ingress_tests {
+    use super::*;
+
+    // Both tests exercising the real global ingress gate share these slots.
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn saturated_ingress_rejects_an_ordinary_body_before_business_admission() {
+        let _serial = SERIAL.lock().await;
+        let slots = ingress_capacity()
+            .clone()
+            .acquire_many_owned(MAX_DIRECT_UPLOADS as u32)
+            .await
+            .unwrap();
+        let request = Request::new(axum::body::Body::from("ordinary test body"));
+        let result = IngressBody::from_request(request, &()).await;
+        assert_eq!(
+            result.err().map(|r| r.status()),
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        );
+        // Earlier Origin rejection must not try and acquire a slot.
+        let request = Request::builder()
+            .header("origin", "https://example.invalid")
+            .body(axum::body::Body::from("ordinary test body"))
+            .unwrap();
+        let origin = IngressBody::from_request(request, &()).await.unwrap_err();
+        assert_eq!(origin.status(), StatusCode::BAD_REQUEST);
+        drop(slots);
+
+        let request = Request::new(axum::body::Body::from("ordinary test body"));
+        let admitted = IngressBody::from_request(request, &()).await.unwrap();
+        assert_eq!(admitted.bytes, "ordinary test body");
+        assert_eq!(
+            ingress_capacity().available_permits(),
+            MAX_DIRECT_UPLOADS - 1
+        );
+        drop(admitted);
+        assert_eq!(ingress_capacity().available_permits(), MAX_DIRECT_UPLOADS);
+    }
+
+    #[tokio::test]
+    async fn read_deadline_expires_before_admission_not_during_job() {
+        let never = std::future::pending::<
+            std::result::Result<Bytes, axum::extract::rejection::BytesRejection>,
+        >();
+        let refused = read_direct_upload(never, Duration::from_millis(10))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.status(), StatusCode::REQUEST_TIMEOUT);
+        let bytes = axum::body::to_bytes(refused.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["settled"], false);
+        assert!(body.get("queued").is_none());
+    }
+
+    #[tokio::test]
+    async fn ordinary_axum_body_limit_is_preserved_by_the_ingress_extractor() {
+        let _serial = SERIAL.lock().await;
+        let router = Router::new()
+            .route(
+                "/fixture",
+                post(|body: IngressBody| async move {
+                    assert_eq!(body.bytes, "test");
+                    StatusCode::NO_CONTENT
+                }),
+            )
+            .layer(DefaultBodyLimit::max(4));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}/fixture", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let over = client.post(&url).body("tests").send().await.unwrap();
+        assert_eq!(over.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(ingress_capacity().available_permits(), MAX_DIRECT_UPLOADS);
+        let ordinary = client.post(&url).body("test").send().await.unwrap();
+        assert_eq!(ordinary.status(), StatusCode::NO_CONTENT);
+        server.abort();
+    }
 }

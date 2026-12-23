@@ -58,12 +58,26 @@ by that user's payout key and submitted. Empty frontiers and temporary work
 endpoint failures (including HTTP 429 rate limits) wait with a bounded backoff.
 A `Retry-After` in seconds can extend a work-request delay up to one hour;
 unsupported or ambiguous values use a 60-second local delay. Invalid frontier
-responses still stop before doing work. A matching queue acknowledgement is not an earned reward:
-certified native inclusion consumes the slot and creates the fixed reward.
+responses still stop before doing work. Workers rotate through the available
+frontiers in fresh node replies, even with a single worker. Disappearing
+frontiers are not reused. With current nodes the miner sizes each read-only
+work page to its worker count and follows the server continuation; older
+nodes still work with the original response. A matching queue acknowledgement
+is not an earned reward: certified native inclusion consumes the slot and
+creates the fixed reward.
 A missing or inconsistent submission reply leaves the outcome unconfirmed;
 the miner does not automatically resend that signed submission.
 Competing or stale frontiers can lose. CPU eligibility does not promise profit,
 a fair per-person share or ASIC resistance. Mining does not require an RLD fee.
+
+The ordinary `GET /v1/work` tuple is unchanged. For a bounded page, request
+`?limit=1` through `?limit=256`; a node with `rld-work-page: 1` sends its
+optional `rld-work-next` value to use verbatim as the next `after` parameter.
+Each page is a fresh node view, not a certified snapshot shared across requests.
+A missing next value ends the traversal. If advancing state removes the tail,
+restart from the first page; inserts behind a continuation are eligible on
+the next traversal. An invalid, non-advancing or contradictory continuation
+does not authorize work.
 
 `rld claim-work` searches proportional work for an explicit placement template.
 Its single-key search command signs only the found solution. The core supports
@@ -79,11 +93,15 @@ schema. Friendly builders support local payment, prepared payment, prepared
 claim, service funding and funded family construction. The simple payment
 builder conserves one exact cover; an explicit `native_command` request supports
 the full mixed-cover/signed-lift protocol. Amounts are decimal atomic strings.
-Drafting never signs or reserves inputs. Do not rebase a reviewed ticket's nonce,
-fees, recipient, range or expiry context while collecting owner signatures.
+Friendly drafts reject an input cover already marked quarantined in the
+same replayed state used for the wallet balance. Drafting never signs, reserves
+inputs, or certifies future spendability. Do not rebase a reviewed ticket's
+nonce, fees, recipient, range or expiry context while collecting owner signatures.
 
 `rld wallet sign` appends one actual owner's authorization to the exact operation.
-For threshold/group inputs, each owner reviews and signs independently; the node
+It rejects a draft above the native 64-owner-group limit and can add signatures
+to an already present group at the limit. For threshold/group inputs, each
+owner reviews and signs independently; the node
 requires every actual input owner's policy. `rld node submit` sends one signed
 operation and prints JSON only for a valid pending acknowledgement. An absent or
 invalid response exits nonzero without establishing rejection; check the
@@ -92,7 +110,14 @@ be acknowledged under its retained operation ID; that reference is not a
 settlement proof. `rld wallet balance` reads a local verified node; `remote-balance`
 requires a matching real current execution receipt and quorum. It refuses if the
 proving pipeline has not reached that exact state. Displayed storage heads are
-not independent freshness proofs.
+not independent freshness proofs. A node that is busy before admission returns
+HTTP 503, not a validation rejection. The CLI can make one short retry on a
+read-only GET; it does not automatically resend a signed submission or infer
+settlement from a capacity response. The direct signed HTTP endpoints accept
+at most four concurrent buffered uploads/decodes per node process, under the existing
+per-request size limit. A body that has not finished uploading in 30 seconds
+is refused before admission (HTTP 408). This does not impose a deadline on
+accepted operations, proof validation, or offline relay transport.
 
 Before creating a coupon family, derive its ID with `rld family-id`. Sponsors
 fund source/controller and destination service contracts binding that ID and
@@ -112,8 +137,12 @@ For cancellation while the source stays online, `controller cancel-fetch` checks
 the direct native birth certificate and inclusions against the retained original
 preparation operation; it does not wait for an execution receipt. Local operators
 can also use `cancel-draft`. Then `cancel-sign` and `cancel-submit`
-construct and authorize the original return statement. It competes with Exported
-in that same immutable controller. A finalized Canceled QC authorizes one source
+construct and authorize the original return statement. `controller cancel-submit`
+and `controller release` accept only a pending queue acknowledgement
+(`queued:true`, `settled:false`). A missing or invalid reply does not establish
+settlement or rejection; check the controller's certified outcome before
+trying again. A candidate competes with the alternative terminal decision
+in its immutable controller. A finalized Canceled QC authorizes one source
 redemption directly; a local timer cannot. After Exported, use a destination
 Reject command. Once a covering native receipt exists, the node carries both
 its decision and coupon-use witnesses back to the source. `rld node recovery-draft`

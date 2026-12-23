@@ -308,18 +308,21 @@ async fn poll_with_frontier(
     grant: &Grant,
     segment: &Segment,
 ) -> Result<MiningPoll> {
+    poll_with_frontiers(currency, config, &[(grant.clone(), segment.clone())]).await
+}
+
+async fn poll_with_frontiers(
+    currency: &Currency,
+    config: &Configuration,
+    tasks: &[(Grant, Segment)],
+) -> Result<MiningPoll> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let api = Api {
         node: format!("http://{}", listener.local_addr()?),
         tls_certificate: None,
         tls_pin: None,
     };
-    let payload = encode(&(
-        currency,
-        config,
-        Vec::<Cover>::new(),
-        vec![(grant, segment)],
-    ));
+    let payload = encode(&(currency, config, Vec::<Cover>::new(), tasks.to_vec()));
     let mock = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut stream = BufReader::new(stream);
@@ -344,7 +347,7 @@ async fn poll_with_frontier(
     let endpoint = format!("{}/v1/work", api.node);
     let result = tokio::time::timeout(
         Duration::from_secs(8),
-        poll_mining_work(&reqwest, &endpoint, currency),
+        poll_mining_work(&reqwest, &endpoint, currency, MiningWorkRequest::default()),
     )
     .await
     .unwrap();
@@ -361,7 +364,9 @@ async fn an_ordinary_split_issuance_frontier_is_ready() {
     let polled = poll_with_frontier(&currency, &config, &grant, &segment)
         .await
         .unwrap();
-    assert!(matches!(polled, MiningPoll::Ready(tasks) if tasks == vec![(grant, segment)]));
+    assert!(
+        matches!(polled, MiningPoll::Snapshot { tasks, page: None, .. } if tasks == vec![(grant, segment)])
+    );
 }
 
 #[tokio::test]
@@ -446,4 +451,326 @@ fn mining_retry_after_is_bounded_and_unknown_values_are_conservative() {
     headers.insert(RETRY_AFTER, HeaderValue::from_static("2"));
     headers.append(RETRY_AFTER, HeaderValue::from_static("3"));
     assert_eq!(mining_retry_after(&headers), Some(Duration::from_secs(60)));
+}
+
+#[tokio::test]
+async fn repeated_work_polls_rotate_single_worker_without_using_stale_frontiers() {
+    let (currency, config, grant, template) = fixture_frontier();
+    let first = (
+        grant.clone(),
+        Segment {
+            lo: 1,
+            hi: 4,
+            cursor: 1,
+            ..template.clone()
+        },
+    );
+    let second = (
+        grant.clone(),
+        Segment {
+            lo: 4,
+            hi: 8,
+            cursor: 4,
+            ..template.clone()
+        },
+    );
+    let third = (
+        grant,
+        Segment {
+            lo: 8,
+            hi: 12,
+            cursor: 8,
+            ..template
+        },
+    );
+    let updated_second = (
+        second.0.clone(),
+        Segment {
+            cursor: 5,
+            ..second.1.clone()
+        },
+    );
+    let mut after = None;
+    for (advertisement, expected) in [
+        (vec![first.clone(), second, third.clone()], (1, 1)),
+        (vec![first.clone(), third.clone(), updated_second], (4, 5)),
+        (vec![first.clone(), third.clone()], (8, 8)),
+        (vec![third, first], (1, 1)),
+    ] {
+        let poll = poll_with_frontiers(&currency, &config, &advertisement)
+            .await
+            .unwrap();
+        let MiningPoll::Snapshot {
+            tasks: mut fresh,
+            page: None,
+            ..
+        } = poll
+        else {
+            panic!("expected freshly polled runnable frontiers")
+        };
+        let assignment: Vec<_> = mining_worker_assignments(&mut fresh, 1, &mut after)
+            .map(|(_, segment)| (segment.lo, segment.cursor))
+            .collect();
+        assert_eq!(assignment, vec![expected]);
+    }
+}
+
+#[test]
+fn multiple_workers_cycle_through_available_frontiers_and_wrap() {
+    let (_, _, grant, template) = fixture_frontier();
+    let mut fresh = [
+        (
+            grant.clone(),
+            Segment {
+                lo: 8,
+                hi: 12,
+                cursor: 8,
+                ..template.clone()
+            },
+        ),
+        (
+            grant.clone(),
+            Segment {
+                lo: 1,
+                hi: 4,
+                cursor: 1,
+                ..template.clone()
+            },
+        ),
+        (
+            grant,
+            Segment {
+                lo: 4,
+                hi: 8,
+                cursor: 4,
+                ..template
+            },
+        ),
+    ];
+    let mut after = None;
+    for expected in [[1, 4], [8, 1], [4, 8]] {
+        let order: Vec<_> = mining_worker_assignments(&mut fresh, 2, &mut after)
+            .map(|(_, segment)| segment.lo)
+            .collect();
+        assert_eq!(order, expected);
+    }
+}
+
+#[test]
+fn mining_pagination_rejects_wrong_or_repeated_continuations() {
+    let (_, _, grant, segment) = fixture_frontier();
+    let first = (grant.clone(), segment.clone());
+    let second = (
+        grant,
+        Segment {
+            lo: 10,
+            hi: 12,
+            cursor: 10,
+            ..segment
+        },
+    );
+    let later = WorkCursor::from_segment(&second.1);
+    let earlier = WorkCursor::from_segment(&first.1);
+    let request = MiningWorkRequest {
+        limit: Some(1),
+        after: Some(earlier),
+    };
+    assert!(validate_work_page(std::slice::from_ref(&second), Some(Some(later)), request).is_ok());
+    assert!(validate_work_page(std::slice::from_ref(&first), Some(None), request).is_err());
+    assert!(
+        validate_work_page(std::slice::from_ref(&second), Some(Some(earlier)), request).is_err()
+    );
+    assert!(validate_work_page(&[first.clone(), second.clone()], Some(None), request).is_err());
+    assert!(
+        validate_work_page(&[first, second], None, request).is_ok(),
+        "a legacy response is not a paged assertion"
+    );
+}
+
+#[tokio::test]
+async fn fresh_work_discovery_pages_and_wraps_after_a_disappearing_tail() {
+    let (currency, config, grant, segment) = fixture_frontier();
+    let first = (grant.clone(), segment.clone());
+    let second = (
+        grant,
+        Segment {
+            lo: 10,
+            hi: 12,
+            cursor: 10,
+            ..segment
+        },
+    );
+    let cursor = WorkCursor::from_segment(&first.1);
+    let bytes =
+        |tasks: Vec<(Grant, Segment)>| encode(&(&currency, &config, Vec::<Cover>::new(), tasks));
+    let cases = vec![
+        (None, None, bytes(vec![first.clone(), second.clone()]), None),
+        (Some("1"), None, bytes(vec![first.clone()]), Some(cursor)),
+        (Some("1"), Some(cursor), bytes(vec![]), None),
+        (Some("1"), None, bytes(vec![second.clone()]), None),
+    ];
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let api = Api {
+        node: format!("http://{}", listener.local_addr().unwrap()),
+        tls_certificate: None,
+        tls_pin: None,
+    };
+    let peer = tokio::spawn(async move {
+        for (limit, after, payload, next) in cases {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            let mut words = line.split_whitespace();
+            assert_eq!(words.next(), Some("GET"));
+            let url =
+                reqwest::Url::parse(&format!("http://fixture{}", words.next().unwrap())).unwrap();
+            assert_eq!(url.path(), "/v1/work");
+            let expected_after = after.map(|value| value.to_string());
+            let params: std::collections::BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+            assert_eq!(params.get("limit").map(String::as_str), limit);
+            assert_eq!(params.get("after"), expected_after.as_ref());
+            loop {
+                line.clear();
+                let count = stream.read_line(&mut line).await.unwrap();
+                assert!((1..4096).contains(&count));
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let continuation = next
+                .map(|next| format!("rld-work-next: {next}\r\n"))
+                .unwrap_or_default();
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\nrld-work-page: 1\r\n{continuation}\r\n", payload.len()).as_bytes()).await.unwrap();
+            stream.write_all(&payload).await.unwrap();
+            stream.shutdown().await.unwrap();
+        }
+    });
+    let client = client(&api).unwrap();
+    let url = format!("{}/v1/work", api.node);
+    let mut pager = MiningPager::default();
+    for expected in [first, second] {
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            wait_mining_work(
+                &client,
+                &url,
+                &currency,
+                Duration::from_secs(1),
+                1,
+                &mut pager,
+            ),
+        )
+        .await
+        .expect("a vanished tail may wrap once without spinning or waiting")
+        .unwrap();
+        assert_eq!(result, vec![expected]);
+    }
+    assert!(pager.enabled && pager.after.is_none());
+    tokio::time::timeout(Duration::from_secs(2), peer)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn bounded_node_reads_retry_overload_without_hiding_unavailability() {
+    for (replies, expected) in [
+        (vec![("503 Service Unavailable", "0"), ("200 OK", "")], true),
+        (
+            vec![
+                ("503 Service Unavailable", "0"),
+                ("503 Service Unavailable", "0"),
+            ],
+            false,
+        ),
+        (vec![("503 Service Unavailable", "90")], false),
+    ] {
+        let server = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let api = Api {
+            node: format!("http://{}", server.local_addr().unwrap()),
+            tls_certificate: None,
+            tls_pin: None,
+        };
+        let task = tokio::spawn(async move {
+            for (status, retry_after) in replies {
+                let (stream, _) = server.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut line = String::new();
+                stream.read_line(&mut line).await.unwrap();
+                assert_eq!(line, "GET /v1/state HTTP/1.1\r\n");
+                loop {
+                    line.clear();
+                    let count = stream.read_line(&mut line).await.unwrap();
+                    assert!((1..4096).contains(&count));
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let body = b"fixture";
+                let delay = if retry_after.is_empty() {
+                    String::new()
+                } else {
+                    format!("Retry-After: {retry_after}\r\n")
+                };
+                stream.write_all(
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{delay}\r\n", body.len()).as_bytes()
+                ).await.unwrap();
+                stream.write_all(body).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(150), server.accept())
+                    .await
+                    .is_err(),
+                "no further retry or shortened server delay"
+            );
+        });
+        let read = tokio::time::timeout(Duration::from_secs(2), get(&api, "/v1/state"))
+            .await
+            .expect("a series of busy responses must be bounded");
+        if expected {
+            assert_eq!(read.unwrap(), b"fixture");
+        } else {
+            assert!(read.unwrap_err().to_string().contains("no verified result"));
+        }
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn outstanding_slow_worker_does_not_hold_up_an_already_finished_worker() {
+    // The real blocking worker scheduler, with public markers instead of
+    // PoW, keys, funds, or submission. First job cannot finish until released.
+    let mut workers = MiningWorkers::new();
+    let (release, slow) = std::sync::mpsc::channel();
+    workers.spawn(move || {
+        slow.recv()?;
+        Ok(None)
+    });
+    let (done, finished) = tokio::sync::oneshot::channel();
+    let outcome = Id([113; 32]);
+    workers.spawn(move || {
+        done.send(())
+            .map_err(|_| anyhow::anyhow!("test receiver closed"))?;
+        Ok(Some(outcome))
+    });
+    tokio::time::timeout(Duration::from_secs(2), finished)
+        .await
+        .unwrap()
+        .unwrap();
+    let ready = tokio::time::timeout(Duration::from_millis(250), workers.next()).await;
+    // Always release the first job, including on the red path.
+    release.send(()).unwrap();
+    assert_eq!(
+        ready
+            .expect("finished second worker must not wait for the first")
+            .unwrap(),
+        Some(Some(outcome))
+    );
+    assert_eq!(workers.next().await.unwrap(), Some(None));
+    assert_eq!(workers.next().await.unwrap(), None);
 }

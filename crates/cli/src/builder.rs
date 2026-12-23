@@ -90,19 +90,46 @@ fn allocation(owner: Owner, cover: Id, amount: Amount) -> Allocation {
         },
     }
 }
+fn validate_local_payment_owner(owner: &Owner, role: &str) -> Result<()> {
+    owner
+        .validate()
+        .with_context(|| format!("invalid local payment {role} policy"))?;
+    for (index, key) in owner.keys.iter().enumerate() {
+        rld_protocol::crypto::validate_public_key(*key).with_context(|| {
+            format!("invalid local payment {role} key at position {}", index + 1)
+        })?;
+    }
+    Ok(())
+}
+
+pub(super) fn cover_quarantined(s: &State, id: Id) -> Result<bool> {
+    let cover = s.covers.get(id)?.context("wallet cover missing")?;
+    for family in &cover.families {
+        if s.incidents.known(family.family, family.anchor)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn selected(s: &State, ids: &[Id], cover: Id) -> Result<Amount> {
     ensure!(
         !ids.is_empty() && ids.len() <= 64 && sorted_unique(ids),
         "ordered unique actual input IDs required"
     );
-    ids.iter().try_fold(Amount(0), |total, id| {
+    let total = ids.iter().try_fold(Amount(0), |total, id| {
         let out = s.outputs.get(*id)?.context("input not locally available")?;
         ensure!(
             out.components.len() == 1 && out.components[0].cover == cover,
             "builder requires one exact cover; use explicit native command for mixed covers"
         );
         total.add(sum(&out.components)?)
-    })
+    })?;
+    ensure!(
+        !cover_quarantined(s, cover)?,
+        "selected input cover is quarantined in the local state"
+    );
+    Ok(total)
 }
 fn fees(s: &State, nonce: Id, cover: Id, f: &Fees, p: &FeePolicy) -> Result<Vec<Fee>> {
     ensure!(
@@ -226,8 +253,12 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
                 .iter()
                 .try_fold(amount, |n, f| n.add(sum(&f.payout.components)?))?;
             let remainder = total.sub(cost)?;
+            // Check usable recipient/change identities before producing a
+            // draft to sign. This is a friendly-builder guard, not consensus.
+            validate_local_payment_owner(&recipient, "recipient")?;
             let mut outputs = vec![allocation(recipient, cover, amount)];
             if remainder.0 > 0 {
+                validate_local_payment_owner(&change, "change")?;
                 outputs.push(allocation(change, cover, remainder));
             }
             Command::LocalTransfer {
@@ -487,4 +518,233 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
         "complete operation carriage limit"
     );
     Ok(op)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rld_protocol::{
+        applied::AppliedIndex, incidents::Incidents, mints::Mints, mutable::Mutable,
+        permanent::Permanent, table::Table, utxo::Outputs,
+    };
+
+    fn draft_fixture() -> (State, Owner, Request) {
+        // A compact, zero-value offline state fixture. Only an RFC public key
+        // is used, with no signing key, proof, node, or broadcast.
+        let public =
+            Id::parse("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a").unwrap();
+        let owner = Owner {
+            threshold: 1,
+            keys: vec![public],
+        };
+        let currency = Id([31; 32]);
+        let domain = Id([32; 32]);
+        let configuration = Configuration {
+            currency,
+            domain,
+            epoch: 0,
+            first_sequence: 0,
+            pool_epoch: 0,
+            validators: vec![Validator {
+                identity: public,
+                native_root: Id([33; 32]),
+                controller_root: Id([34; 32]),
+            }],
+            initial_anchor: Id([35; 32]),
+            succession: Id::digest(b"RLD-HANDOFF-1"),
+            signature_profile: Id::digest(b"RLD-ED25519-HEIGHT-POOL-PBFT-SUMMARY-2"),
+            custody_profile: Id([36; 32]),
+            limits: Limits::default(),
+            fee_policy: FeePolicy {
+                service_owner: owner.clone(),
+                archive_owner: owner.clone(),
+                archive_custodians: owner.clone(),
+                minimum_service: Amount(1),
+                minimum_archive: Amount(1),
+                minimum_work_author: Amount(1),
+            },
+        };
+        configuration.validate().unwrap();
+        macro_rules! empty {
+            ($ty:ident,$name:ident) => {
+                $ty::new(currency, &format!("{domain}/{}", stringify!($name)))
+            };
+        }
+        let mut state = State {
+            currency,
+            domain,
+            sequence: 2,
+            configuration,
+            outputs: Outputs::new(currency, domain),
+            grants: empty!(Table, grants),
+            segments: empty!(Table, segments),
+            controllers: empty!(Permanent, controllers),
+            births: empty!(Permanent, births),
+            coupon_uses: empty!(Mutable, coupon_uses),
+            families: empty!(Permanent, families),
+            decisions: empty!(Permanent, decisions),
+            redemptions: empty!(Permanent, redemptions),
+            services: empty!(Mutable, services),
+            covers: empty!(Permanent, covers),
+            mints: Mints::new(currency, domain),
+            applied: empty!(AppliedIndex, applied),
+            incidents: Incidents::new(currency, domain),
+            pool_next: 0,
+            minted: Amount(rld_protocol::REWARD),
+            retired: Amount(0),
+            used_funding: Permanent::new(currency, &format!("{domain}/funding")),
+            resolutions: empty!(Permanent, resolutions),
+            fee_policies: empty!(Permanent, fee_policies),
+        };
+        state
+            .fee_policies
+            .insert(state.configuration.fee_policy.clone())
+            .unwrap();
+        let definition = Cover {
+            families: vec![FamilyRule {
+                family: domain,
+                anchor: state.configuration.initial_anchor,
+                succession: vec![state.configuration.succession],
+                signatures: vec![state.configuration.signature_profile],
+                custody: state.configuration.custody_profile,
+            }],
+            proof_suites: vec![Id([37; 32])],
+            custody_rules: vec![state.configuration.custody_profile],
+            incident_rule: Id::digest(b"RLD-CONSERVATIVE-FAMILY-INCIDENT-1"),
+        };
+        definition.validate().unwrap();
+        state.configuration.accepts(&definition).unwrap();
+        let cover = definition.id(currency);
+        state.covers.insert(definition).unwrap();
+        let mint_event = Id([38; 32]);
+        state
+            .mints
+            .insert(MintRecord {
+                event: mint_event,
+                grant: Id([39; 32]),
+                root: 0,
+                slot: 0,
+                owner: owner.clone(),
+            })
+            .unwrap();
+        let input = Id([40; 32]);
+        state
+            .outputs
+            .insert(Output {
+                id: input,
+                owner: owner.clone(),
+                home: domain,
+                components: vec![Component {
+                    cover,
+                    amount: Amount(100),
+                }],
+            })
+            .unwrap();
+        let request = Request::LocalPayment {
+            inputs: vec![input],
+            cover,
+            recipient: owner.clone(),
+            amount: Amount(10),
+            change: owner.clone(),
+            fees: Fees {
+                mint_event,
+                service: Amount(1),
+                work_author: Amount(1),
+                archive: Amount(1),
+                archive_horizon: 1,
+            },
+        };
+        state.invariants().unwrap();
+        (state, owner, request)
+    }
+
+    #[test]
+    fn friendly_draft_agrees_with_wallet_quarantine_for_the_selected_cover() {
+        let (mut state, owner, request) = draft_fixture();
+        let report = crate::balance_report(&state, owner.keys[0]).unwrap();
+        assert_eq!(report["spendable_atomic"], "100");
+        assert!(
+            build(&state, Id([41; 32]), request.clone())
+                .unwrap()
+                .authorizations
+                .is_empty()
+        );
+        // Populate the already-recorded marker only: the test neither creates
+        // nor validates an incident evidence pair.
+        let marker = |anchor| Incident {
+            family: state.domain,
+            anchor,
+            first: Blob(vec![]),
+            second: Blob(vec![]),
+        };
+        state.incidents.insert(marker(Id([42; 32]))).unwrap();
+        assert!(build(&state, Id([41; 32]), request.clone()).is_ok());
+        state
+            .incidents
+            .insert(marker(state.configuration.initial_anchor))
+            .unwrap();
+        let report = crate::balance_report(&state, owner.keys[0]).unwrap();
+        assert_eq!(report["spendable_atomic"], "0");
+        assert_eq!(report["quarantined_atomic"], "100");
+        let error = build(&state, Id([41; 32]), request)
+            .expect_err("wallet-quarantined inputs cannot be drafted");
+        assert!(error.to_string().contains("quarantined"));
+    }
+
+    #[test]
+    fn local_draft_checks_every_owner_that_receives_an_output() {
+        let (state, owner, request) = draft_fixture();
+        let nonce = Id([45; 32]);
+        assert!(build(&state, nonce, request.clone()).is_ok());
+
+        let mut bad_threshold = request.clone();
+        if let Request::LocalPayment { recipient, .. } = &mut bad_threshold {
+            recipient.threshold = 2;
+        }
+        let weak_key = Owner {
+            threshold: 1,
+            keys: vec![Id::ZERO],
+        };
+        assert!(weak_key.validate().is_ok());
+        assert!(rld_protocol::crypto::validate_public_key(Id::ZERO).is_err());
+        let mut bad_recipient = request.clone();
+        if let Request::LocalPayment { recipient, .. } = &mut bad_recipient {
+            *recipient = weak_key.clone();
+        }
+        let mut bad_change = request;
+        if let Request::LocalPayment { change, .. } = &mut bad_change {
+            *change = weak_key;
+        }
+
+        let rejection_messages: Vec<_> = [bad_threshold, bad_recipient, bad_change.clone()]
+            .into_iter()
+            .map(|request| {
+                build(&state, nonce, request)
+                    .err()
+                    .map(|error| error.to_string())
+            })
+            .collect();
+        for (actual, field) in rejection_messages
+            .iter()
+            .zip(["recipient", "recipient", "change"])
+        {
+            assert!(
+                actual.as_deref().is_some_and(|error| error.contains(field)),
+                "expected a field-specific owner rejection; all three outcomes: {rejection_messages:?}"
+            );
+        }
+
+        // Exact spend creates no change allocation, so its unused policy never
+        // becomes an output. The valid recipient and fee allocations still fit.
+        if let Request::LocalPayment { amount, .. } = &mut bad_change {
+            *amount = Amount(97);
+        }
+        let draft = build(&state, nonce, bad_change).unwrap();
+        let Command::LocalTransfer { outputs, .. } = draft.command else {
+            panic!("expected local transfer");
+        };
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].owner, owner);
+        assert_eq!(outputs[0].components[0].amount, Amount(97));
+    }
 }

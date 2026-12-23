@@ -3,6 +3,7 @@ pub mod runtime;
 pub mod service;
 pub mod store;
 pub mod transport;
+pub mod work_pages;
 
 pub mod offline;
 
