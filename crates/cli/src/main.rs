@@ -1970,6 +1970,21 @@ async fn poll_mining_work(
         advertised == *currency && config.currency == currency.id(),
         "miner currency mismatch"
     );
+    // Match the node's active-segment relationship and bounds before any
+    // expensive local work. This is structural validation, not certification.
+    ensure!(
+        tasks.iter().all(|(grant, segment)| {
+            grant.id == segment.grant
+                && grant.home == config.domain
+                && grant.root < currency.roots
+                && grant.lo <= segment.lo
+                && segment.lo <= segment.cursor
+                && segment.cursor < segment.hi
+                && segment.hi <= grant.hi
+                && grant.hi <= currency.slots
+        }),
+        "invalid issuance frontier relationship or bounds"
+    );
     if tasks.is_empty() {
         Ok(MiningPoll::Empty)
     } else {
@@ -2006,6 +2021,56 @@ async fn wait_mining_work(
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MintQueueAcknowledgement {
+    operation: Id,
+    queued: bool,
+    settled: bool,
+}
+
+async fn submit_mining_solution(
+    client: &reqwest::Client,
+    submit_url: &str,
+    operation: &Operation,
+) -> Result<()> {
+    const MAX_ACKNOWLEDGEMENT: usize = 4096;
+    let payload = encode(operation);
+    ensure!(
+        payload.len() <= rld_protocol::MAX_CAPSULE,
+        "submission size"
+    );
+    let mut res = client
+        .post(submit_url)
+        .header("content-type", "application/cbor")
+        .body(payload)
+        .send()
+        .await
+        .context("no submission reply received")?;
+    ensure!(
+        res.status().is_success(),
+        "submission returned HTTP {}",
+        res.status()
+    );
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.context("submission reply interrupted")? {
+        ensure!(
+            body.len()
+                .checked_add(chunk.len())
+                .is_some_and(|size| size <= MAX_ACKNOWLEDGEMENT),
+            "submission acknowledgement exceeds size limit"
+        );
+        body.extend_from_slice(&chunk);
+    }
+    let ack: MintQueueAcknowledgement =
+        serde_json::from_slice(&body).context("invalid mining queue acknowledgement")?;
+    ensure!(
+        ack.operation == operation.id() && ack.queued && !ack.settled,
+        "mining queue acknowledgement does not match operation or pending status"
+    );
+    Ok(())
+}
+
 async fn mine(args: MineArgs) -> Result<()> {
     ensure!(
         (1..=64).contains(&args.threads) && (1..=60).contains(&args.refresh_seconds),
@@ -2023,7 +2088,9 @@ async fn mine(args: MineArgs) -> Result<()> {
         keys: vec![public],
     };
     let client = client(&args.api)?;
-    let work_url = format!("{}/v1/work", args.api.node.trim_end_matches('/'));
+    let base = args.api.node.trim_end_matches('/');
+    let work_url = format!("{base}/v1/work");
+    let submit_url = format!("{base}/v1/submit");
     let refresh = Duration::from_secs(args.refresh_seconds);
     loop {
         let tasks = wait_mining_work(&client, &work_url, &currency, refresh).await?;
@@ -2075,14 +2142,19 @@ async fn mine(args: MineArgs) -> Result<()> {
                     covers: vec![],
                     authorizations: vec![],
                 };
-                match post(&args.api, "/v1/submit", &op).await {
+                let id = op.id();
+                match submit_mining_solution(&client, &submit_url, &op).await {
                     Ok(()) => println!(
-                        "Mint solution queued: {}; reward requires certified inclusion",
-                        op.id()
+                        "Node acknowledged mint queueing: {id}; reward requires certified inclusion"
                     ),
-                    Err(error) => eprintln!("solution not accepted: {error}"),
+                    Err(error) => eprintln!(
+                        "Queue acknowledgement not confirmed for {id}: {error}; check the certified outcome"
+                    ),
                 }
             }
         }
     }
 }
+
+#[cfg(test)]
+mod mining_api_tests;

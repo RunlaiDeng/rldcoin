@@ -54,8 +54,12 @@ currency descriptor and configures a node endpoint (plus its certificate and pin
 for HTTPS). `rld mine` requests active grant frontiers and searches Argon2id work
 with a bounded number of CPU workers. Each worker requires at least the work
 profile's 64 MiB working memory plus process overhead. A found solution is signed
-by that user's payout key and submitted. "Queued" is not an earned reward;
+by that user's payout key and submitted. Empty frontiers and temporary work
+endpoint failures wait with a bounded backoff; unusable frontier ranges stop
+before doing work. A matching queue acknowledgement is not an earned reward:
 certified native inclusion consumes the slot and creates the fixed reward.
+A missing or inconsistent submission reply leaves the outcome unconfirmed;
+the miner does not automatically resend that signed submission.
 Competing or stale frontiers can lose. CPU eligibility does not promise profit,
 a fair per-person share or ASIC resistance. Mining does not require an RLD fee.
 
