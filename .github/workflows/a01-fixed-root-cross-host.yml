@@ -1,0 +1,121 @@
+name: A01 independent Linux guest reproducibility (research only)
+on:
+  push:
+    branches: [research/a01-fixed-root-cross-host-20261223]
+permissions:
+  contents: read
+jobs:
+  linux-guest:
+    # Standard Linux runner only; no paid or self-hosted runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: e7e8d5e53628893b16f125a24e80a1b1d05fecc4
+      - name: Stage exact official artifacts and canonical root
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=/workspace/rldcoin-a01-cross-host-v1
+          pin=e7e8d5e53628893b16f125a24e80a1b1d05fecc4
+          test "$(git rev-parse HEAD)" = "$pin"
+          test ! -e "$root"
+          # Create only this fresh, dedicated path (no reuse or broad chmod).
+          sudo mkdir -p -- /workspace
+          sudo mkdir -m 700 -- "$root"
+          sudo chown "$(id -u):$(id -g)" -- "$root"
+          test "$(realpath "$root")" = "$root"
+          mkdir -m 700 "$root/source" "$root/guest" "$root/cargo-home" "$root/home" "$root/temp" "$root/evidence"
+          git archive "$pin" | tar xf - -C "$root/source"
+          rustup toolchain install 1.98.0 --profile minimal
+          cp "$(rustup which --toolchain 1.98.0 cargo)" "$root/cargo"
+          printf '%s  %s\n' ff3022fcbd13b08434ea7afde9a0ef9d5b3f5c17b5fc7a40031be3ee000a6a24 "$root/cargo" | sha256sum -c -
+          archive="$RUNNER_TEMP/a01-guest-rust-1.88.0.tar.gz"
+          curl --fail --show-error --silent --location --retry 2 --connect-timeout 15 --max-time 360 --max-filesize 490849318 \
+            --proto '=https' --proto-redir '=https' --output "$archive" \
+            https://github.com/risc0/rust/releases/download/r0.1.88.0/rust-toolchain-x86_64-unknown-linux-gnu.tar.gz
+          test "$(wc -c < "$archive")" -eq 490849318
+          printf '%s  %s\n' 222651797ba58f0bafd959191a48d23b35b3266d9e082fc49fb4d84733064fce "$archive" | sha256sum -c -
+          tar xzf "$archive" -C "$root/guest"
+          printf '%s  %s\n' 895b46e3d37c2265aa6069dd0976918b7dbc55279fbcb397f12e790f56ea959c "$root/guest/bin/rustc" | sha256sum -c -
+          (cd "$root/guest" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$root/evidence/guest-toolchain.sha256"
+          printf '%s  %s\n' 97a2ef4bf94e693d21213267a172b1e77fdae4b034024243315985f7be8f1eaf "$root/evidence/guest-toolchain.sha256" | sha256sum -c -
+          python3 - "$root" <<'PY'
+          import hashlib,json,pathlib,sys
+          r=pathlib.Path(sys.argv[1]); s=r/'source'
+          inv={q.relative_to(s).as_posix():hashlib.sha256(q.read_bytes()).hexdigest() for q in sorted(s.rglob('*')) if q.is_file() and not q.is_symlink()}
+          data=(json.dumps(inv,sort_keys=True,indent=2)+'\n').encode()
+          (r/'evidence'/'source-files.json').write_bytes(data)
+          assert len(inv)==204 and hashlib.sha256(data).hexdigest()=='429739bfb78201965f70de129558818bd3c54801e5b183726011810e5f8558e8'
+          PY
+      - name: Fetch and verify every locked registry archive (before offline build)
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=/workspace/rldcoin-a01-cross-host-v1
+          (
+            cd "$root/source"
+            env -i HOME="$root/home" PATH=/usr/bin:/bin CARGO_HOME="$root/cargo-home" TMPDIR="$root/temp" \
+              RUSTC="$root/guest/bin/rustc" "$root/cargo" fetch --manifest-path "$root/source/methods/guest/Cargo.toml" --locked
+          ) > "$root/evidence/fetch.log" 2>&1
+          python3 - "$root" <<'PY'
+          import hashlib,json,pathlib,sys,tomllib
+          r=pathlib.Path(sys.argv[1]); s=r/'source'
+          lock=tomllib.loads((s/'methods/guest/Cargo.lock').read_text())
+          archives={x.name:x for x in (r/'cargo-home'/'registry'/'cache').glob('*/*.crate')}
+          locked={x['name']+'-'+x['version']+'.crate':x['checksum'] for x in lock['package'] if x.get('source','').startswith('registry+')}
+          assert len(locked)==173 and all(hashlib.sha256(archives[n].read_bytes()).hexdigest()==h for n,h in locked.items())
+          assert all(archives[n].parent.name=='index.crates.io-1949cf8c6b5b557f' for n in locked)
+          (r/'evidence'/'locked-crates.json').write_text(json.dumps(locked,sort_keys=True,indent=2)+'\n')
+          PY
+          # Cargo fetch can extract sources; require a fresh extraction during build.
+          if test -d "$root/cargo-home/registry/src"; then
+            test ! -e "$root/fetch-extracted-src"
+            mv "$root/cargo-home/registry/src" "$root/fetch-extracted-src"
+          fi
+          test ! -e "$root/target"
+      - name: Compile the two user ELFs with the identical fixed root offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=/workspace/rldcoin-a01-cross-host-v1
+          flags="$(printf '%s\037' -C passes=lower-atomic -C link-arg=-Ttext=0x00200800 -C link-arg=--fatal-warnings -C panic=abort --cfg 'getrandom_backend="custom"' "--remap-path-prefix=$root/source=/rld-src" "--remap-path-prefix=$root/cargo-home=/rld-cargo" "--remap-path-prefix=$root/target=/rld-target")"
+          flags="${flags%$'\037'}"
+          (
+            printf 'source=e7e8d5e53628893b16f125a24e80a1b1d05fecc4\nroot=%s\nflags=%q\n' "$root" "$flags"
+            uname -srmo
+            printf 'runner_image_os=%s\nrunner_image_version=%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+            "$root/cargo" -Vv
+            "$root/guest/bin/rustc" -vV
+          ) > "$root/evidence/build-inputs.txt"
+          printf 'start=%s\n' "$(date -u +%FT%TZ)" > "$root/evidence/build-time.txt"
+          (
+            cd "$root/source"
+            env -i HOME="$root/home" PATH=/usr/bin:/bin CARGO_HOME="$root/cargo-home" TMPDIR="$root/temp" \
+              RUSTC="$root/guest/bin/rustc" CARGO_ENCODED_RUSTFLAGS="$flags" CARGO_NET_OFFLINE=true \
+              CC=/no_risc0_cpp_toolchain_installed_run_rzup_install_cpp CFLAGS='-march=rv32im -nostdlib' \
+              "$root/cargo" build --target riscv32im-risc0-zkvm-elf --locked --offline \
+              --manifest-path "$root/source/methods/guest/Cargo.toml" --target-dir "$root/target" --release
+          ) > "$root/evidence/build.log" 2>&1
+          printf 'end=%s\n' "$(date -u +%FT%TZ)" >> "$root/evidence/build-time.txt"
+          for role in native controller; do
+            cp "$root/target/riscv32im-risc0-zkvm-elf/release/$role" "$root/evidence/$role.user.elf"
+          done
+          python3 - "$root" <<'PY'
+          import hashlib,json,pathlib,sys
+          r=pathlib.Path(sys.argv[1]); s=r/'source'
+          want=json.loads((r/'evidence'/'source-files.json').read_text())
+          assert {q.relative_to(s).as_posix():hashlib.sha256(q.read_bytes()).hexdigest() for q in sorted(s.rglob('*')) if q.is_file() and not q.is_symlink()}==want
+          PY
+          (cd "$root/evidence" && sha256sum native.user.elf controller.user.elf build.log build-inputs.txt guest-toolchain.sha256 source-files.json locked-crates.json build-time.txt fetch.log > SHA256SUMS)
+          cat "$root/evidence/SHA256SUMS"
+      - name: Save user-ELF/compile evidence (no proof or profile)
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: a01-fixed-root-ubuntu-guest-evidence
+          path: /workspace/rldcoin-a01-cross-host-v1/evidence/
+          retention-days: 30
+          if-no-files-found: error
