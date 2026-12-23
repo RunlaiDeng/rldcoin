@@ -43,3 +43,25 @@ The result demonstrates repeatable user ELFs on one Linux host at a fixed physic
 - The [Linux observation](https://github.com/RunlaiDeng/rldcoin/actions/runs/51412904843) compared actual programs with the existing freeze and failed on both image IDs; the historical matching binaries are still unavailable.
 - The [macOS observation](https://github.com/RunlaiDeng/rldcoin/actions/runs/51414055962) never got a runner; no Mac compiler or guest outcome can be inferred.
 - A future verification can independently reproduce the fixed-root guest procedure on another host and record the release provenance. Do not replace frozen image identifiers, promote this research branch, or interpret these two matches as a paid transaction or A01 qualification.
+
+## Two independent Linux hosts at a shared physical root — verified 20:21 UTC
+
+In a subsequent experiment, the canonical real directory was `/workspace/rldcoin-a01-cross-host-v1` on two separate hosts: local Debian 13 x86_64 (Linux 6.18.64) and the standard GitHub-hosted Ubuntu 26.4 x86_64 (Linux 7.0.0-1024-azure). The compiler, Cargo, checkout, cache, fresh extraction and target directories were staged identically; the only difference of interest was the host environment. The checkout was still the exact source commit above. Both recorded the same command flags and root, and these three complete input manifest checksums:
+
+| Manifest | SHA-256 on both |
+|---|---|
+| All 204 source files | `429739bfb78201965f70de129558818bd3c54801e5b183726011810e5f8558e8` |
+| All 173 locked registry archives | `b933f4e4b207a83f48ceb68208c036cb76824c4af74de696d54adfbd1cd3227b` |
+| All regular files of the official guest toolchain | `97a2ef4bf94e693d21213267a172b1e77fdae4b034024243315985f7be8f1eaf` |
+
+The guest toolchain archive is the official `r0.1.88.0` Linux release (490,849,318 bytes; SHA-256 `222651797ba58f0bafd959191a48d23b35b3266d9e082fc49fb4d84733064fce`). The local build took 1m 28s, the hosted build 52s by recorded start/end. Both constrained the compiler to the same fixed actual root, remapped the displayed source/cache/target paths, and ran only the locked offline guest release build.
+
+The [independent runner workflow](https://github.com/RunlaiDeng/rldcoin/blob/55e2013e64024b35df9ea0be80071622e87c39e8/.github/workflows/a01-fixed-root-cross-host.yml) ran once on the research branch. [Run 51429268021](https://github.com/RunlaiDeng/rldcoin/actions/runs/51429268021) passed staging, checksum verification, compilation, and its upload. [Artifact 17702113436](https://github.com/RunlaiDeng/rldcoin/actions/runs/51429268021/artifacts/17702113436) is 1,762,831 bytes, ZIP SHA-256 `acba3b9594c2e9e530a28f27a521e61a87cd478dcdac8ffe0eabc3d579bdb244`; expiry 2027-01-22. The ZIP was downloaded and hashed against GitHub's digest, every one of the nine manifest entries independently verified, and the original two ELFs compared directly against retained local originals. Results:
+
+| Role | Bytes in each original | SHA-256 (same across the two hosts) |
+|---|---:|---|
+| Native | 3,447,444 | `33f708ea0917dd459625d86d193a6cb2a8b3b8f85d29a329f7c0b6e9a570c7ef` |
+| Controller | 1,239,236 | `607dba53e7ecabf5c9083f2084b458731bcea090e3d53e31fa6743c31a32538a` |
+
+The **complete files, byte for byte**, and independently parsed ELF entry points, all four PT_LOAD layouts and payloads matched for each role. The cross-host comparison receipt SHA-256 is `947fef0de566731a4a0d8f01d10c7dd0abd1c4fd9d0c1e5283dc28a70c5eea1d`. This is positive same-architecture, two-host Linux user-ELF reproducibility evidence for a new, explicitly constrained build procedure. It does **not** establish that the old frozen image IDs match, that a Mac builds identically, that the combined programs or production proving pipeline match, or that any actual transaction has been executed. No frozen value, production code, genesis, proof configuration or deployment was changed, and the branch is not for release.
+
