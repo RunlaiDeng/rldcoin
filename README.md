@@ -21,14 +21,17 @@ Install Rust 1.98.0 and the official RISC Zero Rust guest toolchain 1.88.0 with
 Building the local prover also requires CMake and platform C++ tools. On macOS,
 install Xcode and its Metal toolchain. The build helper explicitly selects
 Metal 3.1 for the pinned vendor kernels when the installed compiler defaults to
-Metal 4; it does not modify vendor sources or skip kernels.
+Metal 4; it does not modify vendor sources or skip kernels. Both the host and
+RISC Zero guest Cargo invocations must use their existing lockfiles. The macOS
+helper exports `RISC0_BUILD_LOCKED=1`; set it explicitly when invoking Cargo on
+Linux, because the outer `--locked` flag does not propagate to the guest build.
 
 ```sh
 # macOS, including both real guest programs and local succinct prover
 ./tools/build-macos.sh
 
 # Linux with its standard C++ build toolchain
-cargo build --release --workspace --locked
+RISC0_BUILD_LOCKED=1 cargo build --release --workspace --locked
 
 # Command descriptions; these do not start a network
 ./target/release/rld --help
@@ -49,8 +52,8 @@ A mismatching old store remains unchanged and needs its matching historical
 release; this is not a monetary upgrade/migration command.
 
 For an authorized native/proof source revision, first build the real prover from
-that source (`cargo build --release -p rld-prover --locked`, using the macOS helper
-where needed), then run `python3 tools/pin-executable-profile.py`. Review that
+that source (`RISC0_BUILD_LOCKED=1 cargo build --release -p rld-prover --locked`,
+using the macOS helper where needed), then run `python3 tools/pin-executable-profile.py`. Review that
 public binding, build the complete workspace and compare `rld profile` with the
 actual `rld-prover profile`. The node build script rejects stale native/proof
 source fingerprints. Pinning alone is not verification that a stale prover was

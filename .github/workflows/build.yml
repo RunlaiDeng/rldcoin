@@ -1,7 +1,7 @@
 name: Compile
 on:
   push:
-    branches: [main]
+    branches: [main, research/a01-profile-observation-20261223]
   pull_request:
 permissions:
   contents: read
@@ -16,6 +16,8 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
       - run: cargo check -p rld --locked
+      - name: Test build observation helpers (synthetic local fixtures only)
+        run: python3 -B -m unittest discover -s tools/tests -p "test_*.py" -v
   guest-and-prover:
     runs-on: ubuntu-latest
     steps:
@@ -84,3 +86,10 @@ jobs:
           fi
           cat "$RLD_GUEST_LOCK_LOG"
           git diff --exit-code HEAD -- Cargo.lock methods/guest/Cargo.lock spec/EXECUTABLE_PROFILE.json
+      # The previous step already built these exact debug executables. Do not
+      # rebuild or invoke a witness/proof command just to observe their profile.
+      - name: Observe compiled profiles (one debug build, not A01)
+        run: |
+          python3 -B tools/observe-compiled-profile.py --spec spec/EXECUTABLE_PROFILE.json \
+            --host target/debug/rld --prover target/debug/rld-prover \
+            --target target --build target/debug/build
