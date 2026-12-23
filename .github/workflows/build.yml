@@ -45,4 +45,42 @@ jobs:
             "https://media.githubusercontent.com/media/risc0/risc0/$revision/risc0/circuit/recursion/src/recursion_zkr.zip"
           test "$(wc -c < "$archive")" -eq 59768781
           printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --strict
-          RECURSION_SRC_PATH="$archive" cargo build --workspace --locked
+          # The outer --locked does not propagate to the guest Cargo subprocess.
+          # Audit only that invocation and forward its arguments to the same Cargo.
+          audit="$(mktemp -d "$RUNNER_TEMP/rld-guest-cargo.XXXXXXXX")"
+          export RLD_REAL_CARGO="$(command -v cargo)"
+          export RLD_GUEST_MANIFEST="$(realpath methods/guest/Cargo.toml)"
+          export RLD_GUEST_LOCK_LOG="$audit/observed"
+          cat > "$audit/cargo" <<'CARGO_AUDIT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          args=("$@")
+          target=
+          manifest=
+          locked=false
+          for ((i = 1; i < ${#args[@]}; i++)); do
+            case "${args[i]}" in
+              --target) target="${args[i+1]:-}" ;;
+              --manifest-path) manifest="${args[i+1]:-}" ;;
+              --locked) locked=true ;;
+            esac
+          done
+          if [[ "${args[0]:-}" == build && "$target" == riscv32im-risc0-zkvm-elf &&
+                "$manifest" == "$RLD_GUEST_MANIFEST" ]]; then
+            if [[ "$locked" != true ]]; then
+              echo "RISC Zero guest Cargo received no --locked argument." >&2
+              exit 78
+            fi
+            echo "Observed RISC Zero guest Cargo build with --locked." >> "$RLD_GUEST_LOCK_LOG"
+          fi
+          exec "$RLD_REAL_CARGO" "$@"
+          CARGO_AUDIT
+          chmod +x "$audit/cargo"
+          PATH="$audit:$PATH" RISC0_BUILD_LOCKED=1 RECURSION_SRC_PATH="$archive" \
+            "$RLD_REAL_CARGO" build --workspace --locked
+          if [[ ! -s "$RLD_GUEST_LOCK_LOG" ]]; then
+            echo "No locked RISC Zero guest Cargo build was observed." >&2
+            exit 1
+          fi
+          cat "$RLD_GUEST_LOCK_LOG"
+          git diff --exit-code HEAD -- Cargo.lock methods/guest/Cargo.lock spec/EXECUTABLE_PROFILE.json
