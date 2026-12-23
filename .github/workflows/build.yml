@@ -53,6 +53,12 @@ jobs:
           export RLD_REAL_CARGO="$(command -v cargo)"
           export RLD_GUEST_MANIFEST="$(realpath methods/guest/Cargo.toml)"
           export RLD_GUEST_LOCK_LOG="$audit/observed"
+          export RLD_CAPTURE_A01_EVIDENCE=false
+          export RLD_BUILD_INPUTS="$RUNNER_TEMP/rld-a01-build-inputs.txt"
+          if [[ "$GITHUB_EVENT_NAME" == push &&
+                "$GITHUB_REF" == refs/heads/research/a01-profile-observation-20261223 ]]; then
+            RLD_CAPTURE_A01_EVIDENCE=true
+          fi
           cat > "$audit/cargo" <<'CARGO_AUDIT'
           #!/usr/bin/env bash
           set -euo pipefail
@@ -73,6 +79,39 @@ jobs:
               echo "RISC Zero guest Cargo received no --locked argument." >&2
               exit 78
             fi
+            if [[ "${RLD_CAPTURE_A01_EVIDENCE:-false}" == true ]]; then
+              # The vendor SDK gives this actual subprocess its guest compiler,
+              # flags and target. Record only selected values; no environment dump.
+              (
+                set -o noclobber
+                umask 077
+                exec > "$RLD_BUILD_INPUTS"
+                printf 'format=RLD-PUBLIC-COMPILE-INPUTS-1\n'
+                printf 'runner_image_os=%q\nrunner_image_version=%q\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+                printf 'checkout=%s\n' "$(git rev-parse HEAD)"
+                checkout="$(git rev-parse --show-toplevel)"
+                uname -srmo
+                printf 'guest_cargo='
+                printf ' %q' "$RLD_REAL_CARGO" "${args[@]}"
+                printf '\nguest_rustc=%q\nguest_encoded_rustflags=%q\n' "$RUSTC" "$CARGO_ENCODED_RUSTFLAGS"
+                printf 'guest_cc=%q\nguest_cflags=%q\n' "${CC:-}" "${CFLAGS_riscv32im_risc0_zkvm_elf:-}"
+                printf 'guest_build_debug=%q\n' "${RISC0_BUILD_DEBUG:-}"
+                "$RLD_REAL_CARGO" -Vv
+                "$RUSTC" -vV
+                "$HOME/.risc0/bin/rzup" --version
+                sysroot="$("$RUSTC" --print sysroot)"
+                shopt -s nullglob
+                support=("$sysroot/lib/rustlib/$target/lib/"*.rlib "$sysroot/lib/rustlib/"*/bin/rust-lld)
+                sha256sum -- "$RUSTC" "$(rustup which cargo)" \
+                  "$RECURSION_SRC_PATH" "$checkout/Cargo.lock" "$manifest" "$(dirname "$manifest")/Cargo.lock" "${support[@]}"
+                if r0vm_path="$(command -v r0vm)"; then
+                  printf 'r0vm_available=%q\n' "$r0vm_path"
+                  sha256sum -- "$r0vm_path"
+                else
+                  printf 'r0vm_available=no\n'
+                fi
+              )
+            fi
             echo "Observed RISC Zero guest Cargo build with --locked." >> "$RLD_GUEST_LOCK_LOG"
           fi
           exec "$RLD_REAL_CARGO" "$@"
@@ -88,8 +127,21 @@ jobs:
           git diff --exit-code HEAD -- Cargo.lock methods/guest/Cargo.lock spec/EXECUTABLE_PROFILE.json
       # The previous step already built these exact debug executables. Do not
       # rebuild or invoke a witness/proof command just to observe their profile.
-      - name: Observe compiled profiles (one debug build, not A01)
+      - name: Observe compiled profiles (one debug host build, not A01)
+        id: observe-compiled
+        if: github.event_name == 'push' && github.ref == 'refs/heads/research/a01-profile-observation-20261223'
         run: |
           python3 -B tools/observe-compiled-profile.py --spec spec/EXECUTABLE_PROFILE.json \
             --host target/debug/rld --prover target/debug/rld-prover \
-            --target target --build target/debug/build
+            --target target --build target/debug/build \
+            --provenance "$RUNNER_TEMP/rld-a01-build-inputs.txt" \
+            --capture "$RUNNER_TEMP/rld-a01-compiled-evidence"
+      - name: Retain verified public compile evidence even on mismatch
+        if: ${{ !cancelled() && (steps.observe-compiled.outcome == 'success' || steps.observe-compiled.outcome == 'failure') }}
+        # actions/upload-artifact v4.6.2. Keep only the explicit local archive.
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rld-a01-compiled-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rld-a01-compiled-evidence/
+          if-no-files-found: error
+          retention-days: 30

@@ -10,12 +10,18 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 PROFILE_FIELDS = {"native_image", "controller_image", "control_root",
                   "verifier_parameters", "backend"}
 DIGEST = re.compile(r"[0-9a-f]{64}")
 MAX_JSON = 64 * 1024
+MAX_BINARY = 32 * 1024 * 1024
+ROLES = ("native", "controller")
+METHOD_FILES = {"methods.rs", *(role + ext for role in ROLES for ext in (".bin", ".user.elf"))}
+BUNDLE_FORMAT = "RLD-COMPILED-PROFILE-EVIDENCE-1"
+BUNDLE_FILES = METHOD_FILES | {"binding.json", "build-inputs.txt", "observation.json"}
 
 
 def require(condition, message):
@@ -71,7 +77,7 @@ def read_binding(path):
     return source, wanted
 
 
-def observe_methods(target, build):
+def locate_methods(target, build):
     target = target.resolve(strict=True)
     generated = list(build.glob("rld-methods-*/out/methods.rs"))
     require(len(generated) == 1, "expected exactly one generated rld-methods methods.rs")
@@ -81,7 +87,7 @@ def observe_methods(target, build):
         raw = stream.read(MAX_JSON + 1)
     require(len(raw) <= MAX_JSON, "generated methods.rs exceeds size bound")
     source = raw.decode("utf-8")
-    evidence = {"generated_methods": describe(methods)}
+    files = {"methods.rs": methods}
     paths = set()
     for role in ("NATIVE", "CONTROLLER"):
         path_values = re.findall(r"^pub const " + role + r'_PATH: &str = ("[^"\n]+");$', source, re.M)
@@ -98,11 +104,120 @@ def observe_methods(target, build):
         require(program not in paths and user_elf not in paths and program != user_elf,
                 role + ": duplicate program paths")
         paths.update((program, user_elf))
-        evidence[role.lower()] = {"combined_program": describe(program), "user_elf": describe(user_elf)}
-    return evidence
+        files[role.lower() + ".bin"] = program
+        files[role.lower() + ".user.elf"] = user_elf
+    return files
 
 
-def observe(spec, host, prover, target, build):
+def evidence_limit(name):
+    return MAX_BINARY if name.endswith((".elf", ".bin")) else MAX_JSON
+
+
+def evidence_fingerprint(path, limit):
+    require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= limit,
+            "missing, oversized, or non-regular evidence file")
+    fingerprint = describe(path)
+    require(fingerprint["bytes"] <= limit, "evidence file grew across read")
+    return fingerprint
+
+
+def method_fingerprints(files):
+    return {
+        "generated_methods": evidence_fingerprint(files["methods.rs"], MAX_JSON),
+        **{role: {"combined_program": evidence_fingerprint(files[role + ".bin"], MAX_BINARY),
+                  "user_elf": evidence_fingerprint(files[role + ".user.elf"], MAX_BINARY)}
+           for role in ROLES},
+    }
+
+
+def json_text(value):
+    return json.dumps(value, indent=2, sort_keys=True) + "\n"
+
+
+def preserve(directory, provenance, spec, files, report):
+    # Input files are explicitly selected; no workspace, env dump or wallet.
+    inputs = {**files, "binding.json": spec, "build-inputs.txt": provenance}
+    manifest = {"format": BUNDLE_FORMAT, "files": {}}
+    directory.mkdir(mode=0o700, exist_ok=False)
+    try:
+        for name, src in sorted(inputs.items()):
+            limit = evidence_limit(name)
+            before = evidence_fingerprint(src, limit)
+            dst = directory / name
+            with src.open("rb") as reader, dst.open("xb") as writer:
+                for chunk in iter(lambda: reader.read(256 * 1024), b""):
+                    writer.write(chunk)
+                    require(writer.tell() <= limit, "evidence copy exceeded bound")
+            after = evidence_fingerprint(dst, limit)
+            require(before == after, "build evidence changed during copy")
+            manifest["files"][name] = after
+        require(method_fingerprints({name: directory / name for name in METHOD_FILES}) ==
+                report["risc0_build_artifacts"] and
+                manifest["files"]["binding.json"] == report["binding"]["file"],
+                "archived build files differ from the observation")
+        with (directory / "observation.json").open("x", encoding="utf-8") as stream:
+            stream.write(json_text(report))
+        manifest["files"]["observation.json"] = evidence_fingerprint(directory / "observation.json", MAX_JSON)
+        with (directory / "manifest.json").open("x", encoding="utf-8") as stream:
+            stream.write(json_text(manifest))
+    except (ValueError, OSError):
+        shutil.rmtree(directory)
+        raise
+
+
+def read_bundle(directory):
+    def json_file(name):
+        path = directory / name
+        evidence_fingerprint(path, MAX_JSON)
+        with path.open("rb") as stream:
+            return parse_json(stream.read(MAX_JSON + 1))
+
+    manifest = json_file("manifest.json")
+    require(type(manifest) is dict and manifest.get("format") == BUNDLE_FORMAT and
+            type(manifest.get("files")) is dict and set(manifest["files"]) == BUNDLE_FILES and
+            {path.name for path in directory.iterdir()} == BUNDLE_FILES | {"manifest.json"},
+            "unexpected evidence bundle layout")
+    for name, expected in manifest["files"].items():
+        require(evidence_fingerprint(directory / name, evidence_limit(name)) == expected,
+                "evidence digest mismatch: " + name)
+    report = json_file("observation.json")
+    require(type(report) is dict and report.get("format") == "RLD-COMPILED-PROFILE-OBSERVATION-1" and
+            all(report.get(key) is False for key in
+                ("a01_passed", "performed_proving", "mainnet_ready", "cross_platform_reproduction_established")),
+            "expected a non-qualifying build observation")
+    require(report.get("risc0_build_artifacts") ==
+            method_fingerprints({name: directory / name for name in METHOD_FILES}) and
+            type(report.get("binding")) is dict and
+            report["binding"].get("file") == manifest["files"]["binding.json"],
+            "observation does not describe its evidence files")
+    _, expected = read_binding(directory / "binding.json")
+    prover = report.get("actual_prover_profile")
+    require(type(prover) is dict and set(prover) == set(expected) and
+            all(type(prover[key]) is str and DIGEST.fullmatch(prover[key])
+                for key in PROFILE_FIELDS - {"backend"}),
+            "invalid observed prover profile")
+    return report, manifest["files"]
+
+
+def compare_evidence(left, right):
+    first, one = read_bundle(left)
+    second, two = read_bundle(right)
+    return {
+        "format": "RLD-COMPILED-PROFILE-EVIDENCE-COMPARISON-1",
+        "a01_passed": False,
+        "mainnet_ready": False,
+        "same_binding": one["binding.json"] == two["binding.json"],
+        "same_recorded_build_inputs": one["build-inputs.txt"] == two["build-inputs.txt"],
+        "roles": {role: {
+            "same_user_elf": one[role + ".user.elf"] == two[role + ".user.elf"],
+            "same_combined_program": one[role + ".bin"] == two[role + ".bin"],
+            "same_observed_image": first["actual_prover_profile"][role + "_image"] ==
+                                   second["actual_prover_profile"][role + "_image"],
+        } for role in ROLES},
+    }
+
+
+def observe(spec, host, prover, target, build, capture=None, provenance=None):
     report = {
         "format": "RLD-COMPILED-PROFILE-OBSERVATION-1",
         "scope": "one existing local build",
@@ -127,26 +242,44 @@ def observe(spec, host, prover, target, build):
         report["prover_mismatched_fields"] = sorted(
             k for k in set(actual_prover) | set(expected) if
             k not in actual_prover or k not in expected or actual_prover[k] != expected[k])
-        report["risc0_build_artifacts"] = observe_methods(target, build)
+        files = locate_methods(target, build)
+        report["risc0_build_artifacts"] = method_fingerprints(files)
+        match = report["host_matches_lock"] and report["prover_matches_lock"]
+        report["result"] = "COMPILED_PROFILE_OBSERVATION_MATCH_ONLY" if match else "COMPILED_PROFILE_MISMATCH"
+        if capture:
+            preserve(capture, provenance, spec, files, report)
     except (ValueError, TypeError, OSError, subprocess.SubprocessError) as error:
         report["result"] = "COMPILED_PROFILE_OBSERVATION_INCOMPLETE"
         # Do not include child output or arbitrary environment data on errors.
         report["error"] = str(error) if isinstance(error, ValueError) else type(error).__name__
         return report, 2
-    if not (report["host_matches_lock"] and report["prover_matches_lock"]):
-        report["result"] = "COMPILED_PROFILE_MISMATCH"
-        return report, 3
-    report["result"] = "COMPILED_PROFILE_OBSERVATION_MATCH_ONLY"
-    return report, 0
+    return report, 0 if match else 3
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("spec", "host", "prover", "target", "build"):
-        parser.add_argument("--" + key, required=True, type=Path)
+        parser.add_argument("--" + key, type=Path)
+    parser.add_argument("--capture", type=Path, help="new directory for verified build evidence")
+    parser.add_argument("--provenance", type=Path, help="allowlisted runner and exact guest build inputs")
+    parser.add_argument("--compare-evidence", nargs=2, type=Path, metavar=("LEFT", "RIGHT"))
     args = parser.parse_args()
-    report, status = observe(args.spec, args.host, args.prover, args.target, args.build)
-    print(json.dumps(report, indent=2, sort_keys=True))
+    inputs = (args.spec, args.host, args.prover, args.target, args.build)
+    if args.compare_evidence:
+        if any((*inputs, args.capture, args.provenance)):
+            parser.error("comparison cannot be combined with observation inputs")
+        try:
+            print(json_text(compare_evidence(*args.compare_evidence)), end="")
+        except (OSError, ValueError, TypeError) as error:
+            print(json_text({"result": "INVALID_EVIDENCE_BUNDLE",
+                             "error": str(error) if isinstance(error, ValueError) else type(error).__name__}), end="")
+            raise SystemExit(2)
+        return
+    if not all(inputs) or bool(args.capture) != bool(args.provenance):
+        parser.error("observation requires --spec, --host, --prover, --target and --build; "
+                     "--capture requires --provenance and vice versa")
+    report, status = observe(*inputs, capture=args.capture, provenance=args.provenance)
+    print(json_text(report), end="")
     raise SystemExit(status)
 
 

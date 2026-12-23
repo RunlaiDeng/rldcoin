@@ -56,10 +56,10 @@ class ObserveProfileTests(unittest.TestCase):
             f"pub const {role}_PATH: &str = {self.contents[role]};\n"
             for role in self.contents))
 
-    def run_collector(self, expected_status):
+    def run_collector(self, expected_status, *extra):
         proc = subprocess.run([sys.executable, "-B", str(COLLECT),
             "--spec", str(self.spec), "--host", str(self.host), "--prover", str(self.prover),
-            "--target", str(self.target), "--build", str(self.build)],
+            "--target", str(self.target), "--build", str(self.build), *map(str, extra)],
             text=True, capture_output=True, timeout=30, check=False)
         self.assertEqual(proc.returncode, expected_status, proc.stderr + proc.stdout)
         report = json.loads(proc.stdout)
@@ -113,6 +113,80 @@ class ObserveProfileTests(unittest.TestCase):
         Path(json.loads(self.contents["NATIVE"])).with_suffix("").unlink()
         result = self.run_collector(2)
         self.assertEqual(result["result"], "COMPILED_PROFILE_OBSERVATION_INCOMPLETE")
+
+    def capture(self, expected_status, destination):
+        provenance = self.root / "provenance.txt"
+        provenance.write_text("fixture only: cargo build --locked")
+        return self.run_collector(expected_status, "--capture", destination, "--provenance", provenance)
+
+    def compare(self, left, right, exit_code=0):
+        proc = subprocess.run([sys.executable, "-B", str(COLLECT),
+            "--compare-evidence", str(left), str(right)],
+            text=True, capture_output=True, timeout=30, check=False)
+        self.assertEqual(proc.returncode, exit_code, proc.stderr + proc.stdout)
+        return json.loads(proc.stdout)
+
+    def test_mismatch_retains_the_originals_and_preserves_failure(self):
+        self.executable(self.prover, {**EXPECTED, "native_image": "9" * 64})
+        destination = self.root / "evidence"
+        result = self.capture(3, destination)
+        self.assertEqual(json.loads((destination / "observation.json").read_text()), result)
+        self.assertEqual((destination / "methods.rs").read_bytes(), self.methods.read_bytes())
+        for role in self.contents:
+            combined = Path(json.loads(self.contents[role]))
+            self.assertEqual((destination / (role.lower() + ".bin")).read_bytes(), combined.read_bytes())
+            self.assertEqual((destination / (role.lower() + ".user.elf")).read_bytes(),
+                             combined.with_suffix("").read_bytes())
+        self.assertEqual(set(p.name for p in destination.iterdir()), {
+            "methods.rs", "binding.json", "build-inputs.txt", "observation.json", "manifest.json",
+            "native.bin", "native.user.elf", "controller.bin", "controller.user.elf",
+        })
+
+    def test_offline_comparison_separates_user_combined_and_observed_image_differences(self):
+        first = self.root / "first"
+        second = self.root / "second"
+        self.capture(0, first)
+        self.executable(self.prover, {**EXPECTED, "native_image": "9" * 64})
+        Path(json.loads(self.contents["NATIVE"])).write_bytes(b"new combined file")
+        Path(json.loads(self.contents["CONTROLLER"])).with_suffix("").write_bytes(b"new user file")
+        self.capture(3, second)
+        result = self.compare(first, second)
+        self.assertTrue(result["same_binding"])
+        self.assertTrue(result["same_recorded_build_inputs"])
+        self.assertFalse(result["a01_passed"])
+        self.assertFalse(result["mainnet_ready"])
+        self.assertEqual(result["roles"], {
+            "native": {"same_user_elf": True, "same_combined_program": False, "same_observed_image": False},
+            "controller": {"same_user_elf": False, "same_combined_program": True, "same_observed_image": True},
+        })
+
+    def test_corrupted_or_extra_file_is_refused(self):
+        first = self.root / "first"
+        self.capture(0, first)
+        (first / "native.bin").write_bytes(b"corrupted")
+        self.assertIn("digest mismatch", self.compare(first, first, 2)["error"])
+        (first / "unexpected.txt").write_bytes(b"not listed in the archive")
+        self.assertIn("unexpected evidence bundle layout", self.compare(first, first, 2)["error"])
+
+    def test_failed_capture_does_not_overwrite_or_publish_partial_destination(self):
+        first = self.root / "first"
+        self.capture(0, first)
+        previous = (first / "manifest.json").read_bytes()
+        self.capture(2, first)
+        self.assertEqual((first / "manifest.json").read_bytes(), previous)
+        destination = self.root / "incomplete"
+        missing = self.root / "absent-provenance"
+        self.run_collector(2, "--capture", destination, "--provenance", missing)
+        self.assertFalse(destination.exists())
+
+    def test_cannot_archive_provenance_from_symlink(self):
+        outside = self.root / "unselected.txt"
+        outside.write_text("outside archive source")
+        link = self.root / "provenance-link"
+        link.symlink_to(outside)
+        destination = self.root / "archive"
+        self.run_collector(2, "--capture", destination, "--provenance", link)
+        self.assertFalse(destination.exists())
 
 
 if __name__ == "__main__":
