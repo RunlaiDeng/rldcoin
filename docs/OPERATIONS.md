@@ -49,10 +49,24 @@ No global Earth directory is required. Actual contacts are required for delivery
 
 ## Ordinary mining
 
+For a source-built client, `rld --version` identifies the package version,
+not release qualification; `rld profile` reports its pinned host profile.
+`rld mine --help` describes the required files and resource ranges without
+opening a wallet or connecting to a node. This remains experimental software,
+not a downloadable mainnet mining product.
+
 A user creates their own encrypted wallet, obtains the authenticated intended
 currency descriptor and configures a node endpoint (plus its certificate and pin
-for HTTPS). `rld mine` requests active grant frontiers and searches Argon2id work
-with a bounded number of CPU workers. Each worker requires at least the work
+for HTTPS). The TLS certificate and its SHA-256 pin must be supplied together
+for pinned HTTPS. An HTTPS URI with neither uses ordinary certificate validation,
+not a pinned identity; it is not a substitute for the intended endpoint's
+independently approved certificate and pin in this guide. Plain HTTP is
+limited to literal loopback addresses such as 127.0.0.1 and ::1. Invalid worker
+counts, refresh intervals, endpoint configuration or currency descriptors are
+reported before the mining command asks for a wallet password.
+
+`rld mine` requests active grant frontiers and searches Argon2id work with a
+bounded number of CPU workers. Each worker requires at least the work
 profile's 64 MiB working memory plus process overhead. A found solution is signed
 by that user's payout key and submitted. Empty frontiers and temporary work
 endpoint failures (including HTTP 429 rate limits) wait with a bounded backoff.

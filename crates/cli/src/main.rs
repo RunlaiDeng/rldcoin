@@ -28,7 +28,9 @@ use zeroize::Zeroizing;
 #[derive(Parser)]
 #[command(
     name = "rld",
-    about = "RLD controller protocol node, wallet, public-work miner and operator tools"
+    version,
+    about = "RLD controller protocol node, wallet, public-work miner and operator tools",
+    after_help = "Experimental software; not a launched monetary network. The package version is not proof-profile or release qualification. Use `rld profile` for the pinned host profile."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -61,6 +63,11 @@ enum Command {
         #[command(subcommand)]
         command: ControllerCommand,
     },
+    /// Search for candidate issuance work (experimental)
+    #[command(
+        long_about = "Search for candidate issuance work using a previously configured node and local encrypted wallet. Experimental software; not a launched monetary network.",
+        after_help = "Requires an independently authenticated currency descriptor and intended node. Configure both certificate and pin for pinned HTTPS. A found solution or queue acknowledgement is not an earned RLD reward; certified inclusion is required. Mining may earn nothing."
+    )]
     Mine(MineArgs),
     Draft {
         #[command(flatten)]
@@ -187,10 +194,13 @@ enum RelayAction {
 }
 #[derive(Clone, ClapArgs)]
 struct KeyFile {
+    /// Encrypted local key vault file
     #[arg(long)]
     key: PathBuf,
+    /// Separately retained latest-head file for that vault
     #[arg(long)]
     key_head: PathBuf,
+    /// Read the vault password from standard input instead of the terminal prompt
     #[arg(long)]
     password_stdin: bool,
 }
@@ -203,10 +213,13 @@ struct StoreArgs {
 }
 #[derive(Clone, ClapArgs)]
 struct Api {
+    /// Explicit node URL (unencrypted HTTP only on a literal loopback address)
     #[arg(long)]
     node: String,
+    /// Trusted TLS certificate PEM file; supply together with --tls-pin
     #[arg(long)]
     tls_certificate: Option<PathBuf>,
+    /// SHA-256 digest of the intended server end-entity certificate in DER form (hex)
     #[arg(long)]
     tls_pin: Option<String>,
 }
@@ -543,10 +556,13 @@ struct MineArgs {
     api: Api,
     #[command(flatten)]
     key: KeyFile,
+    /// Independently authenticated currency descriptor JSON
     #[arg(long)]
     currency: PathBuf,
+    /// CPU workers, 1-64; at least 64 MiB per worker plus process overhead
     #[arg(long, default_value_t = 1)]
     threads: usize,
+    /// Target search-round seconds, 1-60, before refreshing available work
     #[arg(long, default_value_t = 2)]
     refresh_seconds: u64,
 }
@@ -2348,10 +2364,18 @@ impl<T: Send + 'static> MiningWorkers<T> {
 
 async fn mine(args: MineArgs) -> Result<()> {
     ensure!(
-        (1..=64).contains(&args.threads) && (1..=60).contains(&args.refresh_seconds),
-        "miner resource bounds"
+        (1..=64).contains(&args.threads),
+        "miner --threads must be in 1..=64 (at least 64 MiB per worker plus overhead)"
     );
-    let currency = read_currency(&args.currency)?;
+    ensure!(
+        (1..=60).contains(&args.refresh_seconds),
+        "miner --refresh-seconds must be in 1..=60"
+    );
+    // Validate the endpoint and optional pin/certificate before asking for a
+    // password or opening a wallet. Constructing a client makes no request.
+    let client = client(&args.api).context("invalid miner node endpoint or TLS configuration")?;
+    let currency = read_currency(&args.currency)
+        .context("cannot use the intended currency descriptor for mining")?;
     let vault = Arc::new(Mutex::new(open_key(&args.key)?));
     let public = vault
         .lock()
@@ -2362,7 +2386,6 @@ async fn mine(args: MineArgs) -> Result<()> {
         threshold: 1,
         keys: vec![public],
     };
-    let client = client(&args.api)?;
     let base = args.api.node.trim_end_matches('/');
     let work_url = format!("{base}/v1/work");
     let submit_url = format!("{base}/v1/submit");
