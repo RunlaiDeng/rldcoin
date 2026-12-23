@@ -21,14 +21,17 @@ Install Rust 1.98.0 and the official RISC Zero Rust guest toolchain 1.88.0 with
 Building the local prover also requires CMake and platform C++ tools. On macOS,
 install Xcode and its Metal toolchain. The build helper explicitly selects
 Metal 3.1 for the pinned vendor kernels when the installed compiler defaults to
-Metal 4; it does not modify vendor sources or skip kernels.
+Metal 4; it does not modify vendor sources or skip kernels. Both Cargo
+lockfiles must be respected: the outer Cargo `--locked` flag does not reach
+the RISC Zero guest subprocess. The macOS helper exports
+`RISC0_BUILD_LOCKED=1`; on Linux supply it explicitly.
 
 ```sh
 # macOS, including both real guest programs and local succinct prover
 ./tools/build-macos.sh
 
 # Linux with its standard C++ build toolchain
-cargo build --release --workspace --locked
+RISC0_BUILD_LOCKED=1 cargo build --release --workspace --locked
 
 # Command descriptions; these do not start a network
 ./target/release/rld --help
@@ -49,13 +52,36 @@ A mismatching old store remains unchanged and needs its matching historical
 release; this is not a monetary upgrade/migration command.
 
 For an authorized native/proof source revision, first build the real prover from
-that source (`cargo build --release -p rld-prover --locked`, using the macOS helper
+that source (`RISC0_BUILD_LOCKED=1 cargo build --release -p rld-prover --locked`, using the macOS helper
 where needed), then run `python3 tools/pin-executable-profile.py`. Review that
 public binding, build the complete workspace and compare `rld profile` with the
 actual `rld-prover profile`. The node build script rejects stale native/proof
 source fingerprints. Pinning alone is not verification that a stale prover was
 rebuilt or that a Linux build reproduces the same image; those comparisons remain
 required release evidence. The existing CI compiles the committed binding.
+If the locked RISC Zero recursion archive download fails, the
+[CI recipe](.github/workflows/build.yml) shows how to obtain the identical
+upstream archive, verify its byte count and SHA-256, and pass it through
+`RECURSION_SRC_PATH`. Do not disable integrity verification or replace the
+profile to make a build succeed.
+
+## Source-built CLI (offline inspection only)
+
+With Rust 1.98.0 and host build dependencies, the CLI can be built separately
+for local help and version inspection, without building a guest or prover:
+
+```sh
+cargo build -p rld --locked
+./target/debug/rld --version
+./target/debug/rld --help
+./target/debug/rld mine --help
+```
+
+These commands do not require a wallet or connect to a node. A source build,
+a successful compile and a package version are not released, qualified
+mining products. The repository has no installer or published release
+package for Windows, macOS or Linux; system compatibility, independent
+release signatures and real mining remain separate acceptance gates.
 
 ## Components
 
