@@ -1901,6 +1901,111 @@ fn codec_command(kind: &str, input: &Path, output: Option<&Path>) -> Result<()> 
         _ => bail!("unsupported typed codec kind"),
     }
 }
+// Retry only acquisition of fresh work, never signed submissions. Untrusted
+// or wrong-network responses remain fatal; no stale work is kept across polls.
+fn retryable_mining_transport(error: &reqwest::Error) -> bool {
+    use std::{error::Error, io::ErrorKind};
+
+    if error.is_timeout() {
+        return true;
+    }
+    let mut cause = error.source();
+    while let Some(err) = cause {
+        if err.downcast_ref::<io::Error>().is_some_and(|io| {
+            matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::HostUnreachable
+            )
+        }) {
+            return true;
+        }
+        cause = err.source();
+    }
+    // Certificate, endpoint and protocol errors must not silently loop.
+    false
+}
+
+enum MiningPoll {
+    Ready(Vec<(Grant, Segment)>),
+    Empty,
+    Unavailable,
+}
+
+async fn poll_mining_work(
+    client: &reqwest::Client,
+    work_url: &str,
+    currency: &Currency,
+) -> Result<MiningPoll> {
+    let res = match client.get(work_url).send().await {
+        Ok(res) => res,
+        Err(error) if retryable_mining_transport(&error) => return Ok(MiningPoll::Unavailable),
+        Err(error) => return Err(error.into()),
+    };
+    if matches!(res.status().as_u16(), 408 | 502 | 503 | 504) {
+        return Ok(MiningPoll::Unavailable);
+    }
+    let bytes = match response(res).await {
+        Ok(bytes) => bytes,
+        Err(error)
+            if error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(retryable_mining_transport) =>
+        {
+            return Ok(MiningPoll::Unavailable);
+        }
+        Err(error) => return Err(error),
+    };
+    let (advertised, config, _covers, tasks): (
+        Currency,
+        Configuration,
+        Vec<Cover>,
+        Vec<(Grant, Segment)>,
+    ) = decode(&bytes, rld_protocol::MAX_CAPSULE)?;
+    ensure!(
+        advertised == *currency && config.currency == currency.id(),
+        "miner currency mismatch"
+    );
+    if tasks.is_empty() {
+        Ok(MiningPoll::Empty)
+    } else {
+        Ok(MiningPoll::Ready(tasks))
+    }
+}
+
+async fn wait_mining_work(
+    client: &reqwest::Client,
+    work_url: &str,
+    currency: &Currency,
+    refresh: Duration,
+) -> Result<Vec<(Grant, Segment)>> {
+    let mut last_notice = None;
+    let mut delay = refresh;
+    loop {
+        let notice = match poll_mining_work(client, work_url, currency).await? {
+            MiningPoll::Ready(tasks) => {
+                if last_notice.is_some() {
+                    eprintln!("Issuance frontiers available; resuming local search.");
+                }
+                return Ok(tasks);
+            }
+            MiningPoll::Empty => "No active issuance frontiers; waiting for work.",
+            MiningPoll::Unavailable => "Work endpoint temporarily unavailable; retrying.",
+        };
+        if last_notice != Some(notice) {
+            eprintln!("{notice}");
+            last_notice = Some(notice);
+            delay = refresh;
+        }
+        tokio::time::sleep(delay).await;
+        delay = delay.saturating_mul(2).min(Duration::from_secs(60));
+    }
+}
+
 async fn mine(args: MineArgs) -> Result<()> {
     ensure!(
         (1..=64).contains(&args.threads) && (1..=60).contains(&args.refresh_seconds),
@@ -1918,31 +2023,16 @@ async fn mine(args: MineArgs) -> Result<()> {
         keys: vec![public],
     };
     let client = client(&args.api)?;
+    let work_url = format!("{}/v1/work", args.api.node.trim_end_matches('/'));
+    let refresh = Duration::from_secs(args.refresh_seconds);
     loop {
-        let bytes = response(
-            client
-                .get(format!("{}/v1/work", args.api.node.trim_end_matches('/')))
-                .send()
-                .await?,
-        )
-        .await?;
-        let (advertised, config, _covers, tasks): (
-            Currency,
-            Configuration,
-            Vec<Cover>,
-            Vec<(Grant, Segment)>,
-        ) = decode(&bytes, rld_protocol::MAX_CAPSULE)?;
-        ensure!(
-            advertised == currency && config.currency == currency.id(),
-            "miner currency mismatch"
-        );
-        ensure!(!tasks.is_empty(), "no active issuance frontiers available");
+        let tasks = wait_mining_work(&client, &work_url, &currency, refresh).await?;
         let mut workers = Vec::new();
         for worker in 0..args.threads {
             let (grant, segment) = tasks[worker % tasks.len()].clone();
             let payout = payout.clone();
             let c = currency.id();
-            let duration = Duration::from_secs(args.refresh_seconds);
+            let duration = refresh;
             workers.push(tokio::task::spawn_blocking(
                 move || -> Result<Option<Work>> {
                     let until = Instant::now() + duration;
