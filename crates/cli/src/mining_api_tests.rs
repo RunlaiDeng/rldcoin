@@ -420,3 +420,30 @@ async fn inconsistent_frontier_never_becomes_a_worker_assignment() {
         );
     }
 }
+
+#[test]
+fn mining_retry_after_is_bounded_and_unknown_values_are_conservative() {
+    use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+
+    let mut headers = HeaderMap::new();
+    assert_eq!(mining_retry_after(&headers), None);
+    for (value, expected) in [
+        ("0", 0),
+        ("3", 3),
+        ("3600", 3600),
+        ("3601", 3600),
+        ("999999999999999999999999999999", 3600),
+        ("Wed, 21 Oct 2015 07:28:00 GMT", 60),
+        ("-1", 60),
+        ("", 60),
+    ] {
+        headers.insert(RETRY_AFTER, HeaderValue::from_static(value));
+        assert_eq!(
+            mining_retry_after(&headers),
+            Some(Duration::from_secs(expected))
+        );
+    }
+    headers.insert(RETRY_AFTER, HeaderValue::from_static("2"));
+    headers.append(RETRY_AFTER, HeaderValue::from_static("3"));
+    assert_eq!(mining_retry_after(&headers), Some(Duration::from_secs(60)));
+}

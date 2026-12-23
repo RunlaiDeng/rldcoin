@@ -1944,10 +1944,32 @@ fn retryable_mining_transport(error: &reqwest::Error) -> bool {
     false
 }
 
+const MAX_MINING_BACKOFF: Duration = Duration::from_secs(60);
+const MAX_MINING_RETRY_AFTER_SECS: u64 = 60 * 60;
+
 enum MiningPoll {
     Ready(Vec<(Grant, Segment)>),
     Empty,
-    Unavailable,
+    Unavailable(Option<Duration>),
+}
+
+fn mining_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let all = headers.get_all(reqwest::header::RETRY_AFTER);
+    let mut values = all.iter();
+    let header = values.next()?;
+    let seconds = header.as_bytes();
+    // Only delta-seconds are supported. Unknown forms (such as HTTP dates)
+    // and multiple field values get a conservative local delay.
+    if seconds.is_empty() || !seconds.iter().all(u8::is_ascii_digit) || values.next().is_some() {
+        return Some(MAX_MINING_BACKOFF);
+    }
+    let seconds = std::str::from_utf8(seconds)
+        .ok()
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+        .unwrap_or(MAX_MINING_RETRY_AFTER_SECS);
+    Some(Duration::from_secs(
+        seconds.min(MAX_MINING_RETRY_AFTER_SECS),
+    ))
 }
 
 async fn poll_mining_work(
@@ -1957,11 +1979,13 @@ async fn poll_mining_work(
 ) -> Result<MiningPoll> {
     let res = match client.get(work_url).send().await {
         Ok(res) => res,
-        Err(error) if retryable_mining_transport(&error) => return Ok(MiningPoll::Unavailable),
+        Err(error) if retryable_mining_transport(&error) => {
+            return Ok(MiningPoll::Unavailable(None));
+        }
         Err(error) => return Err(error.into()),
     };
-    if matches!(res.status().as_u16(), 408 | 502 | 503 | 504) {
-        return Ok(MiningPoll::Unavailable);
+    if matches!(res.status().as_u16(), 408 | 429 | 502 | 503 | 504) {
+        return Ok(MiningPoll::Unavailable(mining_retry_after(res.headers())));
     }
     let bytes = match response(res).await {
         Ok(bytes) => bytes,
@@ -1970,7 +1994,7 @@ async fn poll_mining_work(
                 .downcast_ref::<reqwest::Error>()
                 .is_some_and(retryable_mining_transport) =>
         {
-            return Ok(MiningPoll::Unavailable);
+            return Ok(MiningPoll::Unavailable(None));
         }
         Err(error) => return Err(error),
     };
@@ -2015,23 +2039,26 @@ async fn wait_mining_work(
     let mut last_notice = None;
     let mut delay = refresh;
     loop {
-        let notice = match poll_mining_work(client, work_url, currency).await? {
+        let (notice, retry_after) = match poll_mining_work(client, work_url, currency).await? {
             MiningPoll::Ready(tasks) => {
                 if last_notice.is_some() {
                     eprintln!("Issuance frontiers available; resuming local search.");
                 }
                 return Ok(tasks);
             }
-            MiningPoll::Empty => "No active issuance frontiers; waiting for work.",
-            MiningPoll::Unavailable => "Work endpoint temporarily unavailable; retrying.",
+            MiningPoll::Empty => ("No active issuance frontiers; waiting for work.", None),
+            MiningPoll::Unavailable(retry_after) => (
+                "Work endpoint temporarily unavailable; retrying.",
+                retry_after,
+            ),
         };
         if last_notice != Some(notice) {
             eprintln!("{notice}");
             last_notice = Some(notice);
             delay = refresh;
         }
-        tokio::time::sleep(delay).await;
-        delay = delay.saturating_mul(2).min(Duration::from_secs(60));
+        tokio::time::sleep(delay.max(retry_after.unwrap_or_default())).await;
+        delay = delay.saturating_mul(2).min(MAX_MINING_BACKOFF);
     }
 }
 

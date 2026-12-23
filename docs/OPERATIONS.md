@@ -55,8 +55,10 @@ for HTTPS). `rld mine` requests active grant frontiers and searches Argon2id wor
 with a bounded number of CPU workers. Each worker requires at least the work
 profile's 64 MiB working memory plus process overhead. A found solution is signed
 by that user's payout key and submitted. Empty frontiers and temporary work
-endpoint failures wait with a bounded backoff; unusable frontier ranges stop
-before doing work. A matching queue acknowledgement is not an earned reward:
+endpoint failures (including HTTP 429 rate limits) wait with a bounded backoff.
+A `Retry-After` in seconds can extend a work-request delay up to one hour;
+unsupported or ambiguous values use a 60-second local delay. Invalid frontier
+responses still stop before doing work. A matching queue acknowledgement is not an earned reward:
 certified native inclusion consumes the slot and creates the fixed reward.
 A missing or inconsistent submission reply leaves the outcome unconfirmed;
 the miner does not automatically resend that signed submission.

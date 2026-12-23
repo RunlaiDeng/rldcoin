@@ -11,7 +11,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -108,12 +108,21 @@ impl Fixture {
     }
 
     async fn run(&self, replies: Vec<(&'static str, Vec<u8>)>) -> (Output, usize) {
+        self.run_with_retry_after(replies, None).await
+    }
+
+    async fn run_with_retry_after(
+        &self,
+        replies: Vec<(&'static str, Vec<u8>)>,
+        first_retry_after: Option<u64>,
+    ) -> (Output, usize) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(AtomicUsize::new(0));
         let server_seen = seen.clone();
         let server = tokio::spawn(async move {
-            for (status, body) in replies {
+            let mut advertised_at: Option<Instant> = None;
+            for (index, (status, body)) in replies.into_iter().enumerate() {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 while !request.ends_with(b"\r\n\r\n") {
@@ -122,10 +131,22 @@ impl Fixture {
                 }
                 assert!(request.starts_with(b"GET /v1/work HTTP/1.1\r\n"));
                 server_seen.fetch_add(1, Ordering::SeqCst);
+                if let (1, Some(at), Some(secs)) = (index, advertised_at, first_retry_after) {
+                    assert!(
+                        at.elapsed() >= Duration::from_secs(secs),
+                        "requested fresh work before the Retry-After delay elapsed"
+                    );
+                }
+                let retry_after = if let (0, Some(secs)) = (index, first_retry_after) {
+                    advertised_at = Some(Instant::now());
+                    format!("Retry-After: {secs}\r\n")
+                } else {
+                    String::new()
+                };
                 stream
                     .write_all(
                         format!(
-                            "HTTP/1.1 {status}\r\nContent-Type: application/cbor\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 {status}\r\nContent-Type: application/cbor\r\nContent-Length: {}\r\nConnection: close\r\n{retry_after}\r\n",
                             body.len()
                         )
                         .as_bytes(),
@@ -269,5 +290,29 @@ async fn malformed_work_stops_instead_of_entering_a_retry_loop() {
     assert!(!output.status.success());
     assert!(!stderr.trim().is_empty(), "expected a decode error");
     assert!(!stderr.contains("retrying"), "{stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[tokio::test]
+async fn rld_miner_honors_http_429_retry_after_then_checks_fresh_work() {
+    let fixture = Fixture::new();
+    let wrong = Configuration {
+        currency: Id::ZERO,
+        ..fixture.configuration.clone()
+    };
+    let (output, requests) = fixture
+        .run_with_retry_after(
+            vec![
+                ("429 Too Many Requests", b"slow down".to_vec()),
+                ("200 OK", fixture.work_response(&wrong)),
+            ],
+            Some(3),
+        )
+        .await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(requests, 2, "{stderr}");
+    assert!(!output.status.success());
+    assert!(stderr.contains("temporarily unavailable"), "{stderr}");
+    assert!(stderr.contains("miner currency mismatch"), "{stderr}");
     assert!(output.stdout.is_empty());
 }
