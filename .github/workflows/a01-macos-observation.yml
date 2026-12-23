@@ -1,0 +1,189 @@
+name: A01 macOS release observation
+on:
+  push:
+    branches: [research/a01-macos-release-observation-20261223]
+    paths: [.github/workflows/a01-macos-observation.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-release:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          # Match the Linux diagnostic source precisely; neither platform's
+          # observation changes or qualifies the frozen profile.
+          ref: e7e8d5e53628893b16f125a24e80a1b1d05fecc4
+          persist-credentials: false
+      - name: Validate arm64 tools and pin host Rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = e7e8d5e53628893b16f125a24e80a1b1d05fecc4
+          test -z "$(git status --porcelain)"
+          xcodebuild -version
+          xcrun --find metal
+          cmake --version
+          rustup toolchain install 1.98.0 --profile minimal
+          rustc -vV
+      - name: Verify official arm64 guest archive and install the same guest compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          bytes=406152725
+          digest=f3d6a3dbe09536f7166cff53fd5ded632a0b5409b7cfaa5202423f6c3323c04c
+          archive="$RUNNER_TEMP/rld-a01-macos-guest.tar.gz"
+          curl --fail --show-error --silent --location --retry 2 \
+            --connect-timeout 15 --max-time 300 --max-filesize "$bytes" \
+            --proto '=https' --proto-redir '=https' --output "$archive" \
+            https://github.com/risc0/rust/releases/download/r0.1.88.0/rust-toolchain-aarch64-apple-darwin.tar.gz
+          test "$(wc -c < "$archive" | tr -d ' ')" = "$bytes"
+          printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check
+          # Read one member's bytes without extracting paths, then require the
+          # actual SDK-selected rustc to match in the nested Cargo observation.
+          python3 -B - "$archive" > "$RUNNER_TEMP/rld-a01-macos-guest-rustc.sha256" <<'PY'
+          import hashlib
+          import sys
+          import tarfile
+          from pathlib import PurePosixPath
+          found = []
+          with tarfile.open(sys.argv[1], mode="r|gz") as archive:
+              for member in archive:
+                  if PurePosixPath(member.name).parts[-2:] != ("bin", "rustc"):
+                      continue
+                  if not member.isfile() or not 0 < member.size < 128 * 1024 * 1024:
+                      raise SystemExit("unexpected vendor rustc member")
+                  with archive.extractfile(member) as content:
+                      found.append(hashlib.file_digest(content, "sha256").hexdigest())
+          if len(found) != 1:
+              raise SystemExit("expected one vendor rustc member")
+          print(found[0])
+          PY
+          curl --fail --show-error --silent --location --retry 2 \
+            --connect-timeout 15 --max-time 120 --max-filesize 1048576 \
+            --proto '=https' --proto-redir '=https' --output "$RUNNER_TEMP/rld-rzup-install.sh" \
+            https://risczero.com/install
+          bash "$RUNNER_TEMP/rld-rzup-install.sh"
+          "$HOME/.risc0/bin/rzup" install rust 1.88.0
+      - name: Build unmodified release and record actual guest Cargo
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          revision=8c215e2f4ccdd935f0517bf05d90f1ae032840a9
+          digest=744b999f0a35b3c86753311c7efb2a0054be21727095cf105af6ee7d3f4d8849
+          archive="$RUNNER_TEMP/rld-a01-macos-recursion_zkr.zip"
+          curl --fail --show-error --silent --location --retry 2 \
+            --connect-timeout 15 --max-time 180 --max-filesize 59768781 \
+            --proto '=https' --proto-redir '=https' --output "$archive" \
+            "https://media.githubusercontent.com/media/risc0/risc0/$revision/risc0/circuit/recursion/src/recursion_zkr.zip"
+          test "$(wc -c < "$archive" | tr -d ' ')" = 59768781
+          printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 --check
+          audit="$(mktemp -d "$RUNNER_TEMP/rld-a01-macos-guest.XXXXXXXX")"
+          export RLD_REAL_CARGO="$(command -v cargo)"
+          export RLD_GUEST_MANIFEST="$(python3 -B -c 'from pathlib import Path; print(Path("methods/guest/Cargo.toml").resolve(strict=True))')"
+          export RLD_GUEST_LOCK_LOG="$audit/observed"
+          export RLD_CAPTURE_A01_EVIDENCE=true
+          export RLD_BUILD_INPUTS="$RUNNER_TEMP/rld-a01-macos-build-inputs.txt"
+          export RLD_VENDOR_GUEST_ARCHIVE="$RUNNER_TEMP/rld-a01-macos-guest.tar.gz"
+          export RLD_VENDOR_RUSTC_HASH="$RUNNER_TEMP/rld-a01-macos-guest-rustc.sha256"
+          export CARGO_BUILD_JOBS=2
+          export RECURSION_SRC_PATH="$archive"
+          unset RISC0_BUILD_DEBUG RISC0_SKIP_BUILD
+          cat > "$audit/cargo" <<'CARGO_AUDIT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          args=("$@")
+          target=
+          manifest=
+          locked=false
+          for ((i = 1; i < ${#args[@]}; i++)); do
+            case "${args[i]}" in
+              --target) target="${args[i+1]:-}" ;;
+              --manifest-path) manifest="${args[i+1]:-}" ;;
+              --locked) locked=true ;;
+            esac
+          done
+          if [[ "${args[0]:-}" == build && "$target" == riscv32im-risc0-zkvm-elf &&
+                "$manifest" == "$RLD_GUEST_MANIFEST" ]]; then
+            if [[ "$locked" != true ]]; then
+              echo "RISC Zero guest Cargo received no --locked argument." >&2
+              exit 78
+            fi
+            if [[ "${RLD_CAPTURE_A01_EVIDENCE:-false}" == true ]]; then
+              # The vendor SDK gives this actual subprocess its guest compiler,
+              # flags and target. Record only selected values; no environment dump.
+              (
+                set -o noclobber
+                umask 077
+                exec > "$RLD_BUILD_INPUTS"
+                printf 'format=RLD-PUBLIC-COMPILE-INPUTS-1\n'
+                printf 'runner_image_os=%q\nrunner_image_version=%q\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+                printf 'checkout=%s\n' "$(git rev-parse HEAD)"
+                checkout="$(git rev-parse --show-toplevel)"
+                uname -srm
+                sw_vers
+                xcodebuild -version
+                cmake --version
+                clang --version
+                printf 'guest_cargo='
+                printf ' %q' "$RLD_REAL_CARGO" "${args[@]}"
+                printf '\nguest_rustc=%q\nguest_encoded_rustflags=%q\n' "$RUSTC" "$CARGO_ENCODED_RUSTFLAGS"
+                printf 'guest_cc=%q\nguest_cflags=%q\n' "${CC:-}" "${CFLAGS_riscv32im_risc0_zkvm_elf:-}"
+                printf 'guest_build_debug=%q\n' "${RISC0_BUILD_DEBUG:-}"
+                "$RLD_REAL_CARGO" -Vv
+                "$RUSTC" -vV
+                "$HOME/.risc0/bin/rzup" --version
+                sysroot="$("$RUSTC" --print sysroot)"
+                shopt -s nullglob
+                support=("$sysroot/lib/rustlib/$target/lib/"*.rlib "$sysroot/lib/rustlib/"*/bin/rust-lld)
+                compiler_digest="$(shasum -a 256 "$RUSTC")"
+                if [[ "${compiler_digest%% *}" != "$(cat "$RLD_VENDOR_RUSTC_HASH")" ]]; then
+                  echo "Selected guest rustc differs from verified vendor archive." >&2
+                  exit 79
+                fi
+                printf 'compiler_matches_verified_archive=yes\n'
+                shasum -a 256 "$RUSTC" "$(rustup which cargo)" "$RLD_VENDOR_GUEST_ARCHIVE" \
+                  "$RECURSION_SRC_PATH" "$checkout/Cargo.lock" "$manifest" "$(dirname "$manifest")/Cargo.lock" "${support[@]}"
+                if r0vm_path="$(command -v r0vm)"; then
+                  printf 'r0vm_available=%q\n' "$r0vm_path"
+                  shasum -a 256 "$r0vm_path"
+                else
+                  printf 'r0vm_available=no\n'
+                fi
+              )
+            fi
+            echo "Observed RISC Zero guest Cargo build with --locked." >> "$RLD_GUEST_LOCK_LOG"
+          fi
+          exec "$RLD_REAL_CARGO" "$@"
+          CARGO_AUDIT
+          chmod +x "$audit/cargo"
+          PATH="$audit:$PATH" ./tools/build-macos.sh
+          test -s "$RLD_GUEST_LOCK_LOG"
+          cat "$RLD_GUEST_LOCK_LOG"
+          git diff --exit-code HEAD
+          test -z "$(git status --porcelain)"
+      - name: Observe compiled release profiles (not A01)
+        id: observe-compiled
+        shell: bash
+        run: |
+          python3 -B tools/observe-compiled-profile.py --spec spec/EXECUTABLE_PROFILE.json \
+            --host target/release/rld --prover target/release/rld-prover \
+            --target target --build target/release/build \
+            --provenance "$RUNNER_TEMP/rld-a01-macos-build-inputs.txt" \
+            --capture "$RUNNER_TEMP/rld-a01-macos-compiled-evidence"
+      - name: Retain verified public compile evidence even on mismatch
+        if: ${{ !cancelled() && (steps.observe-compiled.outcome == 'success' || steps.observe-compiled.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rld-a01-macos-compiled-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rld-a01-macos-compiled-evidence/
+          if-no-files-found: error
+          retention-days: 14
