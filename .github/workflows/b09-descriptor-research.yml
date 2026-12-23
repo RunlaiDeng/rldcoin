@@ -1,0 +1,47 @@
+name: B09 host descriptor boundaries (research only)
+on:
+  push:
+    branches: [research/b09-descriptor-boundaries-20261223]
+permissions:
+  contents: read
+jobs:
+  descriptor-boundaries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check immutable source and research-only paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=1802c999006a538c942e128f78a65510277daf9a
+          test "$(git rev-parse HEAD^)" = "$pin"
+          expected=$'.github/workflows/b09-descriptor-research.yml\ntools/interstellar-research/b09_descriptor_boundaries.rs'
+          test "$(git diff --name-only "$pin" HEAD | LC_ALL=C sort)" = "$expected"
+          work="$(mktemp -d "$RUNNER_TEMP/b09-descriptor.XXXXXX")"
+          git archive "$pin" | tar -xf - -C "$work"
+          mkdir -p "$work/crates/protocol/tests"
+          cp tools/interstellar-research/b09_descriptor_boundaries.rs "$work/crates/protocol/tests/"
+          printf 'B09_SOURCE=%s\n' "$work" >> "$GITHUB_ENV"
+          printf 'Baseline source: %s\n' "$pin"
+          sha256sum "$work/Cargo.lock" "$work/methods/guest/Cargo.lock" "$work/spec/EXECUTABLE_PROFILE.json" "$work/crates/protocol/tests/b09_descriptor_boundaries.rs"
+      - name: Stage pinned host toolchain and locked dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.98.0 --profile minimal
+          rustc +1.98.0 -vV
+          cd "$B09_SOURCE"
+          cargo +1.98.0 fetch --locked
+      - name: Test pure host descriptor and cover predicates offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$B09_SOURCE"
+          # Only this protocol library integration test; no guest/prover or node.
+          before="$(sha256sum Cargo.lock methods/guest/Cargo.lock spec/EXECUTABLE_PROFILE.json)"
+          cargo +1.98.0 test --locked --offline -p rld-protocol --test b09_descriptor_boundaries -- --nocapture
+          test "$before" = "$(sha256sum Cargo.lock methods/guest/Cargo.lock spec/EXECUTABLE_PROFILE.json)"
