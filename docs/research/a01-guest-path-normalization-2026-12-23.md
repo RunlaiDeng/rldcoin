@@ -65,3 +65,32 @@ The [independent runner workflow](https://github.com/RunlaiDeng/rldcoin/blob/55e
 
 The **complete files, byte for byte**, and independently parsed ELF entry points, all four PT_LOAD layouts and payloads matched for each role. The cross-host comparison receipt SHA-256 is `947fef0de566731a4a0d8f01d10c7dd0abd1c4fd9d0c1e5283dc28a70c5eea1d`. This is positive same-architecture, two-host Linux user-ELF reproducibility evidence for a new, explicitly constrained build procedure. It does **not** establish that the old frozen image IDs match, that a Mac builds identically, that the combined programs or production proving pipeline match, or that any actual transaction has been executed. No frozen value, production code, genesis, proof configuration or deployment was changed, and the branch is not for release.
 
+
+## Historical frozen image provenance — read-only review, 2026-12-23
+
+The earliest (and most recent) change introducing the current executable profile was Git commit [8aad32ae9c789025a86cb9c0b12d9a034519c203](https://github.com/RunlaiDeng/rldcoin/commit/8aad32ae9c789025a86cb9c0b12d9a034519c203), dated 2026-10-20 13:40:00 UTC. The historical `spec/EXECUTABLE_PROFILE.json` is byte-identical to that at main commit `1802c999006a538c942e128f78a65510277daf9a`. All 35 per-file SHA-256 entries match the historical build receipt. The binding includes source digest `59d9f434ac9a3aec35932742dd0c79096e52c811e00b517bf963fd14b79e596c`. The frozen IDs remain:
+
+- Native: `19d1c0f2ac0ed06c0d50906dd1c6f616b003f971397c2849df31888d3f6741aa`.
+- Controller: `2a8d75f7bcbf29359122f8785e5372ac0000f7b25368d90615756418c9577b8b`.
+
+The [historical receipt](https://github.com/RunlaiDeng/rldcoin/blob/8aad32ae9c789025a86cb9c0b12d9a034519c203/docs/builds/2026-10-20-controller-access-execution.json), recorded 13:38:51 UTC, reports a completed release workspace build and the then-recorded profile; it gives the following **host binary** digests, not downloadable guest ELFs:
+
+| Recorded artifact | Bytes | SHA-256 |
+|---|---:|---|
+| `target/release/rld` | 22,578,352 | `99d72b45ab84a75dcad1c22554f6b63c19ec6bab6839fb7c1f85338877adb568` |
+| `target/release/rld-prover` | 99,605,344 | `a5116d62c4e09117e0dd3423aacc813ddb44b6eed135f383bf7113d1485b6869` |
+
+The recorded digests were not independently revalidated against originals, since no matching artifact has been located. The receipt itself says cross-platform image reproducibility was not established. It does not specify the final build's host OS/compiler executable fingerprints, real checkout, Cargo registry, target or compiler directories.
+
+The historical [Linux CI run 39432427940](https://github.com/RunlaiDeng/rldcoin/actions/runs/39432427940) started at 13:40:23 UTC, after the receipt and commit. Its [guest-and-prover job log](https://github.com/RunlaiDeng/rldcoin/actions/runs/39432427940/job/118660604665) identifies Ubuntu 26.04 runner image version `20261018.168.1`, checkout `/home/runner/work/rldcoin/rldcoin`, Rust 1.98.0 x86_64 and the successful command `cargo build --workspace --locked`. It does **not** record a host workspace release build, a prover-profile command, either frozen image ID, or an artifact upload. The API reports zero artifacts for this run. Thus this known CI checkout path is not evidence of the prior freeze-generating build's path. Eighteen public compile runs on 2026-10-20 were found; the artifact inventory as of this review contains 89 older (2026-10-17–19) Survivor-NOVALUE entries and two new December 23 research entries, but no historical artifact from the freeze. The repository currently has no GitHub releases or tag refs.
+
+Four earlier dated receipts explicitly record Rust 1.98.0 host `aarch64-apple-darwin`, LLVM 22.1.8 and official RISC Zero guest Rust 1.88.0:
+[00:05 BUILD](https://github.com/RunlaiDeng/rldcoin/blob/8aad32ae9c789025a86cb9c0b12d9a034519c203/docs/BUILD.json),
+[00:16 event segments](https://github.com/RunlaiDeng/rldcoin/blob/8aad32ae9c789025a86cb9c0b12d9a034519c203/docs/builds/2026-10-20-event-segments.json),
+[09:16 proof lanes](https://github.com/RunlaiDeng/rldcoin/blob/8aad32ae9c789025a86cb9c0b12d9a034519c203/docs/builds/2026-10-20-proof-lanes.json),
+and [09:53 state index](https://github.com/RunlaiDeng/rldcoin/blob/8aad32ae9c789025a86cb9c0b12d9a034519c203/docs/builds/2026-10-20-state-index.json).
+The first also identifies the macOS build helper and Metal 3.1 support. These records support a Mac ARM build lineage on that date, but cannot prove the exact machine, OS or paths at 13:38.
+
+The frozen and current root and guest Cargo lockfiles, Rust toolchain file, guest embedding build script, macOS helper, and profile pinning script are byte-identical. The locks include RISC Zero zkVM 3.0.6 and binfmt 3.0.5; the root lock has risc0-build 3.0.6. The [macOS helper](https://github.com/RunlaiDeng/rldcoin/blob/8aad32ae9c789025a86cb9c0b12d9a034519c203/tools/build-macos.sh) derives its directory dynamically with `pwd`; [the profile pinning script](https://github.com/RunlaiDeng/rldcoin/blob/8aad32ae9c789025a86cb9c0b12d9a034519c203/tools/pin-executable-profile.py) derives its checkout root from its own location and calls the release executable with that cwd. Neither fixes or records the historical absolute build root. A scan of 44 public historical documentation and build/configuration files found no exact freeze-producing path.
+
+**Decision:** the fixed-root cross-host procedure above is independently reproducible for two Linux userspace ELFs, but no authentic prior build path or matching original has been established. Do not infer one from the CI path, search guessed directories by trial builds, replace the frozen IDs, or attempt proving from these outputs. Recover historical originals or a verifiable record of the actual environment from the original build owner before any specifically targeted freeze reproduction. No new build, proof, sign, payment or deployment was performed in this provenance review.
