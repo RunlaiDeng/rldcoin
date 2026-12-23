@@ -32,7 +32,10 @@ fn fixture_operation() -> Operation {
     }
 }
 
-async fn fake_reply(operation: &Operation, reply: Option<(&'static str, Vec<u8>)>) -> Result<()> {
+async fn fake_reply(
+    operation: &Operation,
+    reply: Option<(&'static str, Vec<u8>)>,
+) -> Result<OperationQueueAcknowledgement> {
     let server = TcpListener::bind(("127.0.0.1", 0)).await?;
     let endpoint = format!("http://{}", server.local_addr()?);
     let expected = encode(operation);
@@ -84,7 +87,7 @@ async fn fake_reply(operation: &Operation, reply: Option<(&'static str, Vec<u8>)
     let submit_url = format!("{}/v1/submit", api.node);
     let result = tokio::time::timeout(
         Duration::from_secs(8),
-        submit_mining_solution(&client, &submit_url, operation),
+        submit_operation_for_queue(&client, &submit_url, operation),
     )
     .await
     .expect("the miner's request must terminate");
@@ -132,6 +135,76 @@ async fn queue_receipt_must_match_operation_and_status() {
 }
 
 #[tokio::test]
+async fn canonical_retained_wrapper_id_is_reported_without_implying_settlement() {
+    use rld_protocol::merkle::{Entry, Membership, Path};
+    let mut op = fixture_operation();
+    let blank = Id::ZERO;
+    let membership = Membership {
+        entry: Entry {
+            key: blank,
+            value: blank,
+        },
+        path: Path {
+            index: 0,
+            count: 1,
+            siblings: vec![],
+            depths: vec![],
+            counts: vec![],
+        },
+    };
+    let witness = StateWitness {
+        collection: "fixture only".into(),
+        entry: membership.clone(),
+        top: membership,
+    };
+    let quorum = Quorum { votes: vec![] };
+    op.command = CommandProtocol::RedeemCancel(Cancellation {
+        controller: blank,
+        terminal: Terminal {
+            currency: op.currency,
+            controller: blank,
+            initial: blank,
+            source_checkpoint: blank,
+            decision: 0,
+            ticket_or_return: blank,
+            material_root: blank,
+        },
+        qc: quorum.clone(),
+        authorization: Authorization {
+            owner: Owner {
+                threshold: 1,
+                keys: vec![Id([7; 32])],
+            },
+            signatures: vec![],
+        },
+        source_header: Checkpoint {
+            profile: "fixture only".into(),
+            currency: op.currency,
+            domain: op.home,
+            sequence: 0,
+            predecessor: blank,
+            old_root: blank,
+            new_root: blank,
+            batch: blank,
+            configuration: blank,
+            material_root: blank,
+        },
+        source_qc: quorum,
+        delegation: witness.clone(),
+        coupon_use: witness,
+    });
+    let retained = Id([0x33; 32]);
+    assert_ne!(op.id(), retained);
+    let reply = receipt(retained, true, false);
+    let outcome = fake_reply(&op, Some(("200 OK", reply))).await.unwrap();
+    assert_eq!(outcome.operation, retained);
+    assert!(outcome.queued && !outcome.settled);
+    for bad in [receipt(blank, true, false), receipt(retained, true, true)] {
+        assert!(fake_reply(&op, Some(("200 OK", bad))).await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn missing_reply_does_not_establish_a_queue_result() {
     assert!(fake_reply(&fixture_operation(), None).await.is_err());
 }
@@ -141,7 +214,10 @@ async fn oversize_queue_reply_is_not_accepted_even_with_valid_fields() {
     let op = fixture_operation();
     let mut report = receipt(op.id(), true, false);
     report.resize(4097, b' ');
-    let error = fake_reply(&op, Some(("200 OK", report))).await.unwrap_err();
+    let error = match fake_reply(&op, Some(("200 OK", report))).await {
+        Ok(_) => panic!("oversize acknowledgement must not pass"),
+        Err(error) => error,
+    };
     assert!(error.to_string().contains("exceeds size limit"));
 }
 

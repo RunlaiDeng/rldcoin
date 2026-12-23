@@ -82,8 +82,12 @@ fees, recipient, range or expiry context while collecting owner signatures.
 
 `rld wallet sign` appends one actual owner's authorization to the exact operation.
 For threshold/group inputs, each owner reviews and signs independently; the node
-requires every actual input owner's policy. `rld node submit` submits the signed
-operation. `rld wallet balance` reads a local verified node; `remote-balance`
+requires every actual input owner's policy. `rld node submit` sends one signed
+operation and prints JSON only for a valid pending acknowledgement. An absent or
+invalid response exits nonzero without establishing rejection; check the
+certified outcome before trying again. A retransmitted settlement wrapper may
+be acknowledged under its retained operation ID; that reference is not a
+settlement proof. `rld wallet balance` reads a local verified node; `remote-balance`
 requires a matching real current execution receipt and quorum. It refuses if the
 proving pipeline has not reached that exact state. Displayed storage heads are
 not independent freshness proofs.

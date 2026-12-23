@@ -1610,7 +1610,21 @@ async fn main() -> Result<()> {
                 let currency = read_currency(&currency)?;
                 let op: Operation = json(&operation)?;
                 ensure!(op.currency == currency.id(), "foreign operation currency");
-                post(&api, "/v1/submit", &op).await?;
+                let client = client(&api)?;
+                let url = format!("{}/v1/submit", api.node.trim_end_matches('/'));
+                let id = op.id();
+                let acknowledgement = submit_operation_for_queue(&client, &url, &op)
+                    .await
+                    .with_context(|| {
+                        format!("Queue acknowledgement not confirmed for {id}; check the certified outcome")
+                    })?;
+                if acknowledgement.operation != id {
+                    eprintln!(
+                        "Node reported a retained operation {} for this wrapper; check its certified outcome",
+                        acknowledgement.operation
+                    );
+                }
+                println!("{}", serde_json::to_string(&acknowledgement)?);
             }
         },
         Command::Wallet { command } => match command {
@@ -2021,19 +2035,19 @@ async fn wait_mining_work(
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct MintQueueAcknowledgement {
+struct OperationQueueAcknowledgement {
     operation: Id,
     queued: bool,
     settled: bool,
 }
 
-async fn submit_mining_solution(
+async fn submit_operation_for_queue(
     client: &reqwest::Client,
     submit_url: &str,
     operation: &Operation,
-) -> Result<()> {
+) -> Result<OperationQueueAcknowledgement> {
     const MAX_ACKNOWLEDGEMENT: usize = 4096;
     let payload = encode(operation);
     ensure!(
@@ -2062,13 +2076,25 @@ async fn submit_mining_solution(
         );
         body.extend_from_slice(&chunk);
     }
-    let ack: MintQueueAcknowledgement =
-        serde_json::from_slice(&body).context("invalid mining queue acknowledgement")?;
-    ensure!(
-        ack.operation == operation.id() && ack.queued && !ack.settled,
-        "mining queue acknowledgement does not match operation or pending status"
+    let ack: OperationQueueAcknowledgement =
+        serde_json::from_slice(&body).context("invalid operation queue acknowledgement")?;
+    // Node::submit may report the previous canonical ID for four equivalent
+    // retained wrappers. This is a node-reported reference, not certification.
+    let may_reference_retained_wrapper = matches!(
+        &operation.command,
+        CommandProtocol::Import(_)
+            | CommandProtocol::Reject(_)
+            | CommandProtocol::ObserveExport(_)
+            | CommandProtocol::RedeemCancel(_)
     );
-    Ok(())
+    ensure!(
+        ack.operation != Id::ZERO
+            && (ack.operation == operation.id() || may_reference_retained_wrapper)
+            && ack.queued
+            && !ack.settled,
+        "queue acknowledgement does not match operation or pending status"
+    );
+    Ok(ack)
 }
 
 async fn mine(args: MineArgs) -> Result<()> {
@@ -2143,8 +2169,8 @@ async fn mine(args: MineArgs) -> Result<()> {
                     authorizations: vec![],
                 };
                 let id = op.id();
-                match submit_mining_solution(&client, &submit_url, &op).await {
-                    Ok(()) => println!(
+                match submit_operation_for_queue(&client, &submit_url, &op).await {
+                    Ok(_) => println!(
                         "Node acknowledged mint queueing: {id}; reward requires certified inclusion"
                     ),
                     Err(error) => eprintln!(
