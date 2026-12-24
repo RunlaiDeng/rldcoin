@@ -69,6 +69,11 @@ enum Command {
         after_help = "Requires an independently authenticated currency descriptor and intended node. Configure both certificate and pin for pinned HTTPS. A found solution or queue acknowledgement is not an earned RLD reward; certified inclusion is required. Mining may earn nothing."
     )]
     Mine(MineArgs),
+    /// Check miner configuration offline before opening a wallet
+    #[command(
+        after_help = "Reads the local public currency descriptor and optional TLS certificate. Does not contact a node, open a wallet, mine, or qualify a release."
+    )]
+    MineCheck(MiningConfig),
     Draft {
         #[command(flatten)]
         store: StoreArgs,
@@ -553,9 +558,14 @@ enum ControllerCommand {
 #[derive(ClapArgs)]
 struct MineArgs {
     #[command(flatten)]
-    api: Api,
+    config: MiningConfig,
     #[command(flatten)]
     key: KeyFile,
+}
+#[derive(ClapArgs)]
+struct MiningConfig {
+    #[command(flatten)]
+    api: Api,
     /// Independently authenticated currency descriptor JSON
     #[arg(long)]
     currency: PathBuf,
@@ -1894,6 +1904,7 @@ async fn main() -> Result<()> {
             }
         },
         Command::Mine(args) => mine(args).await?,
+        Command::MineCheck(config) => mine_check(&config)?,
         Command::Encode {
             kind,
             input,
@@ -2362,7 +2373,7 @@ impl<T: Send + 'static> MiningWorkers<T> {
     }
 }
 
-async fn mine(args: MineArgs) -> Result<()> {
+fn checked_mining_config(args: &MiningConfig) -> Result<(reqwest::Client, Currency)> {
     ensure!(
         (1..=64).contains(&args.threads),
         "miner --threads must be in 1..=64 (at least 64 MiB per worker plus overhead)"
@@ -2376,6 +2387,30 @@ async fn mine(args: MineArgs) -> Result<()> {
     let client = client(&args.api).context("invalid miner node endpoint or TLS configuration")?;
     let currency = read_currency(&args.currency)
         .context("cannot use the intended currency descriptor for mining")?;
+    Ok((client, currency))
+}
+
+fn mine_check(config: &MiningConfig) -> Result<()> {
+    let (_, currency) = checked_mining_config(config)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "status": "configuration_checked_offline",
+            "currency": currency.id(),
+            "network": currency.network,
+            "threads": config.threads,
+            "refresh_seconds": config.refresh_seconds,
+            "minimum_worker_memory_mib": 64 * config.threads,
+            "node_contacted": false,
+            "wallet_opened": false,
+            "mining_started": false,
+        }))?
+    );
+    Ok(())
+}
+
+async fn mine(args: MineArgs) -> Result<()> {
+    let (client, currency) = checked_mining_config(&args.config)?;
     let vault = Arc::new(Mutex::new(open_key(&args.key)?));
     let public = vault
         .lock()
@@ -2386,10 +2421,10 @@ async fn mine(args: MineArgs) -> Result<()> {
         threshold: 1,
         keys: vec![public],
     };
-    let base = args.api.node.trim_end_matches('/');
+    let base = args.config.api.node.trim_end_matches('/');
     let work_url = format!("{base}/v1/work");
     let submit_url = format!("{base}/v1/submit");
-    let refresh = Duration::from_secs(args.refresh_seconds);
+    let refresh = Duration::from_secs(args.config.refresh_seconds);
     let mut after = None;
     let mut pager = MiningPager::default();
     loop {
@@ -2398,12 +2433,12 @@ async fn mine(args: MineArgs) -> Result<()> {
             &work_url,
             &currency,
             refresh,
-            args.threads,
+            args.config.threads,
             &mut pager,
         )
         .await?;
         let mut workers = MiningWorkers::new();
-        for assignment in mining_worker_assignments(&mut tasks, args.threads, &mut after) {
+        for assignment in mining_worker_assignments(&mut tasks, args.config.threads, &mut after) {
             let (grant, segment) = assignment.clone();
             let payout = payout.clone();
             let c = currency.id();

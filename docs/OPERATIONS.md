@@ -63,7 +63,20 @@ not a pinned identity; it is not a substitute for the intended endpoint's
 independently approved certificate and pin in this guide. Plain HTTP is
 limited to literal loopback addresses such as 127.0.0.1 and ::1. Invalid worker
 counts, refresh intervals, endpoint configuration or currency descriptors are
-reported before the mining command asks for a wallet password.
+reported before the mining command asks for a wallet password. To run those
+same public configuration checks without wallet arguments or mining, use:
+
+```sh
+rld mine-check --node https://node.example --currency currency.json \
+  --tls-certificate node.pem --tls-pin "$APPROVED_NODE_PIN"
+```
+
+Use your actual approved endpoint, descriptor, certificate and pin. The JSON
+report identifies the descriptor's currency and network, worker count, round
+interval and minimum worker memory (not total process memory). Success means
+only that the local inputs are consistent with this executable. It does not
+authenticate the source of those inputs, make a network request, open a wallet,
+start mining, or qualify a release.
 
 `rld mine` requests active grant frontiers and searches Argon2id work with a
 bounded number of CPU workers. Each worker requires at least the work

@@ -77,9 +77,13 @@ cargo build -p rld --locked
 ./target/debug/rld mine --help
 ```
 
-These commands do not require a wallet or connect to a node. A source build,
-a successful compile and a package version are not released, qualified
-mining products. The repository has no installer or published release
+These commands do not require a wallet or connect to a node. With an independently
+authenticated descriptor and intended endpoint, `rld mine-check --help`
+shows how to check miner configuration offline before opening a wallet. It
+checks local input consistency, not the remote node or release qualification.
+
+A source build, a successful compile and a package version are not released,
+qualified mining products. The repository has no installer or published release
 package for Windows, macOS or Linux; system compatibility, independent
 release signatures and real mining remain separate acceptance gates.
 
