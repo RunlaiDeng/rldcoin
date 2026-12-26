@@ -1,5 +1,7 @@
 # Rldcoin 主机端修复与构建核对
 
+本页记录 v1 的历史排查结果。新版见[独立构建对照](PROVER_REPRODUCIBILITY_V2.zh-CN.md)。
+
 2026-12-26，以 `dc79612423d5acc348eccc90762942ef9a160c6e` 为基线。在 Linux x86_64 上核对主机端运行、重启恢复、离线账务及实际编译的证明器。没有修改发行规则、原生状态转换、Guest 源码、两份 Cargo 锁或冻结的执行配置。测试只使用临时目录、无余额测试钱包、合成数据和本机回环服务。
 
 **本次构建不能用于当前锁定配置的证明任务。** 真实编译的证明器有两个镜像标识与锁定值不同。新增预检在启动新的证明任务前报告不匹配并退出或退避。已有回执仍须通过正常验证。节点的独立取消流程不依赖新的证明任务。
@@ -39,7 +41,7 @@
 | --- | --- | --- |
 | native_image | `19d1c0f2ac0ed06c0d50906dd1c6f616b003f971397c2849df31888d3f6741aa` | `08c135e4443743782f89b2f82afa41c3c89e12ed5a4d7791f6985d9f6ba0e0dd` |
 | controller_image | `2a8d75f7bcbf29359122f8785e5372ac0000f7b25368d90615756418c9577b8b` | `4b75fce520aaf03a9c4ef1673e70f9c2e48e659302064d643aaba622425faa28` |
-| control_root、verifier_parameters、backend | [锁定配置](../../../spec/EXECUTABLE_PROFILE.json) | 三项一致 |
+| control_root、verifier_parameters、backend | [当时的锁定配置](../../../spec/history/EXECUTABLE_PROFILE_2026-10-20.json) | 三项一致 |
 
 保留这次生成的文件指纹，方便以后与其他环境逐层对照。下表的 SHA-256 是对应文件的字节摘要，与上表的程序镜像标识分开记录。`methods.rs` 通过 `include_bytes!` 引用了两份组合程序。
 

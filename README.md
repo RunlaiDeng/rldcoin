@@ -16,6 +16,8 @@ history is preserved; no legacy ledger or key migration is supported.
 
 ## Build and verify
 
+The [reproduction report](docs/roadmap/evidence/PROVER_REPRODUCIBILITY_V2.zh-CN.md) records both Linux builds and the measured program IDs.
+
 Build the canonical guest programs on Linux x86_64. The Rust host uses
 1.98.0, the RISC Zero SDK uses 3.0.6, and the guest compiler is the verified
 Linux Rust 1.88.0 distribution. Install Python 3.11+, CMake, a C++ toolchain
