@@ -12,6 +12,83 @@ const LOG_BYTES: u64 = 128 * 1024;
 const ATTEMPT_BYTES: u64 = rld_protocol::MAX_RECEIPT as u64 + 128 + LOG_BYTES + 1024;
 const ATTEMPT_FILES: u64 = 3;
 
+/// Compare the installed prover with the host before allocating a new
+/// attempt. This is a compatibility check, never a substitute for verifying
+/// the receipt. Cached receipts still work without the original executable.
+pub async fn check_prover_profile(exe: &Path) -> Result<()> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    const MAX_PROFILE: u64 = 16 * 1024;
+    let mut command = tokio::process::Command::new(exe);
+    command
+        .arg("profile")
+        .env_remove("RISC0_DEV_MODE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.as_std_mut().process_group(0);
+    }
+    let mut child = command
+        .spawn()
+        .context("cannot start prover profile check")?;
+    #[cfg(unix)]
+    let mut group = ProcessGroup(child.id().context("prover profile process identity")?);
+    let stdout = child
+        .stdout
+        .take()
+        .context("missing prover profile output")?;
+    let mut bytes = Vec::new();
+    let observed = tokio::time::timeout(Duration::from_secs(20), async {
+        stdout.take(MAX_PROFILE + 1).read_to_end(&mut bytes).await?;
+        ensure!(
+            bytes.len() as u64 <= MAX_PROFILE,
+            "prover profile too large"
+        );
+        Ok::<_, anyhow::Error>(child.wait().await?)
+    })
+    .await
+    .context("prover profile timed out")
+    .and_then(|result| result);
+    let status = match observed {
+        Ok(status) => status,
+        Err(error) => {
+            #[cfg(unix)]
+            group.terminate();
+            let _ = child.start_kill();
+            child.wait().await.context("reap prover profile process")?;
+            return Err(error);
+        }
+    };
+    ensure!(status.success(), "prover profile command failed");
+    ensure!(
+        bytes.trim_ascii_start().starts_with(b"{"),
+        "expected a prover profile object"
+    );
+    let actual: ProofProfile = serde_json::from_slice(&bytes).context("invalid prover profile")?;
+    let expected = crate::executable_profile()?;
+    if actual != expected {
+        let observed = serde_json::to_value(actual)?;
+        let pinned = serde_json::to_value(expected)?;
+        let fields = pinned
+            .as_object()
+            .context("invalid host profile")?
+            .keys()
+            .filter(|k| observed[*k] != pinned[*k])
+            .cloned()
+            .collect::<Vec<_>>();
+        anyhow::bail!(
+            "prover profile mismatch in {}. Use the matching prover for this executable",
+            fields.join(", ")
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn default_bytes() -> u64 {
     1024 * 1024 * 1024
 }
@@ -536,7 +613,7 @@ async fn run_lane(
         }
         .await;
         if let Err(e) = result {
-            report(shared.clone(), format!("proof service: {e}")).await;
+            report(shared.clone(), format!("proof service: {e:#}")).await;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -555,13 +632,17 @@ async fn execute(
     workspace: Arc<Workspace>,
     timeout: Duration,
 ) -> Result<Blob> {
-    let w = workspace.clone();
-    let j = job.clone();
-    let input = tokio::task::spawn_blocking(move || w.input(&j, &j.bytes)).await??;
     let complete = workspace
         .root
         .join(format!("{}-{}.receipt.cbor", job.kind(), job.id));
-    if complete.exists() {
+    let cached = complete.try_exists()?;
+    if !cached {
+        check_prover_profile(exe).await?;
+    }
+    let w = workspace.clone();
+    let j = job.clone();
+    let input = tokio::task::spawn_blocking(move || w.input(&j, &j.bytes)).await??;
+    if cached {
         let receipt = decode(
             &read_bounded(&complete, rld_protocol::MAX_RECEIPT + 128)?,
             rld_protocol::MAX_RECEIPT + 128,

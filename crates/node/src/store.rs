@@ -24,6 +24,7 @@ pub struct Store {
     _lock: File,
     pub tip: Tip,
     recovering: Option<Pending>,
+    replayed: bool,
     archive: crate::archive::Archive,
     frame_heads: std::collections::BTreeMap<u64, Id>,
 }
@@ -70,28 +71,41 @@ pub fn atomic_replace(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::rename(&next, path)?;
     sync_dir(path.parent().context("publication parent")?)
 }
-fn head_paths(root: &Path, anchor: &Path) -> Result<(PathBuf, PathBuf)> {
-    let r = fs::canonicalize(root)?;
+fn head_paths(root: PathBuf, anchor: &Path) -> Result<(PathBuf, PathBuf)> {
     let parent = fs::canonicalize(directory_path(anchor.parent().context("head parent")?))?;
     ensure!(
-        !parent.starts_with(&r),
+        !parent.starts_with(&root),
         "latest head must be outside the store"
     );
     let a = parent.join(anchor.file_name().context("head name")?);
     ensure!(!a.is_symlink(), "head symlink");
-    Ok((r, a))
+    let next = a.with_extension("next");
+    ensure!(
+        a != root && next != root && next != a,
+        "journal, head and staging paths must be distinct"
+    );
+    Ok((root, a))
 }
 impl Store {
     pub fn create(root: &Path, anchor: &Path, initial: &[u8]) -> Result<Self> {
+        // Check the publication paths before creating a journal. A head named
+        // *.next would otherwise collide with its own staging file on append.
+        let parent = fs::canonicalize(directory_path(root.parent().context("store parent")?))?;
+        let (root, anchor) =
+            head_paths(parent.join(root.file_name().context("store name")?), anchor)?;
+        let next = anchor.with_extension("next");
         ensure!(
-            !root.exists() && !anchor.exists(),
+            !root.try_exists()?
+                && !anchor.try_exists()?
+                && !next.try_exists()?
+                && !next.is_symlink(),
             "fresh store and separately retained head required"
         );
-        fs::create_dir(root)?;
+        ensure!(initial.len() < MAX_RECORD - 128, "initial record size");
+        fs::create_dir(&root)?;
         #[cfg(unix)]
-        fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
         fs::create_dir(root.join("events"))?;
-        let (root, anchor) = head_paths(root, anchor)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -105,6 +119,7 @@ impl Store {
         private_create(&root.join("MANIFEST"), &encode(&tip))?;
         private_create(&anchor, &encode(&tip))?;
         sync_dir(&root)?;
+        sync_dir(&parent)?;
         sync_dir(anchor.parent().context("anchor parent")?)?;
         let archive = crate::archive::Archive::open(&root, &tip, false)?;
         let mut store = Self {
@@ -113,6 +128,7 @@ impl Store {
             _lock: lock,
             tip,
             recovering: None,
+            replayed: true,
             archive,
             frame_heads: Default::default(),
         };
@@ -120,7 +136,7 @@ impl Store {
         Ok(store)
     }
     pub fn open(root: &Path, anchor: &Path, recover: bool) -> Result<Self> {
-        let (root, anchor) = head_paths(root, anchor)?;
+        let (root, anchor) = head_paths(fs::canonicalize(root)?, anchor)?;
         ensure!(!root.join("RESTORING").exists(), "interrupted restore");
         let lock = OpenOptions::new()
             .read(true)
@@ -208,6 +224,7 @@ impl Store {
             _lock: lock,
             tip,
             recovering,
+            replayed: false,
             archive,
             frame_heads: Default::default(),
         })
@@ -216,6 +233,7 @@ impl Store {
         self.root.join("events").join(format!("{n:020}.cbor"))
     }
     pub fn walk(&mut self, mut apply: impl FnMut(u64, &[u8]) -> Result<()>) -> Result<()> {
+        self.replayed = false;
         let mut previous = Id::ZERO;
         let mut verified_heads = std::collections::BTreeMap::new();
         let archived = self.archive.archived_last();
@@ -230,6 +248,12 @@ impl Store {
                         .context("journal position exhaustion")?,
                 "event chain mismatch"
             );
+            if let Some(p) = self.recovering.as_ref().filter(|p| n == p.new.generation) {
+                ensure!(
+                    p.old.head == previous,
+                    "pending journal predecessor mismatch"
+                );
+            }
             apply(n, &frame.payload.0)?;
             previous = Id::digest(bytes);
             self.archive.check_source_observation(n, previous)?;
@@ -251,29 +275,47 @@ impl Store {
         }
         ensure!(previous == self.tip.head, "journal/latest head mismatch");
         self.frame_heads = verified_heads;
+        self.replayed = true;
         Ok(())
     }
     pub fn finish_recovery(&mut self) -> Result<()> {
+        ensure!(self.replayed, "journal recovery requires successful replay");
         if let Some(p) = &self.recovering {
-            // Caller has already replayed every native transition and certificate.
-            if !self.root.join("PENDING").exists() {
-                private_create(&self.root.join("PENDING"), &encode(p))?;
-                sync_dir(&self.root)?;
-            }
+            // Check both staging files before removing either one. A mismatch
+            // leaves the original evidence in place for the operator.
+            let mut staged = Vec::new();
             for path in [
                 self.root.join("MANIFEST.next"),
                 self.anchor.with_extension("next"),
             ] {
-                if path.exists() {
+                ensure!(!path.is_symlink(), "publication staging symlink");
+                if path.try_exists()? {
                     let bytes = read_bounded(&path, 128)?;
                     let next: Tip = decode(&bytes, 128)?;
                     ensure!(next == p.new, "unrelated publication residue");
-                    fs::remove_file(path)?;
+                    staged.push(path);
                 }
+            }
+            let pending = self.root.join("PENDING");
+            if pending.try_exists()? {
+                ensure!(
+                    read_bounded(&pending, 512)? == encode(p),
+                    "pending journal publication changed during replay"
+                );
+                File::open(&pending)?.sync_all()?;
+            } else {
+                // The crash could have preceded either sync in append().
+                File::open(self.event_path(p.new.generation))?.sync_all()?;
+                sync_dir(&self.root.join("events"))?;
+                private_create(&pending, &encode(p))?;
+            }
+            sync_dir(&self.root)?;
+            for path in staged {
+                fs::remove_file(path)?;
             }
             atomic_replace(&self.root.join("MANIFEST"), &encode(&p.new))?;
             atomic_replace(&self.anchor, &encode(&p.new))?;
-            fs::remove_file(self.root.join("PENDING"))?;
+            fs::remove_file(pending)?;
             sync_dir(&self.root)?;
             self.recovering = None;
         }
@@ -281,7 +323,10 @@ impl Store {
         Ok(())
     }
     pub fn archive_completed(&mut self) -> Result<bool> {
-        ensure!(self.recovering.is_none(), "unreconciled journal");
+        ensure!(
+            self.replayed && self.recovering.is_none(),
+            "unreconciled journal"
+        );
         let head: Tip = decode(&read_bounded(&self.anchor, 128)?, 128)?;
         ensure!(head == self.tip, "archive latest head mismatch");
         let rotated = self.archive.rotate(&self.tip, &self.frame_heads)?;
@@ -291,7 +336,8 @@ impl Store {
     }
     pub fn append(&mut self, payload: &[u8]) -> Result<Id> {
         ensure!(
-            self.recovering.is_none()
+            self.replayed
+                && self.recovering.is_none()
                 && !self.root.join("PENDING").exists()
                 && payload.len() < MAX_RECORD - 128,
             "unreconciled transaction/record size"
@@ -348,92 +394,4 @@ impl Store {
 }
 
 #[cfg(test)]
-mod relative_head_tests {
-    use super::*;
-    use std::process::Command;
-
-    const SANDBOX_ENV: &str = "RLD_TEST_RELATIVE_JOURNAL_HEAD_DIRECTORY";
-
-    #[test]
-    fn bare_external_latest_head_supports_create_append_and_verified_reopen() {
-        if let Some(child_root) = std::env::var_os(SANDBOX_ENV) {
-            // The subprocess has its own current directory; do not alter
-            // the working directory of other tests in the parent process.
-            assert_eq!(
-                std::env::current_dir().unwrap(),
-                fs::canonicalize(child_root).unwrap()
-            );
-            let root = Path::new("journal");
-            let head = Path::new("retained-tip.cbor");
-            let mut journal = Store::create(root, head, b"no-value initial journal fixture")
-                .expect("create with bare external latest-head filename");
-            let committed = journal.append(b"second local journal frame").unwrap();
-            assert!(head.is_file());
-            assert!(!root.join(head).exists());
-            drop(journal);
-
-            let mut reopened = Store::open(root, head, false).unwrap();
-            let mut frames = vec![];
-            reopened
-                .walk(|n, payload| {
-                    frames.push((n, payload.to_vec()));
-                    Ok(())
-                })
-                .unwrap();
-            assert_eq!(
-                frames,
-                vec![
-                    (1, b"no-value initial journal fixture".to_vec()),
-                    (2, b"second local journal frame".to_vec())
-                ]
-            );
-            assert_eq!(reopened.tip.head, committed);
-            drop(reopened);
-            let inside = Path::new("journal/inside-head.cbor");
-            let error = Store::open(root, inside, false)
-                .err()
-                .expect("reject latest head inside stored journal");
-            assert!(error.to_string().contains("outside the store"));
-            #[cfg(unix)]
-            {
-                let link = Path::new("linked-head.cbor");
-                std::os::unix::fs::symlink(head, link).unwrap();
-                let error = Store::open(root, link, false)
-                    .err()
-                    .expect("reject symlink latest head");
-                assert!(error.to_string().contains("head symlink"));
-            }
-            return;
-        }
-
-        struct LocalDir(PathBuf);
-        impl Drop for LocalDir {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let temp = LocalDir(std::env::temp_dir().join(format!(
-            "rld-relative-journal-fixture-{}-{:016x}",
-            std::process::id(),
-            rand::random::<u64>()
-        )));
-        fs::create_dir(&temp.0).unwrap();
-        let output = Command::new(std::env::current_exe().unwrap())
-            .arg("--exact")
-            .arg("store::relative_head_tests::bare_external_latest_head_supports_create_append_and_verified_reopen")
-            .arg("--nocapture")
-            .current_dir(&temp.0)
-            .env(SANDBOX_ENV, &temp.0)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "isolated journal child failed:
-{}
-{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-    }
-}
+mod recovery_tests;

@@ -272,3 +272,34 @@ async fn wallet_does_not_publish_when_the_new_signature_crosses_the_transport_li
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[tokio::test]
+async fn signing_rejects_ambiguous_groups_and_repeated_valid_signatures() {
+    let fixture = SigningFixture::new();
+    let mut draft = fixture.operation(true);
+    draft.authorizations.truncate(1);
+    let group = draft.authorizations[0].clone();
+    draft.authorizations.push(group.clone());
+    let output = fixture.sign(&draft).await;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("duplicate owner authorization"));
+    let path = fixture.directory.join("signed.json");
+    assert!(!path.exists());
+
+    draft.authorizations.pop();
+    let wallet = Vault::open(
+        &fixture.directory.join("wallet"),
+        &fixture.directory.join("wallet.head"),
+        PASSWORD,
+    )
+    .unwrap();
+    let signature = wallet
+        .sign_owner(&group.owner, &draft.signing_bytes())
+        .unwrap();
+    drop(wallet);
+    draft.authorizations[0].signatures = vec![signature.clone(), signature];
+    let output = fixture.sign(&draft).await;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("duplicate or unsorted prior"));
+    assert!(!path.exists());
+}

@@ -19,6 +19,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+pub use proofs::check_prover_profile;
 use rld_protocol::{
     codec::{Blob, Id, decode, encode},
     model::*,

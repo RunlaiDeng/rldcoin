@@ -167,6 +167,57 @@ fn encrypted(secret: &Secret, salt: Blob, key: &[u8; 32], generation: u64) -> Re
     Ok(bytes)
 }
 
+fn custody_path(path: &Path) -> Result<PathBuf> {
+    let name = path.file_name().context("custody filename")?;
+    ensure!(
+        path.as_os_str()
+            .as_encoded_bytes()
+            .ends_with(name.as_encoded_bytes()),
+        "custody file path must end with a filename"
+    );
+    let parent = path.parent().context("custody parent")?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    ensure!(parent.is_dir(), "custody parent must be a directory");
+    Ok(parent.canonicalize()?.join(name))
+}
+
+// The two staging paths may coincide (wallet.rld and wallet.head) because
+// publication is sequential. Neither may collide with a permanent file.
+fn check_creation_paths(path: &Path, head: &Path) -> Result<()> {
+    let key = custody_path(path)?;
+    let head = custody_path(head)?;
+    let lock = key.with_extension("lock");
+    ensure!(
+        key != head && key != lock && head != lock,
+        "custody paths must be distinct"
+    );
+    ensure!(
+        !lock.is_symlink() && (!lock.try_exists()? || lock.is_file()),
+        "invalid custody lock path"
+    );
+    for staged in [
+        key.with_extension("pending"),
+        key.with_extension("next"),
+        head.with_extension("next"),
+    ] {
+        ensure!(
+            staged != key && staged != head && !staged.try_exists()? && !staged.is_symlink(),
+            "reserved custody path or unfinished publication"
+        );
+    }
+    for file in [&key, &head] {
+        ensure!(
+            !file.try_exists()? && !file.is_symlink(),
+            "fresh custody files required"
+        );
+    }
+    Ok(())
+}
+
 impl Vault {
     pub fn create_wallet(path: &Path, head: &Path, password: &[u8]) -> Result<Id> {
         let seed = random();
@@ -247,10 +298,7 @@ impl Vault {
         Ok(inventory)
     }
     fn create(path: &Path, head: &Path, password: &[u8], secret: Secret) -> Result<()> {
-        ensure!(
-            !path.exists() && !head.exists(),
-            "fresh custody files required"
-        );
+        check_creation_paths(path, head)?;
         let salt = Blob(random().0.to_vec());
         let key = key(password, &salt.0)?;
         let bytes = encrypted(&secret, salt, &key, 0)?;
@@ -320,7 +368,13 @@ impl Vault {
                 fs::rename(&next, path)?;
                 sync_dir(path.parent().context("custody parent")?)?;
             } else {
-                ensure!(!next.exists(), "ambiguous custody residue");
+                // A shared *.next may now hold the staged head. The exact
+                // expected head bytes are checked below before publication.
+                ensure!(
+                    !next.try_exists()?
+                        || custody_path(&next)? == custody_path(&head.with_extension("next"))?,
+                    "ambiguous custody residue"
+                );
             }
             let head_next = head.with_extension("next");
             if head_next.exists() {

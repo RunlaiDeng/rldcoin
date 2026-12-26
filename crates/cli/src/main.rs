@@ -38,7 +38,12 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    Profile,
+    /// Show pinned host values, optionally checking a local prover first
+    Profile {
+        /// Run the trusted local executable's profile command and require all fields to match
+        #[arg(long)]
+        prover: Option<PathBuf>,
+    },
     Key {
         #[command(subcommand)]
         command: KeyCommand,
@@ -787,20 +792,58 @@ fn ensure_wallet_authorization_capacity(op: &Operation, requested: Option<&Owner
     Ok(())
 }
 
-fn add_signature(op: &mut Operation, policy: Owner, key: &Vault) -> Result<()> {
+// A cosigner may still be missing, but every existing signature must already
+// satisfy the native membership, ordering and uniqueness requirements.
+fn check_partial_authorization(group: &Authorization, bytes: &[u8]) -> Result<()> {
+    group.owner.validate()?;
+    ensure!(
+        group.signatures.len() <= group.owner.keys.len()
+            && group
+                .signatures
+                .windows(2)
+                .all(|pair| pair[0].key < pair[1].key),
+        "duplicate or unsorted prior signatures"
+    );
+    for sig in &group.signatures {
+        ensure!(group.owner.keys.contains(&sig.key), "unknown prior signer");
+        crypto::verify_signature(sig, bytes)?;
+    }
+    Ok(())
+}
+
+fn check_cancel_draft(c: &Controller, cancel: &Cancellation) -> Result<()> {
+    ensure!(
+        cancel.controller == c.id
+            && cancel.authorization.owner == c.ticket.cancel_policy
+            && cancel.source_header.currency == c.configuration.currency
+            && cancel.source_header.domain == c.source
+            && cancel.source_header.configuration == c.configuration.id()
+            && cancel.qc.votes.is_empty(),
+        "cancellation draft does not match controller, birth or owner policy"
+    );
+    proof::validate_controller(c)?;
+    proof::validate_terminal(c, cancel.source_header.id(), &cancel.terminal, 2)?;
+    check_partial_authorization(&cancel.authorization, &proof::cancellation_bytes(c))
+}
+
+fn add_signature(op: &mut Operation, policy: Option<Owner>, key: &KeyFile) -> Result<()> {
+    let bytes = op.signing_bytes();
+    let mut groups = std::collections::BTreeSet::new();
+    for group in &op.authorizations {
+        ensure!(
+            groups.insert(group.owner.id(op.currency)),
+            "duplicate owner authorization group"
+        );
+        check_partial_authorization(group, &bytes)?;
+    }
+    let vault = open_key(key)?;
+    let policy = policy.unwrap_or_else(|| Owner {
+        threshold: 1,
+        keys: vec![vault.binding().identity],
+    });
     policy.validate()?;
     ensure_wallet_authorization_capacity(op, Some(&policy))?;
-    let bytes = op.signing_bytes();
-    for existing in &op.authorizations {
-        for sig in &existing.signatures {
-            ensure!(
-                existing.owner.keys.contains(&sig.key),
-                "unknown prior signer"
-            );
-            crypto::verify_signature(sig, &bytes)?;
-        }
-    }
-    let signature = key.sign_owner(&policy, &bytes)?;
+    let signature = vault.sign_owner(&policy, &bytes)?;
     if let Some(a) = op.authorizations.iter_mut().find(|a| a.owner == policy) {
         if !a.signatures.iter().any(|s| s.key == signature.key) {
             a.signatures.push(signature);
@@ -871,12 +914,17 @@ async fn main() -> Result<()> {
         .init();
     let args = Cli::parse();
     match args.command {
-        Command::Profile => println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &serde_json::json!({"source_digest":rld_node::executable_source_digest(),"proof_profile":rld_node::executable_profile()?})
-            )?
-        ),
+        Command::Profile { prover } => {
+            if let Some(path) = prover {
+                service::check_prover_profile(&path).await?;
+            }
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &serde_json::json!({"source_digest":rld_node::executable_source_digest(),"proof_profile":rld_node::executable_profile()?})
+                )?
+            )
+        }
         Command::Handoff { action } => match action {
             HandoffAction::Draft {
                 store,
@@ -1751,12 +1799,7 @@ async fn main() -> Result<()> {
                 ensure_wallet_authorization_capacity(&op, policy.as_ref())?;
                 rld_protocol::codec::encode_bounded(&op, rld_protocol::MAX_CAPSULE)
                     .context("operation exceeds the node transport limit; refusing to sign")?;
-                let vault = open_key(&key)?;
-                let policy = policy.unwrap_or_else(|| Owner {
-                    threshold: 1,
-                    keys: vec![vault.binding().identity],
-                });
-                add_signature(&mut op, policy, &vault)?;
+                add_signature(&mut op, policy, &key)?;
                 // The accepted upload bound is on the exact signed wire
                 // bytes, not the unsigned intent or its JSON representation.
                 rld_protocol::codec::encode_bounded(&op, rld_protocol::MAX_CAPSULE)
@@ -1864,7 +1907,7 @@ async fn main() -> Result<()> {
                         && cancel.source_header.configuration == controller.configuration.id(),
                     "cancel draft differs from original owner intent"
                 );
-                proof::validate_controller(&controller)?;
+                check_cancel_draft(&controller, &cancel)?;
                 crypto::verify_quorum(
                     &controller.configuration,
                     op.home,
@@ -1899,12 +1942,6 @@ async fn main() -> Result<()> {
                     hash("RLD-DELEGATION", currency.id(), &use_record),
                     &cancel.coupon_use,
                 )?;
-                proof::validate_terminal(
-                    &controller,
-                    cancel.source_header.id(),
-                    &cancel.terminal,
-                    2,
-                )?;
                 save(&controller_output, &controller)?;
                 save(&output, &cancel)?;
             }
@@ -1914,15 +1951,12 @@ async fn main() -> Result<()> {
                 draft,
                 output,
             } => {
-                let vault = open_key(&key)?;
                 let c: Controller = json(&controller)?;
                 let mut cancellation: Cancellation = json(&draft)?;
-                ensure!(c.id == cancellation.controller, "wrong controller draft");
+                check_cancel_draft(&c, &cancellation)?;
+                let vault = open_key(&key)?;
                 let message = proof::cancellation_bytes(&c);
                 let signature = vault.sign_owner(&c.ticket.cancel_policy, &message)?;
-                for old in &cancellation.authorization.signatures {
-                    crypto::verify_signature(old, &message)?;
-                }
                 if !cancellation
                     .authorization
                     .signatures
@@ -2140,6 +2174,64 @@ fn mining_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> 
     ))
 }
 
+// Check this response in isolation before spending CPU on it. A consistent
+// advertisement still cannot establish that a slot is live or certified.
+fn validate_mining_frontiers(
+    currency: &Currency,
+    config: &Configuration,
+    covers: &[Cover],
+    tasks: &[(Grant, Segment)],
+) -> Result<()> {
+    config.validate().context("invalid mining configuration")?;
+    let mut missing = std::collections::BTreeSet::new();
+    let mut live = Vec::with_capacity(tasks.len());
+    for (grant, segment) in tasks {
+        ensure!(
+            grant.id == segment.grant
+                && grant.home == config.domain
+                && grant.root < currency.roots
+                && grant.lo <= segment.lo
+                && segment.lo <= segment.cursor
+                && segment.cursor < segment.hi
+                && segment.hi <= grant.hi
+                && grant.hi <= currency.slots,
+            "invalid issuance frontier relationship or bounds"
+        );
+        // Genesis and relocated grants use the same native ID derivation.
+        let terms = (
+            grant.root,
+            grant.lo,
+            grant.hi,
+            grant.home,
+            grant.creation,
+            grant.cover,
+        );
+        ensure!(
+            grant.id == hash("RLD-GRANT-ID", config.currency, &terms),
+            "inconsistent issuance grant ID"
+        );
+        missing.insert(grant.cover);
+        live.push((grant.root, segment.cursor, segment.hi));
+    }
+    // Match State::invariants even when different grants share a root. The
+    // consumed prefix [lo, cursor) is no longer part of the live interval.
+    live.sort_unstable();
+    ensure!(
+        live.windows(2)
+            .all(|w| w[0].0 != w[1].0 || w[0].2 <= w[1].1),
+        "overlapping issuance frontiers"
+    );
+    for cover in covers {
+        if missing.remove(&cover.id(config.currency)) {
+            cover.validate()?;
+            // This miner always uses grant.cover as its Mint payout cover.
+            config.accepts(cover)?;
+        }
+    }
+    ensure!(missing.is_empty(), "missing mining cover definition");
+    Ok(())
+}
+
 async fn poll_mining_work(
     client: &reqwest::Client,
     work_url: &str,
@@ -2179,7 +2271,7 @@ async fn poll_mining_work(
         }
         Err(error) => return Err(error),
     };
-    let (advertised, config, _covers, tasks): (
+    let (advertised, config, covers, tasks): (
         Currency,
         Configuration,
         Vec<Cover>,
@@ -2189,22 +2281,8 @@ async fn poll_mining_work(
         advertised == *currency && config.currency == currency.id(),
         "miner currency mismatch"
     );
-    // Match the node's active-segment relationship and bounds before any
-    // expensive local work. This is structural validation, not certification.
-    ensure!(
-        tasks.iter().all(|(grant, segment)| {
-            grant.id == segment.grant
-                && grant.home == config.domain
-                && grant.root < currency.roots
-                && grant.lo <= segment.lo
-                && segment.lo <= segment.cursor
-                && segment.cursor < segment.hi
-                && segment.hi <= grant.hi
-                && grant.hi <= currency.slots
-        }),
-        "invalid issuance frontier relationship or bounds"
-    );
     validate_work_page(&tasks, page, page_request)?;
+    validate_mining_frontiers(currency, &config, &covers, &tasks)?;
     Ok(MiningPoll::Snapshot {
         tasks,
         page,

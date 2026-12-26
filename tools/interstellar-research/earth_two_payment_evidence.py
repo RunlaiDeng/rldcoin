@@ -14,6 +14,7 @@ MAX_HEIGHT = (1 << 64) - 1
 ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}\Z")
 ATOMS_PATTERN = re.compile(r"(?:0|[1-9][0-9]{0,38})\Z")
 SCHEMA = "rld-research-two-payment-observations-v1"
+UNAVAILABLE = (None, "unverified", "unknown")
 
 
 class Incomplete(ValueError):
@@ -25,7 +26,7 @@ class Inconsistent(ValueError):
 
 
 def record(value, keys, path):
-    if value is None:
+    if value in UNAVAILABLE:
         raise Incomplete(f"{path} unavailable")
     if not isinstance(value, dict):
         raise Inconsistent(f"{path} is not an object")
@@ -39,7 +40,7 @@ def record(value, keys, path):
 
 
 def alias(value, path):
-    if value is None:
+    if value in UNAVAILABLE:
         raise Incomplete(f"{path} unavailable")
     if not isinstance(value, str) or not ID_PATTERN.fullmatch(value):
         raise Inconsistent(f"{path} is not a bounded sanitized label")
@@ -47,7 +48,7 @@ def alias(value, path):
 
 
 def atoms(value, path, positive=False):
-    if value is None:
+    if value in UNAVAILABLE:
         raise Incomplete(f"{path} unavailable")
     if not isinstance(value, str) or not ATOMS_PATTERN.fullmatch(value):
         raise Inconsistent(f"{path} is not a canonical decimal atom string")
@@ -58,7 +59,7 @@ def atoms(value, path, positive=False):
 
 
 def height(value, path):
-    if value is None:
+    if value in UNAVAILABLE:
         raise Incomplete(f"{path} unavailable")
     if type(value) is not int or not 0 <= value <= MAX_HEIGHT:
         raise Inconsistent(f"{path} is not a bounded nonnegative integer")
@@ -71,7 +72,7 @@ def same(left, right, path):
 
 
 def observed(value, path):
-    if value in (None, "unverified"):
+    if value in UNAVAILABLE:
         raise Incomplete(f"{path} lacks independent observation")
     if value != "reported_independently_checked":
         raise Inconsistent(f"{path} is not an independent-observation label")
@@ -99,12 +100,14 @@ def read_step(row, currency, domain, path):
     queue = record(row["queue"], "source_ref operation queued settled", f"{path}.queue")
     same(alias(queue["operation"], f"{path}.queue.operation"), operation, f"{path}.queue.operation")
     queue_ref = alias(queue["source_ref"], f"{path}.queue.source_ref")
+    if queue["queued"] in UNAVAILABLE or queue["settled"] in UNAVAILABLE:
+        raise Incomplete(f"{path}.queue lacks an explicit status")
     if queue["queued"] is not True or queue["settled"] is not False:
         raise Inconsistent(f"{path}.queue must be a queue-only observation")
 
     commit_path = f"{path}.commit"
     commit = record(row["commit"], "source_ref status operation height checkpoint", commit_path)
-    if commit["status"] in (None, "unverified", "queued_only"):
+    if commit["status"] in UNAVAILABLE or commit["status"] == "queued_only":
         raise Incomplete(f"{commit_path} has no recorded final observation")
     observed(commit["status"], f"{commit_path}.status")
     same(alias(commit["operation"], f"{commit_path}.operation"), operation, f"{commit_path}.operation")
@@ -118,7 +121,7 @@ def read_step(row, currency, domain, path):
     pay = funds(row["pay"], f"{path}.pay")
     change = funds(row["change"], f"{path}.change")
     same(change[1], source[1], f"{path}.change owner")
-    if row["fees"] is None:
+    if row["fees"] in UNAVAILABLE:
         raise Incomplete(f"{path}.fees unavailable")
     if not isinstance(row["fees"], list) or not row["fees"] or len(row["fees"]) > 16:
         raise Inconsistent(f"{path}.fees must enumerate 1–16 recorded fee components")
@@ -142,12 +145,12 @@ def read_snapshot(value, currency, domain, path, mode, expected_outputs):
     row = record(value, "source_ref status mode currency domain height checkpoint outputs", path)
     observed(row["status"], f"{path}.status")
     scope(row, currency, domain, path)
-    same(row["mode"], mode, f"{path}.mode")
+    same(alias(row["mode"], f"{path}.mode"), mode, f"{path}.mode")
     source_ref = alias(row["source_ref"], f"{path}.source_ref")
     at = height(row["height"], f"{path}.height")
     checkpoint = alias(row["checkpoint"], f"{path}.checkpoint")
 
-    if row["outputs"] is None:
+    if row["outputs"] in UNAVAILABLE:
         raise Incomplete(f"{path}.outputs unavailable")
     if not isinstance(row["outputs"], list) or len(row["outputs"]) > 8:
         raise Inconsistent(f"{path}.outputs must be a bounded observation list")
@@ -158,7 +161,7 @@ def read_snapshot(value, currency, domain, path, mode, expected_outputs):
         output = alias(item["output"], f"{p}.output")
         if output in actual:
             raise Inconsistent(f"{path}.outputs repeat an output")
-        if item["state"] in (None, "unknown", "unverified"):
+        if item["state"] in UNAVAILABLE:
             raise Incomplete(f"{p}.state unverified")
         if item["state"] == "not_present":
             if item["owner"] is not None or item["atomic"] is not None:
@@ -190,7 +193,7 @@ def evaluate(bundle):
     currency = alias(bundle["currency"], "document.currency")
     domain = alias(bundle["domain"], "document.domain")
     steps = bundle["steps"]
-    if steps is None or (isinstance(steps, list) and len(steps) < 2):
+    if steps in UNAVAILABLE or (isinstance(steps, list) and len(steps) < 2):
         raise Incomplete("document.steps requires two recorded payments")
     if not isinstance(steps, list) or len(steps) != 2:
         raise Inconsistent("document.steps must contain exactly two payments")
@@ -238,6 +241,13 @@ def evaluate(bundle):
     sources = (*refs1, *refs2, r0, r1, r2, r3)
     if len(set(sources)) != len(sources):
         raise Inconsistent("queue, commit and read observations need distinct source references")
+    # Each entity appears once here, after its legitimate repeats have been matched.
+    identities = (
+        currency, domain, op1, op2, prior[1], at1[1], at2[1],
+        old[1], received[1], merchant[1], *(u[0] for u in utxos), *sources,
+    )
+    if len(set(identities)) != len(identities):
+        raise Inconsistent("sanitized labels must not be reused across entity types")
     return {"fee_atomic_by_payment": [str(fee1), str(fee2)]}
 
 
@@ -410,6 +420,30 @@ class EvidenceTests(unittest.TestCase):
                 rows[j]["source_ref"] = rows[i]["source_ref"]
                 with self.assertRaisesRegex(Inconsistent, "evidence|distinct source references"):
                     evaluate(bundle)
+
+    def test_unknown_fields_cannot_stand_in_for_evidence(self):
+        for missing in (None, "unknown", "unverified"):
+            for field in ("source_ref", "queued", "settled"):
+                with self.subTest(missing=missing, field=field):
+                    bundle = synthetic_example()
+                    bundle["steps"][0]["queue"][field] = missing
+                    with self.assertRaises(Incomplete):
+                        evaluate(bundle)
+            # A placeholder repeated consistently in every view is still missing.
+            for label in ("out-received", "checkpoint-2", "cold-read", "merchant"):
+                with self.subTest(missing=missing, label=label):
+                    raw = json.dumps(synthetic_example()).replace(json.dumps(label), json.dumps(missing))
+                    with self.assertRaises(Incomplete):
+                        evaluate(parse(raw.encode()))
+
+    def test_distinct_entities_cannot_share_an_alias_across_types(self):
+        labels = ("earth-lab", "earth-research-example", "observed-operation-1",
+                  "checkpoint-2", "merchant", "out-received", "cold-read")
+        for old, new in combinations(labels, 2):
+            with self.subTest(old=old, new=new):
+                raw = json.dumps(synthetic_example()).replace(json.dumps(old), json.dumps(new))
+                with self.assertRaisesRegex(Inconsistent, "entity types"):
+                    evaluate(parse(raw.encode()))
 
     def test_duplicate_json_keys_and_live_network_are_not_accepted(self):
         with self.assertRaisesRegex(Inconsistent, "repeated JSON field"):

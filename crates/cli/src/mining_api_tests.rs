@@ -233,6 +233,36 @@ async fn non_success_status_is_not_a_queue_receipt_even_with_valid_fields() {
     );
 }
 
+fn fixture_cover(config: &Configuration) -> Cover {
+    Cover {
+        families: vec![FamilyRule {
+            family: config.domain,
+            anchor: config.initial_anchor,
+            succession: vec![config.succession],
+            signatures: vec![config.signature_profile],
+            custody: config.custody_profile,
+        }],
+        proof_suites: vec![Id([15; 32])],
+        custody_rules: vec![config.custody_profile],
+        incident_rule: Id::digest(b"RLD-CONSERVATIVE-FAMILY-INCIDENT-1"),
+    }
+}
+
+fn fixture_grant(config: &Configuration, root: u32, creation: Id) -> Grant {
+    let cover = fixture_cover(config).id(config.currency);
+    let home = config.domain;
+    let terms = (root, 1u32, 12u32, home, creation, cover);
+    Grant {
+        id: hash("RLD-GRANT-ID", config.currency, &terms),
+        root,
+        lo: 1,
+        hi: 12,
+        home,
+        creation,
+        cover,
+    }
+}
+
 fn fixture_frontier() -> (Currency, Configuration, Grant, Segment) {
     // Published RFC 8032 test-vector public key, not a test secret.
     let public =
@@ -283,15 +313,7 @@ fn fixture_frontier() -> (Currency, Configuration, Grant, Segment) {
         },
     };
     config.validate().unwrap();
-    let grant = Grant {
-        id: Id([10; 32]),
-        root: 0,
-        lo: 1,
-        hi: 12,
-        home: config.domain,
-        creation: Id([12; 32]),
-        cover: Id([13; 32]),
-    };
+    let grant = fixture_grant(&config, 0, Id([12; 32]));
     let segment = Segment {
         grant: grant.id,
         lo: 2,
@@ -322,7 +344,8 @@ async fn poll_with_frontiers(
         tls_certificate: None,
         tls_pin: None,
     };
-    let payload = encode(&(currency, config, Vec::<Cover>::new(), tasks.to_vec()));
+    let covers = vec![fixture_cover(config)];
+    let payload = encode(&(currency, config, covers, tasks.to_vec()));
     let mock = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut stream = BufReader::new(stream);
@@ -424,6 +447,68 @@ async fn inconsistent_frontier_never_becomes_a_worker_assignment() {
             "an out-of-range or different-home frontier is not a runnable assignment"
         );
     }
+}
+
+#[tokio::test]
+async fn work_poll_checks_grant_binding_and_disjoint_live_slots_across_grants() {
+    let (currency, config, grant, segment) = fixture_frontier();
+    let mut changed = grant.clone();
+    changed.creation = Id([16; 32]);
+    assert!(
+        poll_with_frontier(&currency, &config, &changed, &segment)
+            .await
+            .is_err()
+    );
+
+    let first = (grant.clone(), segment.clone());
+    let other = |root, cursor| {
+        let grant = fixture_grant(&config, root, Id([16; 32]));
+        let segment = Segment {
+            grant: grant.id,
+            lo: 8,
+            cursor,
+            hi: 12,
+            ..segment.clone()
+        };
+        (grant, segment)
+    };
+    for conflict in [first.clone(), other(0, 9)] {
+        let tasks = [first.clone(), conflict];
+        assert!(
+            poll_with_frontiers(&currency, &config, &tasks)
+                .await
+                .is_err()
+        );
+    }
+    // A different root is independent. Equality at the exclusive end is
+    // also valid, even when the other grant's consumed prefix overlaps.
+    for adjacent in [other(1, 9), other(0, 10)] {
+        let tasks = [first.clone(), adjacent];
+        assert!(
+            poll_with_frontiers(&currency, &config, &tasks)
+                .await
+                .is_ok()
+        );
+    }
+}
+
+#[test]
+fn mining_requires_an_applicable_cover_and_valid_configuration() {
+    let (currency, mut config, grant, segment) = fixture_frontier();
+    let tasks = [(grant, segment)];
+    let cover = fixture_cover(&config);
+    assert!(validate_mining_frontiers(&currency, &config, &[], &tasks).is_err());
+    let mut unrelated = cover.clone();
+    unrelated.incident_rule = Id::ZERO;
+    assert!(validate_mining_frontiers(&currency, &config, &[unrelated], &tasks).is_err());
+
+    let covers = [cover];
+    let anchor = config.initial_anchor;
+    config.initial_anchor = Id([33; 32]);
+    assert!(validate_mining_frontiers(&currency, &config, &covers, &tasks).is_err());
+    config.initial_anchor = anchor;
+    config.validators.clear();
+    assert!(validate_mining_frontiers(&currency, &config, &covers, &tasks).is_err());
 }
 
 #[test]
@@ -601,8 +686,14 @@ async fn fresh_work_discovery_pages_and_wraps_after_a_disappearing_tail() {
         },
     );
     let cursor = WorkCursor::from_segment(&first.1);
-    let bytes =
-        |tasks: Vec<(Grant, Segment)>| encode(&(&currency, &config, Vec::<Cover>::new(), tasks));
+    let bytes = |tasks: Vec<(Grant, Segment)>| {
+        let covers = if tasks.is_empty() {
+            vec![]
+        } else {
+            vec![fixture_cover(&config)]
+        };
+        encode(&(&currency, &config, covers, tasks))
+    };
     let cases = vec![
         (None, None, bytes(vec![first.clone(), second.clone()]), None),
         (Some("1"), None, bytes(vec![first.clone()]), Some(cursor)),

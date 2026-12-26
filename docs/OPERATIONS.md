@@ -8,11 +8,15 @@ passwords, custody state, node state or generated proofs belong outside Git.
 ## Descriptor and key order
 
 1. Build both guest programs and the local prover. Save `rld-prover profile`
-   output as the proof profile for the intended build. Compare it to the pinned
-   `rld profile` output; different programs must not initialize or open monetary
-   state. The source-bound profile update workflow is described in README.
+   output as the proof profile for the intended build. Run
+   `rld profile --prover /absolute/path/to/rld-prover` with your trusted local
+   binary. A mismatch reports the differing fields and exits nonzero.
+   Stop there and retain the matching historical release and state. The
+   source-bound profile update workflow is described in README.
 2. Each operator creates a fresh encrypted wallet/identity using `rld key create`.
    The password is prompted locally. Retain its independent latest-head file.
+   Keep both names distinct from each other and from the wallet's `.lock`,
+   `.pending` and `.next` files and the head's `.next` staging file.
 3. `rld domain identity` binds the domain identity key and a fresh nonce. Its
    digest is the domain ID. These identity files contain public data only.
 4. `rld currency draft` binds the bootstrap identity, exact bootstrap validator
@@ -85,7 +89,10 @@ by that user's payout key and submitted. Empty frontiers and temporary work
 endpoint failures (including HTTP 429 rate limits) wait with a bounded backoff.
 A `Retry-After` in seconds can extend a work-request delay up to one hour;
 unsupported or ambiguous values use a 60-second local delay. Invalid frontier
-responses still stop before doing work. Workers rotate through the available
+responses stop before doing work. Each reply is checked for valid configuration,
+grant identifiers, applicable covers and overlaps between live ranges on the
+same root. These checks do not establish that the node has the latest state.
+Workers rotate through the available
 frontiers in fresh node replies, even with a single worker. Disappearing
 frontiers are not reused. With current nodes the miner sizes each read-only
 work page to its worker count and follows the server continuation; older
@@ -121,13 +128,18 @@ claim, service funding and funded family construction. The simple payment
 builder conserves one exact cover; an explicit `native_command` request supports
 the full mixed-cover/signed-lift protocol. Amounts are decimal atomic strings.
 Friendly drafts reject an input cover already marked quarantined in the
-same replayed state used for the wallet balance. Drafting never signs, reserves
+same replayed state used for the wallet balance. Prepared payments check each
+return fee independently against both the coupon limit and the escrow amount
+(principal plus destination fee). Local service funding checks the current
+fee policy and existing service ID before creating a draft. Drafting never signs, reserves
 inputs, or certifies future spendability. Do not rebase a reviewed ticket's
 nonce, fees, recipient, range or expiry context while collecting owner signatures.
 
 `rld wallet sign` appends one actual owner's authorization to the exact operation.
 It rejects a draft above the native 64-owner-group limit and can add signatures
-to an already present group at the limit. For threshold/group inputs, each
+to an already present group at the limit. Duplicate groups and invalid or
+repeated prior signatures are refused, while partial threshold groups can
+still collect additional signatures. For threshold/group inputs, each
 owner reviews and signs independently; the node
 requires every actual input owner's policy. `rld node submit` sends one signed
 operation and prints JSON only for a valid pending acknowledgement. An absent or
@@ -238,6 +250,12 @@ can prepare/commit. Keep original material available through view changes. A
 signed ordering summary is never a replacement execution proof.
 
 ## Proving service resources and recovery
+
+Before starting an uncached proof attempt, the worker runs the configured
+prover's `profile` command with a 20-second limit and a 16 KiB output bound.
+A mismatch backs off that target without writing a new witness or attempt.
+Verified cached receipts remain usable, and the independent cancellation path
+continues to operate. Every receipt still undergoes normal verification.
 
 When `proof_executable` is configured, `proof_work` must name a dedicated
 workspace. Its `WORKSPACE.cbor` binds the exact currency/domain/genesis and its

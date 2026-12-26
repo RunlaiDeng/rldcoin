@@ -86,6 +86,7 @@ def snapshot(db):
     budget, reserve, fees = map(atoms, rows[0][3:])
     rows = db.execute("SELECT id,recipient,amount,terminal FROM orders").fetchall()
     orders = {oid: (who, atoms(amount), terminal) for oid, who, amount, terminal in rows}
+    check(len(orders) == len(rows), "duplicate authorization records")
     check(set(orders) == set(RECEIVERS), "incomplete authorizations")
     expected = {}
     paid = 0
@@ -95,7 +96,9 @@ def snapshot(db):
         if terminal == "paid":
             expected[who] = expected.get(who, 0) + amount
             paid += 1
-    actual = {who: atoms(amount) for who, amount in db.execute("SELECT recipient,amount FROM balances")}
+    rows = db.execute("SELECT recipient,amount FROM balances").fetchall()
+    actual = {who: atoms(amount) for who, amount in rows}
+    check(len(actual) == len(rows), "duplicate balance records")
     check(actual == expected, "balances disagree with local terminal records")
     check(budget + sum(actual.values()) == INITIAL, "principal not conserved")
     check(reserve + fees == FEE_RESERVE and paid == fees, "fees not conserved")
@@ -166,8 +169,13 @@ def worker(path, action, oid, who, amount, target, crash):
 
 
 def command(path, action, oid="order-x", who=None, amount=ORDER_AMOUNT, target=DOMAIN, crash="none"):
-    return [sys.executable, str(Path(__file__).resolve()), "--worker", str(path), action, oid,
-            who or RECEIVERS[oid], str(amount), target, crash]
+    if who is None:
+        who = RECEIVERS.get(oid, "")
+    options = ["-O"] * sys.flags.optimize
+    if sys.dont_write_bytecode:
+        options.append("-B")
+    return [sys.executable, *options, str(Path(__file__).resolve()), "--worker", str(path),
+            action, oid, who, str(amount), target, crash]
 
 
 def run_one(*args, **kwargs):
@@ -240,6 +248,14 @@ class DurableCases(unittest.TestCase):
         self.assertEqual(self.result("pay", target="research-S")["result"], "outside_local_authorization")
         self.assertEqual(committed, self.totals(40*ATOMS, 3, 1, ORDER_AMOUNT))
 
+    def test_missing_claimant_and_unknown_order_cannot_use_default_terms(self):
+        opening = self.result("status")
+        for action in ("pay", "revoke"):
+            with self.subTest(action=action):
+                self.assertEqual(self.result(action, who="")["result"], "changed_terms")
+                self.assertEqual(self.result(action, oid="other")["result"], "outside_local_authorization")
+                self.assertEqual(self.result("status"), opening)
+
     def test_death_before_commit_does_not_leave_partial_balance_or_fee(self):
         self.assertEqual(run_one(self.db, "pay", crash="before-commit"), (71, None))
         self.totals(INITIAL, FEE_RESERVE, 0, 0)
@@ -280,6 +296,31 @@ class DurableCases(unittest.TestCase):
             db.execute("DELETE FROM balances")  # Explicit synthetic corruption, not an API.
             db.commit()
         self.assertEqual(run_one(self.db, "pay"), (4, {"result": TECHNICAL_PAUSE}))
+
+    def test_conflicting_cold_order_rows_cannot_overwrite_a_revocation(self):
+        # Simulate an incorrect restore without the fixture's primary key.
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                ALTER TABLE orders RENAME TO original;
+                CREATE TABLE orders AS
+                    SELECT id,recipient,amount,'revoked' AS terminal FROM original WHERE id='order-x'
+                    UNION ALL SELECT * FROM original;
+            """)
+        for action in ("status", "pay", "revoke"):
+            self.assertEqual(run_one(self.db, action), (4, {"result": TECHNICAL_PAUSE}))
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT budget,fees FROM ledger").fetchone(), (str(INITIAL), "0"))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM balances").fetchone(), (0,))
+
+    def test_duplicate_cold_balances_cannot_hide_in_a_snapshot(self):
+        self.assertEqual(self.result("pay")["result"], "paid")
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                ALTER TABLE balances RENAME TO original;
+                CREATE TABLE balances AS SELECT * FROM original UNION ALL SELECT * FROM original;
+            """)
+        for action in ("status", "pay"):
+            self.assertEqual(run_one(self.db, action), (4, {"result": TECHNICAL_PAUSE}))
 
 
 if __name__ == "__main__":

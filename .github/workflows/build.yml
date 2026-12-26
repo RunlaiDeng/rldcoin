@@ -15,8 +15,14 @@ jobs:
           toolchain: 1.98.0
           components: rustfmt
       - run: cargo fmt --all -- --check
-      - name: Run offline CLI processes
-        run: cargo test -p rld --locked --test startup_help
+      - name: Run host unit, loopback CLI and storage recovery tests
+        run: cargo test --locked --no-fail-fast -- --test-threads=2
+      - name: Exercise offline accounting models
+        run: bash tools/test-offline-models.sh
+      - name: Check provenance comparison and offline miner demo
+        run: |
+          python3 -B tools/pq-mainnet-research/a01/check_a01_pair.py --self-test
+          node --test tools/pq-mainnet-research/client/mining-demo.test.mjs
   guest-and-prover:
     runs-on: ubuntu-latest
     steps:
@@ -84,4 +90,18 @@ jobs:
             exit 1
           fi
           cat "$RLD_GUEST_LOCK_LOG"
+          PATH="$audit:$PATH" RISC0_BUILD_LOCKED=1 RECURSION_SRC_PATH="$archive" \
+            "$RLD_REAL_CARGO" test -p rld-prover --locked
           git diff --exit-code HEAD -- Cargo.lock methods/guest/Cargo.lock spec/EXECUTABLE_PROFILE.json
+      - name: Record debug build compatibility with the frozen profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./target/debug/rld-prover profile
+          ./target/debug/rld profile
+          if ./target/debug/rld profile --prover "$PWD/target/debug/rld-prover"; then
+            echo "The debug prover reports the pinned profile. Release reproduction remains separate." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Debug prover is incompatible with this host. Do not use it for proofs or release."
+            echo "**Prover incompatible.** Compilation does not qualify this build for proving or release." >> "$GITHUB_STEP_SUMMARY"
+          fi

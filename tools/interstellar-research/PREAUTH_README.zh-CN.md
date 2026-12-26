@@ -31,3 +31,5 @@ rustc --edition=2024 -D warnings --test \
 ## 独立的磁盘与子进程夹具
 
 原 Rust 夹具仍是串行内存模型，没有被更改或重新计算成绩。另新增 [SQLite 崩溃/重开夹具](../../docs/roadmap/evidence/P0_PREAUTH_DURABILITY_2026-12-22.zh-CN.md)，用两个实际操作系统进程并发运行，并模拟本地事务提交前、提交后但未应答的退出。运行 `python3 -B tools/interstellar-research/preauthorization_durable_fixture.py`。它不调用网络、链、钱包、签名或真实资金；其结果仍是 C03/C04 的**独立模型证据**，不能计作正式验收、主网或实机付款。
+
+测试显式传入空商户编号或未知订单时，兑付和撤销均不改变账本。重开数据库发现重复订单或重复余额记录时，查询和写入都会暂停，保留原始记录供复核。用 `python3 -B -O tools/interstellar-research/preauthorization_durable_fixture.py` 可同时在父进程和工作子进程启用优化模式复跑。

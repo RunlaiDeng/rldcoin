@@ -412,3 +412,58 @@ async fn status_cli_rejects_successful_responses_that_are_not_node_observations(
         assert!(error.contains(expected), "{error}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn profile_requires_exact_prover_output_and_a_successful_exit() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = std::env::temp_dir().join(format!(
+        "rld-profile-test-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    fs::create_dir(&directory).unwrap();
+    let program = directory.join("profile-fixture");
+    // A local process fixture for the JSON interface only. No proofs or keys.
+    let invoke = |body: &str, exit: i32| {
+        fs::write(&program, format!(
+            "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = profile ] || exit 2\nprintf '%s' '{body}'\nexit {exit}\n"
+        )).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        run(&["profile", "--prover", program.to_str().unwrap()])
+    };
+    let binding: Value = serde_json::from_str(PROFILE).unwrap();
+    let expected = &binding["proof_profile"];
+    let checked = invoke(&expected.to_string(), 0);
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert_eq!(checked.stdout, run(&["profile"]).stdout);
+    for field in expected.as_object().unwrap().keys() {
+        let mut changed = expected.clone();
+        changed[field] = json!("00".repeat(32));
+        let result = invoke(&changed.to_string(), 0);
+        assert!(!result.status.success() && result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(field));
+    }
+    let positional = json!([
+        expected["native_image"],
+        expected["controller_image"],
+        expected["control_root"],
+        expected["verifier_parameters"],
+        expected["backend"]
+    ]);
+    for (text, status) in [
+        (positional.to_string(), 0),
+        (expected.to_string(), 1),
+        ("{}".to_string(), 0),
+        (format!("{expected} {expected}"), 0),
+        (format!("{expected}{}", " ".repeat(16384)), 0),
+    ] {
+        let result = invoke(&text, status);
+        assert!(!result.status.success() && result.stdout.is_empty());
+    }
+    fs::remove_dir_all(&directory).unwrap();
+}

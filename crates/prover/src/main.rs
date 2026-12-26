@@ -97,6 +97,23 @@ fn profile() -> ProofProfile {
         backend: "risc0-zkvm-3.0.6-succinct".into(),
     }
 }
+fn sync_output_parent(output: &Path) -> Result<()> {
+    let parent = output.parent().context("proof parent")?;
+    let directory = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
+#[test]
+fn a_bare_receipt_name_syncs_the_current_directory() -> Result<()> {
+    sync_output_parent(Path::new("receipt.cbor"))?;
+    sync_output_parent(Path::new("./receipt.cbor"))
+}
+
 fn prove(
     bytes: Vec<u8>,
     elf: &[u8],
@@ -131,7 +148,7 @@ fn prove(
     let mut file = options.open(output)?;
     file.write_all(&encode(&encoded))?;
     file.sync_all()?;
-    fs::File::open(output.parent().context("proof parent")?)?.sync_all()?;
+    sync_output_parent(output)?;
     println!(
         "{}",
         serde_json::json!({"image":image,"receipt_bytes":encoded.0.len(),"unconditional_verified":true,"output":output})

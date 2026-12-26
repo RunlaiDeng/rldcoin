@@ -26,6 +26,8 @@ fn inputs(root: &Path) -> Vec<PathBuf> {
         }
     }
     for path in ["crates/protocol/src", "methods/src", "methods/guest/src"] {
+        // File-only watches miss newly added modules in an incremental build.
+        println!("cargo:rerun-if-changed={}", root.join(path).display());
         walk(&root.join(path), &mut files);
     }
     // Match the pinning tool's canonical UTF-8 slash-delimited path order,

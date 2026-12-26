@@ -285,14 +285,35 @@ impl Spool {
     }
     pub fn retain_ack(&self, peer: &Peer, e: &Exchange, a: &Acknowledgment) -> Result<()> {
         verify_ack(self.currency, peer, e, a)?;
-        let bytes = encode(&(e.clone(), a.clone()));
+        // A poll can carry no items or only incomplete fragments. Its signed
+        // reply transfers no custody, so there is no receipt to index or store.
+        let mut missing = Vec::new();
+        for id in &a.retained {
+            ensure!(self.packet(*id).is_file(), "receipt without local custody");
+            if !self.confirmed(peer.identity, *id)? {
+                missing.push(*id);
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let bytes = encode(&(e, a));
         let digest = Id::digest(&bytes);
         let record = self
             .root
             .join("receipts/objects")
             .join(format!("{digest}.cbor"));
-        if !record.exists() {
-            self.metadata_capacity(bytes.len())?;
+        let reference = encode(&digest);
+        let exists = record.try_exists()?;
+        // Reserve the entire publication before writing any part. Otherwise
+        // a refused index can leave an unreachable full exchange on each retry.
+        let additional = reference
+            .len()
+            .checked_mul(missing.len())
+            .and_then(|n| n.checked_add(if exists { 0 } else { bytes.len() }))
+            .context("receipt publication size overflow")?;
+        self.metadata_capacity(additional)?;
+        if !exists {
             private_create(&record, &bytes)?;
         } else {
             ensure!(
@@ -302,17 +323,12 @@ impl Spool {
             File::open(&record)?.sync_all()?;
         }
         sync_dir(record.parent().context("receipt object parent")?)?;
-        for id in &a.retained {
-            ensure!(self.packet(*id).is_file(), "receipt without local custody");
+        for id in missing {
             let path = self
                 .root
                 .join("receipts")
                 .join(format!("{}-{id}.cbor", peer.identity));
-            if !path.exists() {
-                let reference = encode(&digest);
-                self.metadata_capacity(reference.len())?;
-                private_create(&path, &reference)?;
-            }
+            private_create(&path, &reference)?;
         }
         sync_dir(&self.root.join("receipts"))
     }
@@ -354,3 +370,6 @@ impl Challenges {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod receipt_tests;

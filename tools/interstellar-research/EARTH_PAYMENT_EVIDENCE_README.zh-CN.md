@@ -19,6 +19,8 @@ python3 tools/interstellar-research/earth_two_payment_evidence.py < sanitized-ob
 | 2 | `INCOMPLETE_EVIDENCE` | 缺字段、仅入队、状态未知或尚未做独立观察。保留原记录，补验前不能记成成功。 |
 | 3 | `INCONSISTENT_EVIDENCE` | 域、ID、金额、读回检查点或其他已记录字段相矛盾，或输入不在支持范围。先核对原始材料，不修改证据迎合检查。 |
 
+编号中的 `unknown`、`unverified` 和 `null` 表示缺证，即使每份记录都沿用同一占位符也返回 2。货币、域、操作、检查点、来源、输出和钱包主人这七类实体之间不得共用编号，跨类别复用返回 3。引用同一实体时仍须沿用原编号。
+
 ## 正式观察如何记
 
 只在 A01 和相应研究环境前置通过后，才由独立操作者在隔离研究域用正常入口观察。用已核对的 `rld node status` 带出域/高度/检查点，提交响应只显示 `queued:true, settled:false`；`rld wallet balance` 需正常独占已复放 store，`rld wallet remote-balance` 要求正好匹配该状态的正常执行凭据。两次余额相加、服务成功返回、中继或最新高度不能替代下面的逐笔记录。

@@ -36,6 +36,7 @@ RISC0_BUILD_LOCKED=1 cargo build --release --workspace --locked
 # Command descriptions; these do not start a network
 ./target/release/rld --help
 ./target/release/rld-prover profile
+./target/release/rld profile --prover "$PWD/target/release/rld-prover"
 ```
 
 `rld-prover profile` prints the actual compiled native/controller image IDs and
@@ -58,7 +59,10 @@ public binding, build the complete workspace and compare `rld profile` with the
 actual `rld-prover profile`. The node build script rejects stale native/proof
 source fingerprints. Pinning alone is not verification that a stale prover was
 rebuilt or that a Linux build reproduces the same image; those comparisons remain
-required release evidence. The existing CI compiles the committed binding.
+required release evidence. The compile workflow records the debug comparison
+and warns on incompatibility. A green compile job alone cannot qualify a release.
+The explicit `rld profile --prover PATH` check exits nonzero on a mismatch.
+Run it against the intended trusted executables before attempting admission.
 If the locked RISC Zero recursion archive download fails, the
 [CI recipe](.github/workflows/build.yml) shows how to obtain the identical
 upstream archive, verify its byte count and SHA-256, and pass it through
@@ -86,6 +90,29 @@ A source build, a successful compile and a package version are not released,
 qualified mining products. The repository has no installer or published release
 package for Windows, macOS or Linux; system compatibility, independent
 release signatures and real mining remain separate acceptance gates.
+
+## Offline regression tests
+
+With Rust 1.98.0 and Python 3.9 or later, run the following in the checkout.
+The host tests use temporary local files, empty test wallets and loopback
+servers. The separate accounting models use synthetic observations and amounts.
+
+```sh
+cargo test --locked --no-fail-fast -- --test-threads=2
+bash tools/test-offline-models.sh
+```
+
+The compile workflow also checks the build provenance comparator and offline
+mining demo. To reproduce these two steps, use Python 3.10+ and Node.js 22+.
+
+```sh
+python3 -B tools/pq-mainnet-research/a01/check_a01_pair.py --self-test
+node --test tools/pq-mainnet-research/client/mining-demo.test.mjs
+```
+
+These checks exercise neither real transfers nor mainnet launch. The separate
+prover tests require the complete guest toolchain and both locked builds.
+See the [Linux build comparison and regression results](docs/roadmap/evidence/HOST_RELIABILITY_2026-12-26.zh-CN.md).
 
 ## Components
 
@@ -118,6 +145,5 @@ live in `docs/builds/`; they do not retroactively qualify earlier source.
 This is an experimental implementation, not a launched monetary network. No
 network keys or genesis were generated during this rebuild. No old balances or
 keys are imported. Compilation is not runtime verification or a security audit.
-The owner requested source review and compilation without a new local test
-campaign. Sustained capacity, complete large-history storage, independent key
+Sustained capacity, complete large-history storage, independent key
 custody, physical stellar links and mainnet operation remain unqualified.

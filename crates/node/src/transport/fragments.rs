@@ -36,8 +36,21 @@ impl Spool {
         for entry in fs::read_dir(self.root.join("incoming"))? {
             let entry = entry?;
             ensure!(entry.file_type()?.is_dir(), "unexpected fragment entry");
-            let p: PartialManifest =
-                decode(&read_bounded(&entry.path().join("MANIFEST"), 512)?, 512)?;
+            let manifest = entry.path().join("MANIFEST");
+            if !manifest.try_exists()? {
+                // A crash can leave an empty directory either before the first
+                // manifest write or after removing the last redundant piece.
+                // Never disregard remaining bytes or an unknown directory.
+                let name = entry.file_name();
+                let name = name.to_str().context("incoming fragment directory")?;
+                ensure!(
+                    Id::parse(name)?.to_string() == name
+                        && fs::read_dir(entry.path())?.next().is_none(),
+                    "unrecognized fragment residue"
+                );
+                continue;
+            }
+            let p: PartialManifest = decode(&read_bounded(&manifest, 512)?, 512)?;
             ensure!(
                 p.total > 0
                     && p.total as usize <= rld_protocol::MAX_CAPSULE
@@ -121,12 +134,16 @@ impl Spool {
             whole_sha256: f.whole_sha256,
             total: f.total,
         };
-        if dir.exists() {
-            let old: PartialManifest = decode(&read_bounded(&dir.join("MANIFEST"), 512)?, 512)?;
+        let manifest = dir.join("MANIFEST");
+        if manifest.try_exists()? {
+            let old: PartialManifest = decode(&read_bounded(&manifest, 512)?, 512)?;
             ensure!(old == m, "mixed fragment commitment")
         } else {
-            fs::create_dir(&dir)?;
-            private_create(&dir.join("MANIFEST"), &encode(&m))?;
+            // capacity() has already refused nonempty, manifestless residue.
+            if !dir.try_exists()? {
+                fs::create_dir(&dir)?;
+            }
+            private_create(&manifest, &encode(&m))?;
             sync_dir(&dir)?;
             sync_dir(dir.parent().context("incoming parent")?)?;
         }
@@ -216,7 +233,7 @@ impl Spool {
         }
         Ok(out)
     }
-    fn confirmed(&self, peer: Id, id: Id) -> Result<bool> {
+    pub(super) fn confirmed(&self, peer: Id, id: Id) -> Result<bool> {
         let path = self.root.join("receipts").join(format!("{peer}-{id}.cbor"));
         if !path.exists() {
             return Ok(false);

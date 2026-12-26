@@ -90,14 +90,31 @@ fn allocation(owner: Owner, cover: Id, amount: Amount) -> Allocation {
         },
     }
 }
-fn validate_local_payment_owner(owner: &Owner, role: &str) -> Result<()> {
+fn validate_owner(owner: &Owner, role: &str) -> Result<()> {
     owner
         .validate()
-        .with_context(|| format!("invalid local payment {role} policy"))?;
+        .with_context(|| format!("invalid {role} policy"))?;
     for (index, key) in owner.keys.iter().enumerate() {
-        rld_protocol::crypto::validate_public_key(*key).with_context(|| {
-            format!("invalid local payment {role} key at position {}", index + 1)
-        })?;
+        rld_protocol::crypto::validate_public_key(*key)
+            .with_context(|| format!("invalid {role} key at position {}", index + 1))?;
+    }
+    Ok(())
+}
+
+// Cancellation and rejected-export recovery are mutually exclusive. Each
+// fee must be payable from escrow on its own, independently of change and
+// source fees. The payout owner is unused when that branch charges zero.
+fn check_return_fee(
+    role: &str,
+    fee: Amount,
+    limit: Amount,
+    escrow: Amount,
+    payout: &Owner,
+) -> Result<()> {
+    ensure!(fee <= limit, "{role} exceeds the coupon limit");
+    ensure!(fee <= escrow, "{role} exceeds escrow");
+    if fee.0 > 0 {
+        validate_owner(payout, role)?;
     }
     Ok(())
 }
@@ -132,6 +149,10 @@ fn selected(s: &State, ids: &[Id], cover: Id) -> Result<Amount> {
     Ok(total)
 }
 fn fees(s: &State, nonce: Id, cover: Id, f: &Fees, p: &FeePolicy) -> Result<Vec<Fee>> {
+    ensure!(
+        s.fee_policies.contains(p, s.currency)?,
+        "fee policy not authenticated locally"
+    );
     ensure!(
         f.service >= p.minimum_service
             && f.work_author >= p.minimum_work_author
@@ -255,10 +276,10 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
             let remainder = total.sub(cost)?;
             // Check usable recipient/change identities before producing a
             // draft to sign. This is a friendly-builder guard, not consensus.
-            validate_local_payment_owner(&recipient, "recipient")?;
+            validate_owner(&recipient, "local payment recipient")?;
             let mut outputs = vec![allocation(recipient, cover, amount)];
             if remainder.0 > 0 {
-                validate_local_payment_owner(&change, "change")?;
+                validate_owner(&change, "local payment change")?;
                 outputs.push(allocation(change, cover, remainder));
             }
             Command::LocalTransfer {
@@ -290,11 +311,49 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
                     && coupon.coupon.covers.contains(&cover),
                 "coupon principal/cover"
             );
-            let fees = fees(s, nonce, cover, &f, &coupon.coupon.source_fee_policy)?;
-            let cost = fees.iter().try_fold(amount.add(destination_fee)?, |n, f| {
-                n.add(sum(&f.payout.components)?)
-            })?;
+            let terms = &coupon.coupon;
+            ensure!(
+                terms.kind == 0 && terms.source == s.domain,
+                "payment coupon kind/source"
+            );
+            ensure!(
+                f.service >= terms.fees.minimum_service
+                    && f.work_author >= terms.fees.minimum_work_author
+                    && f.archive >= terms.fees.minimum_archive
+                    && destination_fee >= terms.destination_fee_policy.minimum_service,
+                "coupon or destination fee minimum"
+            );
+            let escrow = amount.add(destination_fee)?;
+            check_return_fee(
+                "cancel fee",
+                cancel_fee,
+                terms.fees.cancel_max,
+                escrow,
+                &cancel_fee_payout,
+            )?;
+            check_return_fee(
+                "recovery fee",
+                recovery_fee,
+                terms.fees.recovery_max,
+                escrow,
+                &recovery_fee_payout,
+            )?;
+            validate_owner(&creator, "payment creator")?;
+            validate_owner(&terms.recipient, "payment recipient")?;
+            validate_owner(&terms.cancel_policy, "cancellation")?;
+            validate_owner(&terms.recovery_policy, "recovery")?;
+            validate_owner(
+                &terms.destination_fee_policy.service_owner,
+                "destination service",
+            )?;
+            let fees = fees(s, nonce, cover, &f, &terms.source_fee_policy)?;
+            let cost = fees
+                .iter()
+                .try_fold(escrow, |n, f| n.add(sum(&f.payout.components)?))?;
             let remainder = total.sub(cost)?;
+            if remainder.0 > 0 {
+                validate_owner(&change, "payment change")?;
+            }
             let mut ticket = Ticket {
                 id: Id::ZERO,
                 coupon: coupon.coupon.id(s.currency),
@@ -411,9 +470,23 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
         } => {
             let remainder = selected(s, &inputs, cover)?.sub(amount)?;
             ensure!(
-                amount.0 > 0 && capacity > 0 && horizon > 0,
-                "funded service amount/capacity/horizon"
+                amount.0 > 0 && capacity > 0 && horizon > 0 && family != Id::ZERO,
+                "funded service amount/capacity/horizon/family"
             );
+            if beneficiary == s.domain {
+                ensure!(
+                    fee_policy == s.configuration.fee_policy.id(s.currency),
+                    "local service requires the current fee policy"
+                );
+            }
+            validate_owner(&owner, "service owner")?;
+            validate_owner(&renewal_payer, "service renewal payer")?;
+            validate_owner(&custodians, "service custodians")?;
+            if remainder.0 > 0 {
+                validate_owner(&change, "service change")?;
+            }
+            let id = hash("RLD-SERVICE-ID", s.currency, &(s.domain, nonce, &owner));
+            ensure!(s.services.get(id)?.is_none(), "service already exists");
             Command::FundService {
                 inputs,
                 change: if remainder.0 > 0 {
@@ -422,7 +495,7 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
                     vec![]
                 },
                 service: Service {
-                    id: hash("RLD-SERVICE-ID", s.currency, &(s.domain, nonce, &owner)),
+                    id,
                     owner,
                     beneficiary,
                     family,
@@ -656,6 +729,92 @@ mod tests {
         };
         state.invariants().unwrap();
         (state, owner, request)
+    }
+
+    #[test]
+    fn return_fee_is_bounded_by_both_signed_maximum_and_available_escrow() {
+        let (_, owner, _) = draft_fixture();
+        let unused = Owner {
+            threshold: 0,
+            keys: vec![],
+        };
+        let check = |fee, limit, payout: &Owner| {
+            check_return_fee(
+                "recovery fee",
+                Amount(fee),
+                Amount(limit),
+                Amount(11),
+                payout,
+            )
+        };
+        assert!(check(0, 0, &unused).is_ok());
+        assert!(check(1, 1, &unused).is_err());
+        assert!(check(11, 11, &owner).is_ok());
+        assert!(check(11, 10, &owner).is_err());
+        assert!(check(12, 12, &owner).is_err());
+    }
+
+    #[test]
+    fn service_drafts_check_current_local_terms_and_only_materialized_change() {
+        let (mut state, owner, request) = draft_fixture();
+        let Request::LocalPayment { inputs, cover, .. } = request else {
+            unreachable!()
+        };
+        let policy = state.configuration.fee_policy.id(state.currency);
+        let nonce = Id([45; 32]);
+        let family = Id([46; 32]);
+        let external = Id([47; 32]);
+        let bad = Owner {
+            threshold: 1,
+            keys: vec![Id::ZERO],
+        };
+        let request =
+            |amount, change: &Owner, family, beneficiary, fee_policy| Request::FundService {
+                inputs: inputs.clone(),
+                cover,
+                change: change.clone(),
+                owner: owner.clone(),
+                beneficiary,
+                family,
+                amount: Amount(amount),
+                capacity: 1,
+                renewal_payer: owner.clone(),
+                custodians: owner.clone(),
+                horizon: 1,
+                fee_policy,
+            };
+        let local = state.domain;
+        for invalid in [
+            request(99, &bad, family, local, policy),
+            request(99, &owner, Id::ZERO, local, policy),
+            request(99, &owner, family, local, external),
+        ] {
+            assert!(build(&state, nonce, invalid).is_err());
+        }
+        assert!(
+            build(
+                &state,
+                nonce,
+                request(99, &owner, family, external, external)
+            )
+            .is_ok()
+        );
+        let valid = request(100, &bad, family, local, policy);
+        let op = build(&state, nonce, valid.clone()).unwrap();
+        let Command::FundService {
+            change, service, ..
+        } = op.command
+        else {
+            unreachable!()
+        };
+        assert!(change.is_empty());
+        state.services.insert(service).unwrap();
+        assert!(
+            build(&state, nonce, valid)
+                .unwrap_err()
+                .to_string()
+                .contains("already exists")
+        );
     }
 
     #[test]
