@@ -5,7 +5,9 @@ use crate::{
     merkle::{Entry, Membership},
     table::{Key, Record, Table},
 };
-use anyhow::{Context, Result, ensure};
+#[cfg(not(target_os = "zkvm"))]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use minicbor::{Encode, Encoder, encode::Write};
 use serde::{Serialize, Serializer};
 #[cfg(not(target_os = "zkvm"))]

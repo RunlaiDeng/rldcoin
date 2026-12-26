@@ -1,107 +1,53 @@
-name: Compile
+name: Independent canonical guest measurement
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [verify/reproducible-guest-20261226]
 permissions:
   contents: read
 jobs:
-  host:
+  measure:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.98.0
-          components: rustfmt
-      - run: cargo fmt --all -- --check
-      - name: Run host unit, loopback CLI and storage recovery tests
-        run: cargo test --locked --no-fail-fast -- --test-threads=2
-      - name: Exercise offline accounting models
-        run: bash tools/test-offline-models.sh
-      - name: Check provenance comparison and offline miner demo
-        run: |
-          python3 -B tools/pq-mainnet-research/a01/check_a01_pair.py --self-test
-          node --test tools/pq-mainnet-research/client/mining-demo.test.mjs
-  guest-and-prover:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.98.0
-      - run: sudo apt-get update && sudo apt-get install -y cmake build-essential
-      - name: Install official guest compiler
-        run: |
-          curl --fail --show-error --location https://risczero.com/install -o /tmp/rzup-install.sh
-          bash /tmp/rzup-install.sh
-          "$HOME/.risc0/bin/rzup" install rust 1.88.0
-      - name: Build with the verified RISC Zero recursion archive
+          components: clippy
+      - name: Fetch both locks and stage the verified Linux toolchain
         shell: bash
         run: |
           set -euo pipefail
-          # This URL resolves the official Git LFS object from the exact revision
-          # used to publish risc0-circuit-recursion 4.0.5. The crate verifies the
-          # same SHA-256 again before it uses the archive.
-          revision=8c215e2f4ccdd935f0517bf05d90f1ae032840a9
-          sha256=744b999f0a35b3c86753311c7efb2a0054be21727095cf105af6ee7d3f4d8849
-          archive="$(mktemp -d "$RUNNER_TEMP/rld-recursion.XXXXXXXX")/recursion_zkr.zip"
+          cargo fetch --locked --manifest-path methods/guest/Cargo.toml
+          compiler="$RUNNER_TEMP/guest-rust.tar.gz"
           curl --fail --show-error --silent --location --retry 2 \
-            --connect-timeout 15 --max-time 180 --max-filesize 59768781 \
-            --proto '=https' --proto-redir '=https' --output "$archive" \
-            "https://media.githubusercontent.com/media/risc0/risc0/$revision/risc0/circuit/recursion/src/recursion_zkr.zip"
-          test "$(wc -c < "$archive")" -eq 59768781
-          printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --strict
-          # The outer --locked does not propagate to the guest Cargo subprocess.
-          # Audit only that invocation and forward its arguments to the same Cargo.
-          audit="$(mktemp -d "$RUNNER_TEMP/rld-guest-cargo.XXXXXXXX")"
-          export RLD_REAL_CARGO="$(command -v cargo)"
-          export RLD_GUEST_MANIFEST="$(realpath methods/guest/Cargo.toml)"
-          export RLD_GUEST_LOCK_LOG="$audit/observed"
-          cat > "$audit/cargo" <<'CARGO_AUDIT'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          args=("$@")
-          target=
-          manifest=
-          locked=false
-          for ((i = 1; i < ${#args[@]}; i++)); do
-            case "${args[i]}" in
-              --target) target="${args[i+1]:-}" ;;
-              --manifest-path) manifest="${args[i+1]:-}" ;;
-              --locked) locked=true ;;
-            esac
-          done
-          if [[ "${args[0]:-}" == build && "$target" == riscv32im-risc0-zkvm-elf &&
-                "$manifest" == "$RLD_GUEST_MANIFEST" ]]; then
-            if [[ "$locked" != true ]]; then
-              echo "RISC Zero guest Cargo received no --locked argument." >&2
-              exit 78
-            fi
-            echo "Observed RISC Zero guest Cargo build with --locked." >> "$RLD_GUEST_LOCK_LOG"
-          fi
-          exec "$RLD_REAL_CARGO" "$@"
-          CARGO_AUDIT
-          chmod +x "$audit/cargo"
-          PATH="$audit:$PATH" RISC0_BUILD_LOCKED=1 RECURSION_SRC_PATH="$archive" \
-            "$RLD_REAL_CARGO" build --workspace --locked
-          if [[ ! -s "$RLD_GUEST_LOCK_LOG" ]]; then
-            echo "No locked RISC Zero guest Cargo build was observed." >&2
-            exit 1
-          fi
-          cat "$RLD_GUEST_LOCK_LOG"
-          PATH="$audit:$PATH" RISC0_BUILD_LOCKED=1 RECURSION_SRC_PATH="$archive" \
-            "$RLD_REAL_CARGO" test -p rld-prover --locked
-          git diff --exit-code HEAD -- Cargo.lock methods/guest/Cargo.lock spec/EXECUTABLE_PROFILE.json
-      - name: Record debug build compatibility with the frozen profile
+            --connect-timeout 15 --max-time 360 --max-filesize 490849318 \
+            --proto '=https' --proto-redir '=https' --output "$compiler" \
+            https://github.com/risc0/rust/releases/download/r0.1.88.0/rust-toolchain-x86_64-unknown-linux-gnu.tar.gz
+          test "$(wc -c < "$compiler")" -eq 490849318
+          printf '%s  %s\n' 222651797ba58f0bafd959191a48d23b35b3266d9e082fc49fb4d84733064fce "$compiler" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/guest-rust"
+          tar xzf "$compiler" -C "$RUNNER_TEMP/guest-rust"
+          echo "RLD_GUEST_TOOLCHAIN=$RUNNER_TEMP/guest-rust" >> "$GITHUB_ENV"
+      - name: Measure actual guests and the combined kernel programs
         shell: bash
         run: |
           set -euo pipefail
-          ./target/debug/rld-prover profile
-          ./target/debug/rld profile
-          if ./target/debug/rld profile --prover "$PWD/target/debug/rld-prover"; then
-            echo "The debug prover reports the pinned profile. Release reproduction remains separate." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::warning::Debug prover is incompatible with this host. Do not use it for proofs or release."
-            echo "**Prover incompatible.** Compilation does not qualify this build for proving or release." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          cargo build --locked -p rld-methods
+          out=(target/debug/build/rld-methods-*/out)
+          test "${#out[@]}" -eq 1
+          mkdir "$RUNNER_TEMP/measured"
+          cp "${out[0]}"/{*.bin,methods.rs,binding.json,guests/*.elf,guests/build.json} "$RUNNER_TEMP/measured/"
+          cd "$RUNNER_TEMP/measured"
+          sha256sum *.bin *.elf
+          cat build.json
+          grep '_ID:' methods.rs
+          python3 -c 'import json; d=json.load(open("binding.json")); print(d["source_digest"]); print(d["guest_artifacts"])'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: measured-programs
+          path: ${{ runner.temp }}/measured
+          if-no-files-found: error
+          retention-days: 30

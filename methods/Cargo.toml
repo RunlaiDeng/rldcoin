@@ -6,7 +6,7 @@ license.workspace = true
 build = "build.rs"
 
 [build-dependencies]
-risc0-build = "=3.0.6"
-
-[package.metadata.risc0]
-methods = ["guest"]
+risc0-binfmt = "=3.0.5"
+risc0-zkos-v1compat = "=2.2.3"
+serde_json.workspace = true
+sha2.workspace = true
