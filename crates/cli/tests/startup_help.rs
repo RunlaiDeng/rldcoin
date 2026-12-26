@@ -292,3 +292,123 @@ async fn mine_check_rejects_bad_config_without_a_success_report() {
         "{error}"
     );
 }
+
+async fn status_response(body: Vec<u8>) -> Output {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let peer = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            assert!(head.len() < 4096);
+            head.push(stream.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"GET /v1/status HTTP/1.1\r\n"));
+        stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        stream.write_all(&body).await.unwrap();
+    });
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_rld"))
+            .args(["node", "status", "--node", &endpoint])
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await
+    .expect("status command should exit promptly")
+    .expect("start CLI");
+    tokio::time::timeout(Duration::from_secs(1), peer)
+        .await
+        .expect("status GET should reach the loopback listener")
+        .expect("loopback server");
+    output
+}
+
+fn public_status() -> Value {
+    json!({
+        "protocol": rld_protocol::PROTOCOL,
+        "currency": Id([11; 32]),
+        "domain": Id([12; 32]),
+        "height": 42,
+        "checkpoint": Id([13; 32]),
+        "runtime_security_qualified": false,
+        "future_diagnostic": {"observation_available": true},
+    })
+}
+
+#[tokio::test]
+async fn status_cli_passes_through_a_node_observation_with_diagnostics() {
+    let body = serde_json::to_vec_pretty(&public_status()).unwrap();
+    let output = status_response(body.clone()).await;
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert_eq!(output.stdout, [body, b"\n".to_vec()].concat());
+}
+
+#[tokio::test]
+async fn status_cli_rejects_successful_responses_that_are_not_node_observations() {
+    let mut wrong_protocol = public_status();
+    wrong_protocol["protocol"] = json!("unrelated-service");
+    let mut missing_identity = public_status();
+    missing_identity.as_object_mut().unwrap().remove("domain");
+    let mut invalid_checkpoint = public_status();
+    invalid_checkpoint["checkpoint"] = json!("not-an-id");
+    let mut invalid_height = public_status();
+    invalid_height["height"] = json!(-1);
+    for (body, expected) in [
+        (
+            b"<html><title>Service landing page</title></html>".to_vec(),
+            "expected an RLD node status JSON object",
+        ),
+        (
+            serde_json::to_vec(&wrong_protocol).unwrap(),
+            "unexpected protocol in node status response",
+        ),
+        (
+            serde_json::to_vec(&missing_identity).unwrap(),
+            "invalid RLD node status response",
+        ),
+        (
+            serde_json::to_vec(&invalid_checkpoint).unwrap(),
+            "invalid RLD node status response",
+        ),
+        (
+            serde_json::to_vec(&invalid_height).unwrap(),
+            "invalid RLD node status response",
+        ),
+        (
+            serde_json::to_vec(&json!([
+                rld_protocol::PROTOCOL,
+                Id([11; 32]),
+                Id([12; 32]),
+                42,
+                Id([13; 32]),
+            ]))
+            .unwrap(),
+            "expected an RLD node status JSON object",
+        ),
+    ] {
+        let output = status_response(body.clone()).await;
+        assert!(
+            !output.status.success(),
+            "unexpected success for {:?}",
+            String::from_utf8_lossy(&body)
+        );
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(expected), "{error}");
+    }
+}

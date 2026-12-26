@@ -463,6 +463,10 @@ enum NodeCommand {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Read a node's reported status without certifying its state
+    #[command(
+        after_help = "Checks the response shape and protocol only. A status report is not verification of a checkpoint, node readiness, or release qualification."
+    )]
     Status(Api),
     Submit {
         #[command(flatten)]
@@ -710,6 +714,36 @@ async fn get(api: &Api, path: &str) -> Result<Vec<u8>> {
     }
     response(reply).await
 }
+// Only require the fields that identify a status observation. Leave other
+// fields intact for operators and allow nodes to add diagnostics over time.
+#[derive(serde::Deserialize)]
+struct NodeStatusHeader {
+    protocol: String,
+    #[serde(rename = "currency")]
+    _currency: Id,
+    #[serde(rename = "domain")]
+    _domain: Id,
+    #[serde(rename = "height")]
+    _height: u64,
+    #[serde(rename = "checkpoint")]
+    _checkpoint: Id,
+}
+
+fn node_status_observation(bytes: Vec<u8>) -> Result<String> {
+    let body = String::from_utf8(bytes).context("invalid RLD node status response")?;
+    ensure!(
+        body.trim_start().starts_with('{'),
+        "expected an RLD node status JSON object"
+    );
+    let header: NodeStatusHeader =
+        serde_json::from_str(&body).context("invalid RLD node status response")?;
+    ensure!(
+        header.protocol == rld_protocol::PROTOCOL,
+        "unexpected protocol in node status response"
+    );
+    Ok(body)
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct CandidateQueueAcknowledgement {
@@ -1675,7 +1709,10 @@ async fn main() -> Result<()> {
                 save(&output, &p)?;
             }
             NodeCommand::Status(api) => {
-                println!("{}", String::from_utf8(get(&api, "/v1/status").await?)?)
+                println!(
+                    "{}",
+                    node_status_observation(get(&api, "/v1/status").await?)?
+                )
             }
             NodeCommand::Submit {
                 api,
