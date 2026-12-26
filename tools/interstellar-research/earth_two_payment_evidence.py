@@ -2,6 +2,7 @@
 """Offline structural review of two sanitized research-payment observations."""
 import argparse
 import copy
+from itertools import combinations
 import json
 import re
 import sys
@@ -134,7 +135,7 @@ def read_step(row, currency, domain, path):
     total = pay[2] + change[2] + fee
     if total > MAX_ATOMS or total != source[2]:
         raise Inconsistent(f"{path} atoms do not balance: input != pay + change + fees")
-    return operation, (at, checkpoint), source, pay, change, fee
+    return operation, (at, checkpoint), source, pay, change, fee, (queue_ref, commit_ref)
 
 
 def read_snapshot(value, currency, domain, path, mode, expected_outputs):
@@ -195,8 +196,8 @@ def evaluate(bundle):
         raise Inconsistent("document.steps must contain exactly two payments")
     first = read_step(steps[0], currency, domain, "first")
     second = read_step(steps[1], currency, domain, "second")
-    op1, at1, old, received, change1, fee1 = first
-    op2, at2, follow_input, merchant, change2, fee2 = second
+    op1, at1, old, received, change1, fee1, refs1 = first
+    op2, at2, follow_input, merchant, change2, fee2, refs2 = second
     if op1 == op2 or at1[0] >= at2[0] or at1[1] == at2[1]:
         raise Inconsistent("the two ordered commits must be distinct")
     same(follow_input, received, "second input versus the exact first recipient output")
@@ -234,8 +235,9 @@ def evaluate(bundle):
     same(check1, at1, "first payment checkpoint observation")
     same(check2, at2, "second payment checkpoint observation")
     same(cold, at2, "cold reopen checkpoint observation")
-    if len({r0, r1, r2, r3}) != 4:
-        raise Inconsistent("read observations need distinct source references")
+    sources = (*refs1, *refs2, r0, r1, r2, r3)
+    if len(set(sources)) != len(sources):
+        raise Inconsistent("queue, commit and read observations need distinct source references")
     return {"fee_atomic_by_payment": [str(fee1), str(fee2)]}
 
 
@@ -393,6 +395,21 @@ class EvidenceTests(unittest.TestCase):
         b["checkpoints"]["cold_reopen"]["source_ref"] = b["checkpoints"]["after_second"]["source_ref"]
         with self.assertRaisesRegex(Inconsistent, "distinct source references"):
             evaluate(b)
+
+    def test_every_pair_of_evidence_sources_must_be_distinct(self):
+        def sources(bundle):
+            return [
+                *(step[kind] for step in bundle["steps"] for kind in ("queue", "commit")),
+                *bundle["checkpoints"].values(),
+            ]
+
+        for i, j in combinations(range(8), 2):
+            with self.subTest(first=i, second=j):
+                bundle = synthetic_example()
+                rows = sources(bundle)
+                rows[j]["source_ref"] = rows[i]["source_ref"]
+                with self.assertRaisesRegex(Inconsistent, "evidence|distinct source references"):
+                    evaluate(bundle)
 
     def test_duplicate_json_keys_and_live_network_are_not_accepted(self):
         with self.assertRaisesRegex(Inconsistent, "repeated JSON field"):
