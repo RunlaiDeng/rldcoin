@@ -998,3 +998,7 @@ fn e04_review_clearance_scoped_to_ticket_and_recovery_still_needs_return_record(
     assert_eq!(world.lots[lot].target, S);
     world.audit().unwrap();
 }
+
+// B09 timing prerequisite only; no version validator or handoff in World.
+#[path = "b09_delay_window_fixture.rs"]
+mod b09_delay_window_fixture;
