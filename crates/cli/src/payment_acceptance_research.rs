@@ -1,0 +1,371 @@
+//! Host component acceptance against the real wallet and native state executor.
+//! The starting state is a test fixture, not a genesis or certified checkpoint.
+
+use super::*;
+use crate::{add_signature, balance_report};
+use rld_node::custody::Vault;
+use rld_protocol::{
+    applied::AppliedIndex, codec::decode, incidents::Incidents, mints::Mints, mutable::Mutable,
+    permanent::Permanent, proof::Verifier, table::Table, utxo::Outputs,
+};
+
+struct TemporaryWallets(std::path::PathBuf);
+impl Drop for TemporaryWallets {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn two_payments_through_real_native_entry() -> Result<()> {
+    // Generated one-run encrypted keys, explicitly synthetic balances. No signed
+    // object leaves this process and no proof, node, mining or broadcast is used.
+    let temp = TemporaryWallets(std::env::temp_dir().join(format!(
+        "rld-local-transfer-smoke-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    )));
+    std::fs::create_dir(&temp.0)?;
+    let wallet = |name: &str| -> Result<(Vault, Owner)> {
+        let file = temp.0.join(name);
+        let head = temp.0.join(format!("{name}.head"));
+        let password = b"ephemeral isolated regression";
+        let key = Vault::create_wallet(&file, &head, password)?;
+        Ok((
+            Vault::open(&file, &head, password)?,
+            Owner {
+                threshold: 1,
+                keys: vec![key],
+            },
+        ))
+    };
+    let (alice_vault, alice) = wallet("alice")?;
+    let (bob_vault, bob) = wallet("bob")?;
+    let (_carol_vault, carol) = wallet("carol")?;
+    let (currency, s0, sink, cover, mint, minted_input) = synthetic_state(&alice)?;
+    let c = s0.currency;
+    let d = s0.domain;
+    let request =
+        |input: Id, recipient: &Owner, amount: u128, prev_owner: &Owner| Request::LocalPayment {
+            inputs: vec![input],
+            cover,
+            recipient: recipient.clone(),
+            amount: Amount(amount),
+            change: prev_owner.clone(),
+            fees: Fees {
+                mint_event: mint,
+                service: Amount(1),
+                work_author: Amount(1),
+                archive: Amount(1),
+                archive_horizon: 1,
+            },
+        };
+    let n1 = Id([231; 32]);
+    let n2 = Id([232; 32]);
+    let predecessor = Id([233; 32]);
+    let state_before = s0.root()?;
+    let mut op1 = build(&s0, n1, request(minted_input, &bob, 60, &alice))?;
+    assert!(
+        s0.execute_batch(
+            &currency,
+            predecessor,
+            &Batch {
+                operations: vec![op1.clone()]
+            }
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("missing owner authorization")
+    );
+    add_signature(&mut op1, alice.clone(), &alice_vault)?;
+    let first_bytes = encode(&op1);
+    let op1_wire: Operation = decode(&first_bytes, rld_protocol::MAX_CAPSULE)?;
+    let (s1, h1) = s0.execute_batch(
+        &currency,
+        predecessor,
+        &Batch {
+            operations: vec![op1_wire],
+        },
+    )?;
+    assert_eq!(s0.root()?, state_before);
+    assert_eq!(h1.old_root, state_before);
+    assert_eq!(h1.new_root, s1.root()?);
+    assert_eq!(h1.predecessor, predecessor);
+    assert_eq!(balance_report(&s1, bob.keys[0])?["spendable_atomic"], "60");
+    assert!(s1.outputs.get(minted_input)?.is_none());
+    assert_eq!(
+        s1.applied.get(op1.id())?.unwrap().digest,
+        Id::digest(&first_bytes)
+    );
+    let first_out = hash("RLD-OUTPUT-ID", c, &(op1.id(), 0u32));
+    let out_proof = s1.witness("outputs", first_out)?;
+    let expected_first = Output {
+        id: first_out,
+        owner: bob.clone(),
+        home: d,
+        components: vec![Component {
+            cover,
+            amount: Amount(60),
+        }],
+    };
+    assert_eq!(s1.outputs.get(first_out)?, Some(expected_first.clone()));
+    Verifier {
+        currency: &currency,
+    }
+    .witness(
+        &h1,
+        "outputs",
+        first_out,
+        hash("RLD-OUTPUT", c, &expected_first),
+        &out_proof,
+    )?;
+    assert!(
+        Verifier {
+            currency: &currency
+        }
+        .witness(&h1, "outputs", first_out, Id::ZERO, &out_proof)
+        .is_err()
+    );
+
+    // Reconstruct the first native state from its canonical CBOR, not a kept in-memory snapshot.
+    let recovered: State = decode(&encode(&s1), rld_protocol::MAX_CAPSULE)?;
+    recovered.invariants()?;
+    assert_eq!(recovered.root()?, h1.new_root);
+    let mut op2 = build(&recovered, n2, request(first_out, &carol, 20, &bob))?;
+    add_signature(&mut op2, bob.clone(), &bob_vault)?;
+    let second_bytes = encode(&op2);
+    let op2_wire: Operation = decode(&second_bytes, rld_protocol::MAX_CAPSULE)?;
+    let (s2, h2) = recovered.execute_batch(
+        &currency,
+        h1.id(),
+        &Batch {
+            operations: vec![op2_wire],
+        },
+    )?;
+    assert_eq!(h2.old_root, h1.new_root);
+    assert_eq!(h2.predecessor, h1.id());
+    assert_eq!(h2.sequence, h1.sequence + 1);
+    assert!(s2.outputs.get(first_out)?.is_none());
+    assert_eq!(balance_report(&s2, bob.keys[0])?["spendable_atomic"], "37");
+    assert_eq!(
+        balance_report(&s2, carol.keys[0])?["spendable_atomic"],
+        "20"
+    );
+    assert_eq!(
+        balance_report(&s2, alice.keys[0])?["spendable_atomic"],
+        (currency.reward.0 - 63).to_string()
+    );
+    assert_eq!(balance_report(&s2, sink.keys[0])?["spendable_atomic"], "4");
+    assert_eq!(s2.minted, s0.minted);
+    let reserves = [n1, n2]
+        .iter()
+        .try_fold(0u128, |total, nonce| -> Result<u128> {
+            let id = hash("RLD-ARCHIVE-RESERVE", c, &(d, *nonce));
+            Ok(total + sum(&s2.services.get(id)?.context("reserve")?.balance)?.0)
+        })?;
+    assert_eq!(reserves, 2);
+    assert_eq!(
+        (currency.reward.0 - 63) + 37 + 20 + 4 + reserves,
+        currency.reward.0
+    );
+    assert_eq!(
+        s2.applied.get(op2.id())?.unwrap().digest,
+        Id::digest(&second_bytes)
+    );
+    let second_out = hash("RLD-OUTPUT-ID", c, &(op2.id(), 0u32));
+    let witness = s2.witness("outputs", second_out)?;
+    let expected_second = Output {
+        id: second_out,
+        owner: carol.clone(),
+        home: d,
+        components: vec![Component {
+            cover,
+            amount: Amount(20),
+        }],
+    };
+    assert_eq!(s2.outputs.get(second_out)?, Some(expected_second.clone()));
+    Verifier {
+        currency: &currency,
+    }
+    .witness(
+        &h2,
+        "outputs",
+        second_out,
+        hash("RLD-OUTPUT", c, &expected_second),
+        &witness,
+    )?;
+
+    // Exact operation replay advances the synthetic batch header but changes no funds.
+    let (replay, _) = s2.execute_batch(
+        &currency,
+        h2.id(),
+        &Batch {
+            operations: vec![op2.clone()],
+        },
+    )?;
+    assert_eq!(replay.collection("outputs")?, s2.collection("outputs")?);
+    assert_eq!(replay.collection("services")?, s2.collection("services")?);
+    assert_eq!(replay.collection("applied")?, s2.collection("applied")?);
+    let mut changed_bytes_same_id = op2.clone();
+    changed_bytes_same_id.authorizations.clear();
+    assert_eq!(changed_bytes_same_id.id(), op2.id());
+    assert!(
+        s2.execute_batch(
+            &currency,
+            h2.id(),
+            &Batch {
+                operations: vec![changed_bytes_same_id]
+            }
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("changed bytes for retained operation")
+    );
+    let mut double = op2;
+    double.nonce = Id([234; 32]);
+    double.authorizations.clear();
+    add_signature(&mut double, bob, &bob_vault)?;
+    assert!(
+        s2.execute_batch(
+            &currency,
+            h2.id(),
+            &Batch {
+                operations: vec![double]
+            }
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("input missing/spent")
+    );
+    println!(
+        "native host component: two signed pays; canonical CBOR state round-trip and recipient re-spend; exact-cover fee/locked reserve conservation; two bound state witnesses; replay idempotence; changed bytes, unsigned input and double-spend rejected; no admission, PBFT, succinct receipt or monetary network"
+    );
+    Ok(())
+}
+
+fn synthetic_state(alice: &Owner) -> Result<(Currency, State, Owner, Id, Id, Id)> {
+    let sink = Owner {
+        threshold: 1,
+        keys: vec![Id::parse(
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        )?],
+    };
+    let d = Id::digest(b"rld-only-local-native-payment-acceptance");
+    let currency = Currency {
+        bootstrap: d,
+        roots: rld_protocol::ROOTS,
+        slots: rld_protocol::SLOTS,
+        reward: Amount(rld_protocol::REWARD),
+        atoms: Amount(rld_protocol::ATOMS),
+        cap: Amount(rld_protocol::CAP),
+        proof: rld_node::executable_profile()?,
+        limits: Limits::default(),
+        succession: Id::digest(b"RLD-HANDOFF-1"),
+        work_profile: rld_protocol::work::profile_id(),
+        encoding: rld_protocol::ENCODING.to_owned(),
+        bootstrap_validators: alice.keys.clone(),
+        network: "research".into(),
+    };
+    currency.validate()?;
+    let c = currency.id();
+    let cfg = Configuration {
+        currency: c,
+        domain: d,
+        epoch: 0,
+        first_sequence: 1,
+        pool_epoch: 0,
+        validators: vec![Validator {
+            identity: alice.keys[0],
+            native_root: Id([222; 32]),
+            controller_root: Id([223; 32]),
+        }],
+        initial_anchor: Id([224; 32]),
+        succession: currency.succession,
+        signature_profile: Id::digest(b"RLD-ED25519-HEIGHT-POOL-PBFT-SUMMARY-2"),
+        custody_profile: Id([225; 32]),
+        limits: Limits::default(),
+        fee_policy: FeePolicy {
+            service_owner: sink.clone(),
+            archive_owner: sink.clone(),
+            archive_custodians: sink.clone(),
+            minimum_service: Amount(1),
+            minimum_archive: Amount(1),
+            minimum_work_author: Amount(1),
+        },
+    };
+    cfg.validate()?;
+    macro_rules! empty {
+        ($ty:ident, $name:literal) => {
+            $ty::new(c, &format!("{d}/{}", $name))
+        };
+    }
+    let mut s0 = State {
+        currency: c,
+        domain: d,
+        sequence: 1,
+        configuration: cfg.clone(),
+        outputs: Outputs::new(c, d),
+        grants: empty!(Table, "grants"),
+        segments: empty!(Table, "segments"),
+        controllers: empty!(Permanent, "controllers"),
+        births: empty!(Permanent, "births"),
+        coupon_uses: empty!(Mutable, "coupon_uses"),
+        families: empty!(Permanent, "families"),
+        decisions: empty!(Permanent, "decisions"),
+        redemptions: empty!(Permanent, "redemptions"),
+        services: empty!(Mutable, "services"),
+        covers: empty!(Permanent, "covers"),
+        mints: Mints::new(c, d),
+        applied: empty!(AppliedIndex, "applied"),
+        incidents: Incidents::new(c, d),
+        pool_next: 0,
+        minted: Amount(rld_protocol::REWARD),
+        retired: Amount(0),
+        used_funding: empty!(Permanent, "funding"),
+        resolutions: empty!(Permanent, "resolutions"),
+        fee_policies: empty!(Permanent, "fee_policies"),
+    };
+    s0.fee_policies.insert(cfg.fee_policy.clone())?;
+    let mut suites = vec![currency.proof.native_image, currency.proof.controller_image];
+    suites.sort();
+    suites.dedup();
+    let definition = Cover {
+        families: vec![FamilyRule {
+            family: d,
+            anchor: cfg.initial_anchor,
+            succession: vec![cfg.succession],
+            signatures: vec![cfg.signature_profile],
+            custody: cfg.custody_profile,
+        }],
+        proof_suites: suites,
+        custody_rules: vec![cfg.custody_profile],
+        incident_rule: Id::digest(b"RLD-CONSERVATIVE-FAMILY-INCIDENT-1"),
+    };
+    definition.validate()?;
+    cfg.accepts(&definition)?;
+    let cover = definition.id(c);
+    s0.covers.insert(definition)?;
+    let mint = Id::digest(b"synthetic-retained-mint-event-not-admitted");
+    s0.mints.insert(MintRecord {
+        event: mint,
+        grant: Id([226; 32]),
+        root: 0,
+        slot: 0,
+        owner: sink.clone(),
+    })?;
+    let minted_input = hash("RLD-OUTPUT-ID", c, &(mint, 0u32));
+    s0.outputs.insert(Output {
+        id: minted_input,
+        owner: alice.clone(),
+        home: d,
+        components: vec![Component {
+            cover,
+            amount: currency.reward,
+        }],
+    })?;
+    s0.invariants()?;
+    Ok((currency, s0, sink, cover, mint, minted_input))
+}
+
+#[path = "payment_restart_research.rs"]
+mod payment_restart_research;

@@ -748,3 +748,7 @@ mod tests {
         assert_eq!(outputs[0].components[0].amount, Amount(97));
     }
 }
+
+#[cfg(test)]
+#[path = "payment_acceptance_research.rs"]
+mod payment_acceptance_research;
