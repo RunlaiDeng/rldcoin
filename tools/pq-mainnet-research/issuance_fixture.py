@@ -3,8 +3,11 @@
 import argparse
 import json
 import random
+import subprocess
+import sys
 import unittest
 from dataclasses import dataclass, field
+from pathlib import Path
 
 ROOTS = 4096
 SLOTS_PER_ROOT = 1_000_000
@@ -62,13 +65,16 @@ def run(rates: tuple[int, ...], rounds: int, stale_per_mille: int, seed: int) ->
                 miner = f"fixture_{i + 1}"
                 break
             draw -= w
-        assert ledger.observe(ledger.cursor, miner, "queued") == "awaiting_certification"
+        if ledger.observe(ledger.cursor, miner, "queued") != "awaiting_certification":
+            raise RuntimeError("fixture queue observation did not await certification")
         if stale_rng.randrange(1000) < stale_per_mille:
             stale += 1
             continue
-        assert ledger.observe(ledger.cursor, miner, "synthetic_certified") == "synthetic_ledger_credit"
+        if ledger.observe(ledger.cursor, miner, "synthetic_certified") != "synthetic_ledger_credit":
+            raise RuntimeError("fixture certification did not credit the ledger")
     issued = sum(ledger.credits.values())
-    assert issued == ledger.cursor * REWARD == len(ledger.receipts) * REWARD <= CAP
+    if not (issued == ledger.cursor * REWARD == len(ledger.receipts) * REWARD <= CAP):
+        raise RuntimeError("fixture issuance accounting does not reconcile")
     return {
         "weights": rates, "fictional_rounds": rounds, "stale_cases": stale,
         "no_work_cases": no_work, "synthetic_issued_slots": ledger.cursor,
@@ -108,6 +114,18 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(equal["synthetic_issued_slots"] + equal["stale_cases"], 1000)
         self.assertEqual(equal["stale_cases"], concentrated["stale_cases"])
         self.assertGreater(concentrated["synthetic_top_share_ppm"], equal["synthetic_top_share_ppm"])
+
+    def test_cli_report_is_identical_with_python_optimization(self):
+        script = str(Path(__file__).resolve())
+        command = [sys.executable, "-E", "-B"]
+        expected = subprocess.check_output([*command, script])
+        for optimization in ("-O", "-OO"):
+            with self.subTest(optimization=optimization):
+                self.assertEqual(
+                    subprocess.check_output([*command, optimization, script]),
+                    expected,
+                )
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
