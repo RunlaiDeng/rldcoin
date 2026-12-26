@@ -14,60 +14,73 @@ This repository was rebuilt from an empty worktree. The former implementation
 and private state were moved to the owner's macOS Trash. Existing remote Git
 history is preserved; no legacy ledger or key migration is supported.
 
-## Build
+## Build and verify
 
-Install Rust 1.98.0 and the official RISC Zero Rust guest toolchain 1.88.0 with
-`rzup install rust 1.88.0`. The monetary proof profile pins RISC Zero 3.0.6.
-Building the local prover also requires CMake and platform C++ tools. On macOS,
-install Xcode and its Metal toolchain. The build helper explicitly selects
-Metal 3.1 for the pinned vendor kernels when the installed compiler defaults to
-Metal 4; it does not modify vendor sources or skip kernels. Both Cargo
-lockfiles must be respected: the outer Cargo `--locked` flag does not reach
-the RISC Zero guest subprocess. The macOS helper exports
-`RISC0_BUILD_LOCKED=1`; on Linux supply it explicitly.
+Build the canonical guest programs on Linux x86_64. The Rust host uses
+1.98.0, the RISC Zero SDK uses 3.0.6, and the guest compiler is the verified
+Linux Rust 1.88.0 distribution. Install Python 3.11+, CMake, a C++ toolchain
+and the guest compiler. The [workflow](.github/workflows/build.yml) downloads
+the official archive, checks its exact size and SHA-256 and sets
+`RLD_GUEST_TOOLCHAIN` to the extracted directory containing `bin/rustc`.
+The default is `~/.risc0/toolchains/v1.88.0-rust-x86_64-unknown-linux-gnu`.
 
 ```sh
-# macOS, including both real guest programs and local succinct prover
-./tools/build-macos.sh
-
-# Linux with its standard C++ build toolchain
-RISC0_BUILD_LOCKED=1 cargo build --release --workspace --locked
-
-# Command descriptions; these do not start a network
-./target/release/rld --help
-./target/release/rld-prover profile
+cargo fetch --locked
+cargo fetch --locked --manifest-path methods/guest/Cargo.toml
+# Set RECURSION_SRC_PATH to the verified archive as shown in the workflow.
+cargo build --release --workspace --locked
 ./target/release/rld profile --prover "$PWD/target/release/rld-prover"
+python3 -I tools/pin-executable-profile.py
 ```
 
-`rld-prover profile` prints the actual compiled native/controller image IDs and
-verifier commitments. A currency descriptor must use this exact profile. Native
-and controller receipts are real succinct receipts; development/fake receipts
-and unresolved assumptions are refused. Changing the guest relation changes its
-image ID and requires a distinct explicitly approved currency descriptor.
+The two locked workspaces have different dependency graphs. The guest
+compiler runs with a private, fresh work directory at a fixed physical path,
+a clean environment and an offline Cargo cache populated only from verified
+archives. It needs about 2 GiB of space on an executable `/tmp` filesystem.
+Concurrent builds serialize at this step. Existing work directories are
+never reused. The locked SDK library packs the guest and compatibility
+kernel and computes each image ID directly from the combined bytes.
 
-The host pins the reviewed real proof profile in
-`spec/EXECUTABLE_PROFILE.json`. `rld profile` reports its native/proof source
-binding and expected programs. Node initialization, cold opening, descriptor
-construction and monetary CLI currency reads refuse a different program profile.
-A mismatching old store remains unchanged and needs its matching historical
-release; this is not a monetary upgrade/migration command.
+To compare another clean pair, run the following on Linux. For independent
+host evidence, repeat on another machine using the same source revision.
 
-For an authorized native/proof source revision, first build the real prover from
-that source (`RISC0_BUILD_LOCKED=1 cargo build --release -p rld-prover --locked`, using the macOS helper
-where needed), then run `python3 tools/pin-executable-profile.py`. Review that
-public binding, build the complete workspace and compare `rld profile` with the
-actual `rld-prover profile`. The node build script rejects stale native/proof
-source fingerprints. Pinning alone is not verification that a stale prover was
-rebuilt or that a Linux build reproduces the same image; those comparisons remain
-required release evidence. The compile workflow records the debug comparison
-and warns on incompatibility. A green compile job alone cannot qualify a release.
-The explicit `rld profile --prover PATH` check exits nonzero on a mismatch.
-Run it against the intended trusted executables before attempting admission.
-If the locked RISC Zero recursion archive download fails, the
-[CI recipe](.github/workflows/build.yml) shows how to obtain the identical
-upstream archive, verify its byte count and SHA-256, and pass it through
-`RECURSION_SRC_PATH`. Do not disable integrity verification or replace the
-profile to make a build succeed.
+```sh
+second=$(mktemp -d)
+python3 -I methods/guest_build.py "$second"
+python3 -I tools/pin-executable-profile.py --second "$second"
+./target/release/rld-prover binding
+```
+
+A secondary host can assemble the published programs by setting
+`RLD_GUEST_ELF_DIR` to the absolute directory containing both verified
+`native.elf` and `controller.elf` files from the matching build. This path
+checks source inventory, file bytes, kernel, combined programs and computed
+images against the active binding. On macOS install Xcode and Metal, then
+run `./tools/build-macos.sh` with that directory set. The helper selects
+Metal 3.1 for the pinned vendor kernels. Importing these ELFs does not count
+as an independent guest compilation.
+
+### Versioned program binding
+
+The active [v2 profile](spec/EXECUTABLE_PROFILE.json) is for the revised source.
+The [October 2026 profile](spec/history/EXECUTABLE_PROFILE_2026-10-20.json)
+is preserved byte for byte for historical checks. Old currency descriptors,
+wallet contexts and stores must remain with their matching historical release.
+The CLI and node refuse incompatible program profiles. No currency descriptor,
+ledger migration or network launch is authorized by a successful build.
+
+`rld-prover profile` reports the actual IDs and verifier parameters. The
+`binding` subcommand adds the source inventory and measured artifact hashes.
+The host rejects a stale inventory. Both CLI compatibility checks and CI fail
+on any profile mismatch. Receipts still undergo full verification.
+
+For an explicitly approved future source revision, build `rld-prover` alone
+with `cargo build --release --locked -p rld-prover` on Linux without an import.
+Rebuild the two guests in a separate clean environment. Use
+`python3 -I tools/pin-executable-profile.py --second DIR --candidate NEW_FILE`
+to produce a separate review file. The tool never updates the active profile.
+Review the source and both builds, preserve the old binding, and rerun the
+full host/prover comparison and tests before accepting any new version.
 
 ## Source-built CLI (offline inspection only)
 
@@ -110,8 +123,8 @@ python3 -B tools/pq-mainnet-research/a01/check_a01_pair.py --self-test
 node --test tools/pq-mainnet-research/client/mining-demo.test.mjs
 ```
 
-These checks exercise neither real transfers nor mainnet launch. The separate
-prover tests require the complete guest toolchain and both locked builds.
+These checks exercise neither real transfers nor mainnet launch. Run
+`cargo test --locked -p rld-prover` with the guest toolchain or a verified import.
 See the [Linux build comparison and regression results](docs/roadmap/evidence/HOST_RELIABILITY_2026-12-26.zh-CN.md).
 
 ## Components

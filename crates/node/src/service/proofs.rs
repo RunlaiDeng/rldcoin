@@ -377,7 +377,7 @@ impl Snapshot {
                 };
                 (
                     rld_protocol::codec::encode_bounded(&input, crate::store::MAX_RECORD)?,
-                    Product::Native(certificate),
+                    Product::Native(Box::new(certificate)),
                     currency.proof.native_image,
                     proof::native_journal(&record.header),
                 )
@@ -406,7 +406,7 @@ impl Snapshot {
                 };
                 (
                     bytes,
-                    Product::Controller(release),
+                    Product::Controller(Box::new(release)),
                     currency.proof.controller_image,
                     journal,
                 )
@@ -427,9 +427,9 @@ impl Snapshot {
     }
 }
 enum Product {
-    Native(Certified),
+    Native(Box<Certified>),
     MintIndex(u64, rld_protocol::mints::index::Claim),
-    Controller(Release),
+    Controller(Box<Release>),
 }
 struct Job {
     id: Id,
@@ -455,7 +455,7 @@ impl Job {
     fn publish(&self, receipt: Blob, node: &mut Node) -> Result<()> {
         match &self.product {
             Product::Native(certificate) => {
-                let mut c = certificate.clone();
+                let mut c = certificate.as_ref().clone();
                 c.receipt = receipt;
                 node.certificate(c)
             }
@@ -577,7 +577,7 @@ async fn run_lane(
                 .iter()
                 .filter(eligible)
                 .find(|t| cursor.is_none_or(|c| **t > c))
-                .or_else(|| targets.iter().filter(eligible).next())
+                .or_else(|| targets.iter().find(eligible))
                 .copied();
             let Some(target) = target else {
                 return Ok::<_, anyhow::Error>(());

@@ -77,6 +77,7 @@ impl Drop for ServiceTasks {
 #[derive(Debug)]
 enum ApiError {
     Request(anyhow::Error),
+    Upload(axum::extract::rejection::BytesRejection),
     PreAdmissionBusy(&'static str),
     PreAdmissionReadTimeout,
 }
@@ -89,6 +90,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             Self::Request(error) => (StatusCode::BAD_REQUEST, error.to_string()),
+            Self::Upload(rejection) => return rejection.into_response(),
             Self::PreAdmissionBusy(message) => (StatusCode::SERVICE_UNAVAILABLE, message.into()),
             Self::PreAdmissionReadTimeout => (
                 StatusCode::REQUEST_TIMEOUT,
@@ -137,10 +139,10 @@ async fn read_direct_upload(
         Output = std::result::Result<Bytes, axum::extract::rejection::BytesRejection>,
     >,
     deadline: Duration,
-) -> std::result::Result<Bytes, Response> {
+) -> ApiResult<Bytes> {
     match tokio::time::timeout(deadline, read).await {
-        Ok(result) => result.map_err(IntoResponse::into_response),
-        Err(_) => Err(ApiError::PreAdmissionReadTimeout.into_response()),
+        Ok(result) => result.map_err(ApiError::Upload),
+        Err(_) => Err(ApiError::PreAdmissionReadTimeout),
     }
 }
 
@@ -155,8 +157,9 @@ impl<S: Send + Sync> FromRequest<S> for IngressBody {
             "direct upload capacity exhausted before admission",
         )
         .map_err(IntoResponse::into_response)?;
-        let bytes =
-            read_direct_upload(Bytes::from_request(request, state), DIRECT_UPLOAD_TIMEOUT).await?;
+        let bytes = read_direct_upload(Bytes::from_request(request, state), DIRECT_UPLOAD_TIMEOUT)
+            .await
+            .map_err(IntoResponse::into_response)?;
         Ok(Self { bytes, _slot: slot })
     }
 }
@@ -722,18 +725,26 @@ async fn sync_blocks(shared: SharedState, peer: &Peer, client: &reqwest::Client)
     }
     Ok(())
 }
+fn note_contact_error(shared: &SharedState, error: anyhow::Error) {
+    if let Ok(mut s) = shared.lock() {
+        s.last_contact_error = Some(error.to_string());
+    }
+}
+
+fn note_node_error(shared: &SharedState, message: String) {
+    if let Ok(mut s) = shared.lock() {
+        s.node.last_error = Some(message);
+    }
+}
+
 async fn peer_worker(shared: SharedState, peer: Peer, client: reqwest::Client) {
     let mut cursor = 0usize;
     loop {
         if let Err(error) = sync_blocks(shared.clone(), &peer, &client).await {
-            if let Ok(mut s) = shared.lock() {
-                s.last_contact_error = Some(error.to_string());
-            }
+            note_contact_error(&shared, error);
         }
         if let Err(error) = contact(shared.clone(), peer.clone(), client.clone(), cursor).await {
-            if let Ok(mut s) = shared.lock() {
-                s.last_contact_error = Some(error.to_string());
-            }
+            note_contact_error(&shared, error);
         }
         cursor = cursor.wrapping_add(1);
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -765,9 +776,7 @@ async fn background(shared: SharedState) {
         })
         .await;
         if let Ok(Err(error)) = result {
-            if let Ok(mut s) = shared.lock() {
-                s.node.last_error = Some(error.to_string());
-            }
+            note_node_error(&shared, error.to_string());
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -873,8 +882,7 @@ async fn serve_with_workers(
     // Validate the listener policy and acquire the socket before the first
     // worker can process a queue entry, sign, or contact a neighbor. Aborting
     // a spawned worker is not enough once its blocking job has started.
-    let result = if let (Some(certificate), Some(key)) = (&config.tls_certificate, &config.tls_key)
-    {
+    if let (Some(certificate), Some(key)) = (&config.tls_certificate, &config.tls_key) {
         let certs = certificates(certificate)?;
         let key = rustls_pemfile::private_key(&mut Cursor::new(read_bounded(key, 1024 * 1024)?))?
             .context("TLS private key absent")?;
@@ -907,8 +915,7 @@ async fn serve_with_workers(
         axum::serve(listener, router)
             .await
             .map_err(anyhow::Error::from)
-    };
-    result
+    }
 }
 
 #[cfg(test)]
@@ -1096,7 +1103,8 @@ mod ingress_tests {
         >();
         let refused = read_direct_upload(never, Duration::from_millis(10))
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .into_response();
         assert_eq!(refused.status(), StatusCode::REQUEST_TIMEOUT);
         let bytes = axum::body::to_bytes(refused.into_body(), 4096)
             .await

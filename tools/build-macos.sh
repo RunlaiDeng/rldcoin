@@ -2,11 +2,11 @@
 set -eu
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 export PATH="$project_dir/tools/macos-toolchain:$PATH"
-# The pinned RISC Zero SDK invokes Cargo separately for its guest programs.
-# Outer Cargo --locked alone does not lock those invocations.
-export RISC0_BUILD_LOCKED=1
+# Reuse only the canonical Linux guest ELFs. The methods crate checks them
+# against the binding, adds the pinned kernel and recomputes the image IDs.
 cd "$project_dir"
 if [ "$#" -eq 0 ]; then
+    : "${RLD_GUEST_ELF_DIR:?Set RLD_GUEST_ELF_DIR to the verified guest artifact directory. See README.md}"
     set -- build --release --workspace --locked
 fi
 exec cargo "$@"

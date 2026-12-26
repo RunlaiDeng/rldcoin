@@ -301,7 +301,7 @@ fn add_input(c: &mut Case, id: Id, owner: &Owner, amount: u128) {
     c.state.outputs.insert(Output {
         id, owner: owner.clone(), home: c.state.domain, components: components(c.cover, amount),
     }).unwrap();
-    c.state.minted = c.state.minted.add(Amount(amount)).unwrap();
+    c.state.minted = c.state.minted.try_add(Amount(amount)).unwrap();
 }
 fn emit_multiplicity(c: &Case, name: &str, op: Operation, accept: bool) {
     let req = codec::encode(&FixtureRequest {

@@ -58,7 +58,7 @@ pub(super) async fn worker(shared: SharedState) {
                 .chain(targets.range(..=cursor).copied())
                 .take(64)
                 .collect();
-            if turn % 2 == 0 && latest > 0 {
+            if turn & 1 == 0 && latest > 0 {
                 ordered.retain(|n| *n != latest);
                 ordered.insert(0, latest);
                 ordered.truncate(64);
@@ -95,16 +95,8 @@ pub(super) async fn worker(shared: SharedState) {
         .await;
         match result {
             Ok(Ok(next)) => cursor = next,
-            Ok(Err(error)) => {
-                if let Ok(mut s) = shared.lock() {
-                    s.node.last_error = Some(format!("state indexing: {error}"));
-                }
-            }
-            Err(error) => {
-                if let Ok(mut s) = shared.lock() {
-                    s.node.last_error = Some(format!("state indexing worker: {error}"));
-                }
-            }
+            Ok(Err(error)) => note_node_error(&shared, format!("state indexing: {error}")),
+            Err(error) => note_node_error(&shared, format!("state indexing worker: {error}")),
         }
         turn = turn.wrapping_add(1);
         tokio::time::sleep(Duration::from_secs(2)).await;

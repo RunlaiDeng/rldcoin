@@ -864,23 +864,23 @@ pub fn encode_receipt(receipt: &Receipt) -> Result<Blob> {
 )]
 pub enum NativeInput {
     #[n(0)]
-    Execution(#[n(0)] NativeWitness),
+    Execution(#[n(0)] Box<NativeWitness>),
     #[n(1)]
-    Admission(#[n(0)] AdmissionWitness),
+    Admission(#[n(0)] Box<AdmissionWitness>),
     #[n(2)]
-    IndexedExecution(#[n(0)] IndexedNativeWitness),
+    IndexedExecution(#[n(0)] Box<IndexedNativeWitness>),
     #[n(3)]
-    IndexedPermanent(#[n(0)] IndexedPermanentWitness),
+    IndexedPermanent(#[n(0)] Box<IndexedPermanentWitness>),
     #[n(4)]
-    IndexedUtxo(#[n(0)] IndexedUtxoWitness),
+    IndexedUtxo(#[n(0)] Box<IndexedUtxoWitness>),
     #[n(5)]
-    MintIndex(#[n(0)] crate::mints::index::Witness),
+    MintIndex(#[n(0)] Box<crate::mints::index::Witness>),
     #[n(6)]
-    IndexedMint(#[n(0)] IndexedMintWitness),
+    IndexedMint(#[n(0)] Box<IndexedMintWitness>),
     #[n(7)]
-    IndexedDefinitions(#[n(0)] IndexedDefinitionWitness),
+    IndexedDefinitions(#[n(0)] Box<IndexedDefinitionWitness>),
     #[n(8)]
-    IndexedService(#[n(0)] IndexedServiceWitness),
+    IndexedService(#[n(0)] Box<IndexedServiceWitness>),
     #[n(9)]
-    IndexedControllers(#[n(0)] IndexedControllerWitness),
+    IndexedControllers(#[n(0)] Box<IndexedControllerWitness>),
 }

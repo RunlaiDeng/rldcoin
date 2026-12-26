@@ -275,10 +275,8 @@ impl<T: Value> Paths<T> {
                         &self.owner.tag,
                         d,
                         l.first,
-                        l.native,
-                        l.count,
-                        r.native,
-                        r.count,
+                        (l.native, l.count),
+                        (r.native, r.count),
                     ),
                     count: l
                         .count

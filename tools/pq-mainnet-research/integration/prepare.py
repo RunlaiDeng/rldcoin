@@ -18,11 +18,11 @@ if dst.exists() or dst.is_relative_to(repo):
     parser.error("use a new disposable destination outside the repository")
 checks = {
     "Cargo.toml": "1bebe75fb10e58e9f5e58bdee82e29b7e507e5ec394825b368a6580af4ef196b",
-    "Cargo.lock": "ca0537810764cf03c067b103402ca94f42262c9e95d13b95a8bcff38e9b162ee",
+    "Cargo.lock": "e757b3c85ad932012876da165979447c5f50098121f5cc40fb5e7e5f922d6f52",
     "methods/guest/Cargo.lock": "9c4942dd1f2398e495a85b7246f21784172e2d78043613047627bf9ca1d982c8",
     "crates/protocol/Cargo.toml": "d5c0d4c8c685d885f2c92ecbd01ec95f32a633b0e2b5e071fabff33bd6716875",
-    "crates/protocol/src/codec.rs": "27a4bb4418e243e1c60b8e02800b776bb0c964eaa7170e2c806012e9631bce95",
-    "crates/protocol/src/state.rs": "08604c0f05c238fc371899f3a65076cd44c4d4e172b72240a1d16d2af5929c17",
+    "crates/protocol/src/codec.rs": "fb2f681d1d70c650e90ded211d67abc3b5e9c411f1efec674d68a677a7c2283d",
+    "crates/protocol/src/state.rs": "86b1ab298028d17a6435d8001e90d6681b17abe7715db817aaf25034a2229f45",
     "crates/protocol/src/lib.rs": "1847e4440d414016fd4d2e89d815a938665701e0d037102a3aacf8dee08feb4c",
 }
 for path, expected in checks.items():

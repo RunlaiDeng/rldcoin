@@ -39,7 +39,7 @@ pub enum Application {
     #[n(5)]
     Candidate(#[n(0)] Payload),
     #[n(6)]
-    Rejection(#[n(0)] Rejected),
+    Rejection(#[n(0)] Box<Rejected>),
 }
 record!(Dispatch {destination:Id  =>  0,message:Application  =>  1});
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
@@ -67,7 +67,7 @@ pub enum Event {
     #[n(10)]
     ConflictingBlock(#[n(0)] Committed),
     #[n(11)]
-    Rejection(#[n(0)] Rejected),
+    Rejection(#[n(0)] Box<Rejected>),
     #[n(12)]
     MintIndex {
         #[n(0)]
@@ -123,6 +123,49 @@ fn payload_namespace(p: &Payload) -> Id {
         Payload::Cancel(c) => c.controller,
     }
 }
+
+impl TerminalRecord {
+    // Native execution already checked the command. Rebuild the same record
+    // shape as a direct controller commit, with its quorum outside the payload.
+    fn from_committed_command(command: &Command) -> Option<Self> {
+        let release = match command {
+            Command::ObserveExport(release) => release,
+            Command::RedeemRejected(rejected) => &rejected.release,
+            Command::RedeemCancel(cancel) => {
+                let mut cancel = Box::new(cancel.clone());
+                let qc = std::mem::replace(&mut cancel.qc, Quorum { votes: vec![] });
+                return Some(Self {
+                    payload: Payload::Cancel(cancel),
+                    qc,
+                });
+            }
+            _ => return None,
+        };
+        let mut release = Box::new(release.clone());
+        let qc = std::mem::replace(&mut release.qc, Quorum { votes: vec![] });
+        Some(Self {
+            payload: Payload::Export(release),
+            qc,
+        })
+    }
+
+    // Both replay paths must advance the lookup and the ordered list together.
+    // An equivalent wrapper keeps the first retained proof and its position.
+    fn retain(self, statements: &mut BTreeMap<Id, Id>, records: &mut Vec<Self>) -> Result<Id> {
+        use std::collections::btree_map::Entry;
+        let id = payload_namespace(&self.payload);
+        let statement = self.payload.statement();
+        match statements.entry(id) {
+            Entry::Occupied(old) => ensure!(*old.get() == statement, "conflicting terminal result"),
+            Entry::Vacant(slot) => {
+                slot.insert(statement);
+                records.push(self);
+            }
+        }
+        Ok(id)
+    }
+}
+
 fn message_position(m: &Message) -> (Id, u64) {
     match m {
         Message::Proposal(p) => (p.preprepare.namespace, p.preprepare.sequence),
@@ -271,13 +314,19 @@ impl Core {
             .checked_sub(u64::try_from(self.terminal_statements.len())?)
             .context("local terminal count exceeds controller count")
     }
+    fn record_terminal(&mut self, record: TerminalRecord) -> Result<()> {
+        let id = record.retain(&mut self.terminal_statements, &mut self.terminals)?;
+        self.engines.retain(|e| e.namespace != id);
+        self.candidates.retain(|p| payload_namespace(p) != id);
+        Ok(())
+    }
     fn validate_payload(&self, p: &Payload) -> Result<()> {
         match p {
             Payload::Native { batch, header } => {
                 let (_, expected) =
                     self.state
                         .execute_batch(&self.initial.currency, self.head, batch)?;
-                ensure!(*header == expected, "native proposal execution");
+                ensure!(**header == expected, "native proposal execution");
             }
             Payload::Export(r) => {
                 ensure!(
@@ -334,6 +383,16 @@ impl Core {
                 }
             }
             _ => self.validate_payload(&payload)?,
+        }
+        Ok(())
+    }
+    fn authenticate_prepared_material(&self, change: &ViewChange) -> Result<()> {
+        if let Some(prepared) = change
+            .prepared
+            .as_ref()
+            .filter(|p| !p.proposal.body.0.is_empty())
+        {
+            self.authenticate_proposal_material(&prepared.proposal)?;
         }
         Ok(())
     }
@@ -403,20 +462,10 @@ impl Core {
             Message::Proposal(p) | Message::Finalized { proposal: p, .. } => {
                 self.authenticate_proposal_material(p)?
             }
-            Message::ViewChange(v) => {
-                if let Some(p) = &v.prepared {
-                    if !p.proposal.body.0.is_empty() {
-                        self.authenticate_proposal_material(&p.proposal)?;
-                    }
-                }
-            }
+            Message::ViewChange(v) => self.authenticate_prepared_material(v)?,
             Message::NewView(n) => {
                 for v in &n.changes {
-                    if let Some(p) = &v.prepared {
-                        if !p.proposal.body.0.is_empty() {
-                            self.authenticate_proposal_material(&p.proposal)?;
-                        }
-                    }
+                    self.authenticate_prepared_material(v)?;
                 }
             }
             _ => {}
@@ -453,7 +502,7 @@ impl Core {
                     .iter()
                     .any(|r| r.release.creation.controller.id == id)
                 {
-                    self.rejections.push(r.clone());
+                    self.rejections.push(r.as_ref().clone());
                 }
             }
             Event::Conflict(m) => {
@@ -575,48 +624,8 @@ impl Core {
                                 .or_insert(c.header.sequence);
                         }
                     }
-                    let terminal = match &op.command {
-                        Command::ObserveExport(r) => {
-                            let mut r = r.clone();
-                            let qc = r.qc.clone();
-                            r.qc = Quorum { votes: vec![] };
-                            Some(TerminalRecord {
-                                payload: Payload::Export(r),
-                                qc,
-                            })
-                        }
-                        Command::RedeemCancel(v) => {
-                            let mut v = v.clone();
-                            let qc = v.qc.clone();
-                            v.qc = Quorum { votes: vec![] };
-                            Some(TerminalRecord {
-                                payload: Payload::Cancel(v),
-                                qc,
-                            })
-                        }
-                        Command::RedeemRejected(v) => {
-                            let mut r = v.release.clone();
-                            let qc = r.qc.clone();
-                            r.qc = Quorum { votes: vec![] };
-                            Some(TerminalRecord {
-                                payload: Payload::Export(r),
-                                qc,
-                            })
-                        }
-                        _ => None,
-                    };
-                    if let Some(t) = terminal {
-                        let id = payload_namespace(&t.payload);
-                        if let Some(old) = self.terminal_statement(id) {
-                            ensure!(
-                                old == t.payload.statement(),
-                                "conflicting retained terminal"
-                            )
-                        } else {
-                            self.terminals.push(t)
-                        }
-                        self.candidates.retain(|p| payload_namespace(p) != id);
-                        self.engines.retain(|e| e.namespace != id);
+                    if let Some(record) = TerminalRecord::from_committed_command(&op.command) {
+                        self.record_terminal(record)?;
                     }
                 }
 
@@ -666,18 +675,7 @@ impl Core {
                     3,
                     record.payload.statement(),
                 )?;
-                if let Some(previous) = self.terminal_statement(id) {
-                    ensure!(
-                        previous == record.payload.statement(),
-                        "conflicting terminal result"
-                    );
-                } else {
-                    self.terminal_statements
-                        .insert(id, record.payload.statement());
-                    self.terminals.push(record.clone());
-                }
-                self.engines.retain(|e| e.namespace != id);
-                self.candidates.retain(|p| payload_namespace(p) != id);
+                self.record_terminal(record.clone())?;
             }
             Event::MintIndex {
                 sequence,
@@ -760,7 +758,8 @@ impl Node {
     fn recover_terminal_effects(&mut self) -> Result<()> {
         for record in self.core.terminals.clone() {
             match record.payload {
-                Payload::Export(mut r) => {
+                Payload::Export(release) => {
+                    let mut r = *release;
                     r.qc = record.qc;
                     self.send(Dispatch {
                         destination: r.creation.controller.ticket.destination,
@@ -779,7 +778,7 @@ impl Node {
                 Payload::Cancel(mut c) => {
                     c.qc = record.qc;
                     if !self.core.state.redemptions.get(c.controller)?.is_some() {
-                        self.internal(Command::RedeemCancel(c), "redeem-cancel")?;
+                        self.internal(Command::RedeemCancel(*c), "redeem-cancel")?;
                     }
                 }
                 _ => bail!("invalid terminal record"),
@@ -837,7 +836,7 @@ impl Node {
             .rejected(&evidence)?;
             self.send(Dispatch {
                 destination: c.source,
-                message: Application::Rejection(evidence),
+                message: Application::Rejection(Box::new(evidence)),
             })?;
         }
         Ok(())
@@ -897,13 +896,13 @@ impl Node {
                 4 => {
                     let (ns, seq, next, prepared): (Id, u64, u64, Option<consensus::Prepared>) =
                         decode(&response.context.0, rld_protocol::MAX_CAPSULE)?;
-                    Message::ViewChange(ViewChange {
+                    Message::ViewChange(Box::new(ViewChange {
                         namespace: ns,
                         sequence: seq,
                         next_view: next,
                         prepared,
                         vote: v,
-                    })
+                    }))
                 }
                 5 => {
                     let changes: Vec<ViewChange> =
@@ -1235,10 +1234,7 @@ impl Node {
                         .context("active engine")?
                         .clone();
                     let vote = self.signer(&e.configuration)?.sign_vote(
-                        &e.configuration,
-                        namespace,
-                        e.pool_index,
-                        sequence,
+                        &e,
                         e.view,
                         phase,
                         statement,
@@ -1255,7 +1251,7 @@ impl Node {
                 Action::Commit { proposal, qc } => {
                     let payload = consensus::payload(&proposal)?;
                     let finality = Message::Finalized {
-                        proposal: proposal.clone(),
+                        proposal: *proposal,
                         qc: qc.clone(),
                     };
                     self.send(Dispatch {
@@ -1266,7 +1262,7 @@ impl Node {
                         Payload::Native { batch, header } => {
                             let c = Committed {
                                 batch,
-                                header,
+                                header: *header,
                                 qc,
                                 configuration: self.core.state.configuration.clone(),
                             };
@@ -1279,7 +1275,8 @@ impl Node {
                             }))?;
                             self.reconcile_custody()?;
                             match other {
-                                Payload::Export(mut r) => {
+                                Payload::Export(release) => {
+                                    let mut r = *release;
                                     r.qc = qc;
                                     self.send(Dispatch {
                                         destination: r.creation.controller.ticket.destination,
@@ -1298,7 +1295,7 @@ impl Node {
                                 Payload::Cancel(mut c) => {
                                     c.qc = qc;
                                     if !self.core.state.redemptions.get(c.controller)?.is_some() {
-                                        self.internal(Command::RedeemCancel(c), "redeem-cancel")?;
+                                        self.internal(Command::RedeemCancel(*c), "redeem-cancel")?;
                                     }
                                 }
                                 _ => unreachable!(),
@@ -1343,7 +1340,7 @@ impl Node {
             Application::Certificate(p) => self.certificate(p)?,
             Application::Block(c) => self.accept_block(c)?,
             Application::Rejection(r) => {
-                if !self.core.rejections.iter().any(|v| v == &r) {
+                if !self.core.rejections.contains(&r) {
                     self.persist(Event::Rejection(r))?;
                 }
             }
@@ -1448,14 +1445,14 @@ impl Node {
                 self.core.head,
                 &batch,
             )?;
-            Payload::Native { batch, header }
+            Payload::Native {
+                batch,
+                header: Box::new(header),
+            }
         };
         self.core.validate_payload(&payload)?;
         let vote = self.signer(&e.configuration)?.sign_vote(
-            &e.configuration,
-            ns,
-            e.pool_index,
-            seq,
+            &e,
             e.view,
             1,
             payload.statement(),
@@ -1551,7 +1548,14 @@ impl Node {
             })
             .collect();
         for (ns, seq, q, p) in done {
-            self.actions(ns, seq, vec![Action::Commit { proposal: p, qc: q }])?;
+            self.actions(
+                ns,
+                seq,
+                vec![Action::Commit {
+                    proposal: Box::new(p),
+                    qc: q,
+                }],
+            )?;
         }
         self.recover_terminal_effects()?;
         self.recover_rejection_effects()?;
@@ -1645,22 +1649,19 @@ impl Node {
                 continue;
             };
             let vote = signer.sign_vote(
-                &e.configuration,
-                e.namespace,
-                e.pool_index,
-                e.sequence,
+                &e,
                 next,
                 4,
                 statement,
                 Blob(encode(&(e.namespace, e.sequence, next, &e.prepared))),
             )?;
-            let m = Message::ViewChange(ViewChange {
+            let m = Message::ViewChange(Box::new(ViewChange {
                 namespace: e.namespace,
                 sequence: e.sequence,
                 next_view: next,
                 prepared: e.prepared.clone(),
                 vote,
-            });
+            }));
             self.send(Dispatch {
                 destination: self.core.state.domain,
                 message: Application::Consensus(m.clone()),
@@ -1703,10 +1704,7 @@ impl Node {
                     continue;
                 }
                 let leader = signer.sign_vote(
-                    &e.configuration,
-                    e.namespace,
-                    e.pool_index,
-                    e.sequence,
+                    &e,
                     next,
                     5,
                     e.new_view_digest(&changes, next),
@@ -1743,5 +1741,66 @@ impl Node {
     }
     pub fn journal_tip(&self) -> Id {
         self.store.tip.head
+    }
+}
+
+#[cfg(test)]
+mod terminal_replay_tests {
+    use super::*;
+    use serde_json::json;
+
+    // Exercise only the projection of a committed command into the terminal
+    // index. No fixture is passed to the executor or treated as a valid QC.
+    fn cancellation(controller: Id, outcome: Id) -> TerminalRecord {
+        let c = Id([1; 32]);
+        let header = json!(["test", c, c, 1, c, c, c, c, c, c]);
+        let terminal = json!([c, controller, c, c, 2, outcome, Id::ZERO]);
+        let member = json!([[c, c], [0, 1, [], [], []]]);
+        let witness = json!(["controllers", member, member]);
+        let cancel: Cancellation = serde_json::from_value(json!([
+            controller,
+            terminal,
+            [[empty_vote()]],
+            [[1, [c]], []],
+            header,
+            [[]],
+            witness,
+            witness
+        ]))
+        .unwrap();
+        TerminalRecord::from_committed_command(&Command::RedeemCancel(cancel)).unwrap()
+    }
+
+    #[test]
+    fn native_terminal_is_indexed_once_even_with_a_different_quorum_wrapper() -> Result<()> {
+        let id = Id([2; 32]);
+        let record = cancellation(id, Id([3; 32]));
+        let mut statements = BTreeMap::new();
+        let mut records = Vec::new();
+        assert!(matches!(&record.payload, Payload::Cancel(c) if c.qc.votes.is_empty()));
+        assert_eq!(record.qc.votes.len(), 1);
+        assert_eq!(record.clone().retain(&mut statements, &mut records)?, id);
+        assert_eq!(statements.get(&id), Some(&record.payload.statement()));
+
+        let mut duplicate = record.clone();
+        duplicate.qc.votes[0].view += 1;
+        duplicate.retain(&mut statements, &mut records)?;
+        assert_eq!(statements.len(), 1);
+        assert_eq!(records, vec![record]);
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_native_terminal_cannot_replace_the_first_statement() -> Result<()> {
+        let id = Id([2; 32]);
+        let first = cancellation(id, Id([3; 32]));
+        let mut statements = BTreeMap::new();
+        let mut records = Vec::new();
+        first.clone().retain(&mut statements, &mut records)?;
+        let conflicting = cancellation(id, Id([4; 32]));
+        assert!(conflicting.retain(&mut statements, &mut records).is_err());
+        assert_eq!(statements.get(&id), Some(&first.payload.statement()));
+        assert_eq!(records, vec![first]);
+        Ok(())
     }
 }

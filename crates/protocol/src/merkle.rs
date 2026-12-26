@@ -51,10 +51,8 @@ pub fn branch_hash(
     tag: &str,
     depth: u8,
     key: Id,
-    left: Id,
-    left_count: u64,
-    right: Id,
-    right_count: u64,
+    (left, left_count): (Id, u64),
+    (right, right_count): (Id, u64),
 ) -> Id {
     hash(
         "RLD-MAP-PREFIX-NODE-1",
@@ -146,10 +144,8 @@ fn branch(c: &ContextKey, left: Shared<Node>, right: Shared<Node>) -> Result<Sha
             &c.tag,
             split,
             left.first,
-            left.hash,
-            left.count,
-            right.hash,
-            right.count,
+            (left.hash, left.count),
+            (right.hash, right.count),
         ),
         count,
         first: left.first,
@@ -443,10 +439,8 @@ pub fn verify(c: Id, tag: &str, expected: Id, proof: &Membership) -> Result<()> 
                 tag,
                 *depth,
                 proof.entry.key,
-                *sibling,
-                *side_count,
-                tree,
-                count,
+                (*sibling, *side_count),
+                (tree, count),
             )
         } else {
             branch_hash(
@@ -454,10 +448,8 @@ pub fn verify(c: Id, tag: &str, expected: Id, proof: &Membership) -> Result<()> 
                 tag,
                 *depth,
                 proof.entry.key,
-                tree,
-                count,
-                *sibling,
-                *side_count,
+                (tree, count),
+                (*sibling, *side_count),
             )
         };
         count = count

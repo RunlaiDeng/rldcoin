@@ -1,13 +1,17 @@
 //! Validated spendable outputs. Only this map can remove proven records; the
 //! permanent decision maps retain their append-only public interface.
+#[cfg(not(target_os = "zkvm"))]
+use crate::merkle::Absence;
 use crate::{
     codec::{Amount, Id},
-    merkle::{Absence, Entry, Membership},
+    merkle::{Entry, Membership},
     model::Output,
     permanent::access::{Access, Tape},
     table::Table,
 };
-use anyhow::{Context, Result, ensure};
+#[cfg(not(target_os = "zkvm"))]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 #[cfg(not(target_os = "zkvm"))]
 use std::sync::Arc;
 #[cfg(not(target_os = "zkvm"))]
@@ -91,7 +95,7 @@ impl Outputs {
         value
             .components
             .iter()
-            .try_fold(Amount(0), |n, v| n.add(v.amount))?;
+            .try_fold(Amount(0), |n, v| n.try_add(v.amount))?;
         Ok(())
     }
     pub fn from_sorted(c: Id, home: Id, values: Vec<Output>) -> Result<Self> {

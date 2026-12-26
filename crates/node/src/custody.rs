@@ -12,6 +12,7 @@ use hkdf::Hkdf;
 use rand::{RngCore, rngs::OsRng};
 use rld_protocol::{
     codec::{Blob, Id, decode, encode, hash, tagged},
+    consensus::Engine,
     crypto,
     model::*,
     record,
@@ -38,6 +39,9 @@ impl Drop for Secret {
         }
     }
 }
+// Public key-tree levels indexed by configuration and native/controller pool.
+type KeyTrees = std::collections::BTreeMap<(Id, bool), Vec<Vec<Id>>>;
+
 pub struct Vault {
     path: PathBuf,
     head: PathBuf,
@@ -47,7 +51,7 @@ pub struct Vault {
     generation: u64,
     secret: Secret,
     poisoned: bool,
-    trees: std::cell::RefCell<std::collections::BTreeMap<(Id, bool), Vec<Vec<Id>>>>,
+    trees: std::cell::RefCell<KeyTrees>,
 }
 
 fn key(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
@@ -567,11 +571,9 @@ impl Vault {
                     .collect::<Vec<_>>(),
             ];
             while levels.last().unwrap().len() > 1 {
-                let next = levels
-                    .last()
-                    .unwrap()
-                    .chunks_exact(2)
-                    .map(|p| crypto::key_node(config.currency, p[0], p[1]))
+                let level = levels.last().unwrap();
+                let next = (0..level.len() / 2)
+                    .map(|i| crypto::key_node(config.currency, level[2 * i], level[2 * i + 1]))
                     .collect();
                 levels.push(next);
             }
@@ -592,17 +594,20 @@ impl Vault {
         crypto::verify_leaf(config, &leaf, pool, index)?;
         Ok(leaf)
     }
+    /// Take the signing position and key pool from one consensus engine.
+    /// A view change can name a later view than the engine's current view.
     pub fn sign_vote(
         &mut self,
-        config: &Configuration,
-        namespace: Id,
-        pool: Option<u32>,
-        sequence: u64,
+        engine: &Engine,
         view: u64,
         phase: u8,
         statement: Id,
         context: Blob,
     ) -> Result<Vote> {
+        let config = &engine.configuration;
+        let namespace = engine.namespace;
+        let pool = engine.pool_index;
+        let sequence = engine.sequence;
         ensure!(
             !self.poisoned,
             "custody is not durable; recover before signing"

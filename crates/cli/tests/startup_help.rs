@@ -215,6 +215,25 @@ impl Drop for PublicDescriptor {
 }
 
 #[tokio::test]
+async fn historic_programs_are_rejected_without_touching_the_descriptor() {
+    let mut fixture = PublicDescriptor::new();
+    let active = fixture.currency.id();
+    let archived: Value = serde_json::from_str(include_str!(
+        "../../../spec/history/EXECUTABLE_PROFILE_2026-10-20.json"
+    ))
+    .unwrap();
+    fixture.currency.proof = serde_json::from_value(archived["proof_profile"].clone()).unwrap();
+    fixture.write();
+    assert_ne!(active, fixture.currency.id());
+    let path = fixture.path.join("currency.json");
+    let before = fs::read(&path).unwrap();
+    let output = fixture.check("http://127.0.0.1:18443", &[]).await;
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("currency program binding differs"));
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[tokio::test]
 async fn mine_check_needs_no_wallet_and_makes_no_connection() {
     let fixture = PublicDescriptor::new();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();

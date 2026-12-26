@@ -64,6 +64,27 @@ fn compact_capacity(error: &anyhow::Error) -> bool {
             .is_some()
 }
 
+// These captures are cumulative: a controller proof also needs service,
+// definition, output and permanent maps. Mint correspondence is optional
+// and depends on the availability of its separate certificate.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CaptureDepth {
+    Permanent,
+    Outputs,
+    Definitions,
+    Service,
+    Controllers,
+}
+
+struct CapturedMaps {
+    native: proof::IndexedPermanentWitness,
+    outputs: Option<rld_protocol::permanent::access::Access<Output>>,
+    mints: Option<rld_protocol::mints::IndexedAccess>,
+    definitions: Option<proof::DefinitionAccess>,
+    service: Option<proof::ServiceAccess>,
+    controllers: Option<proof::ControllerAccess>,
+}
+
 #[derive(Clone)]
 pub struct ProofContext {
     pub(crate) initial: Initial,
@@ -202,7 +223,7 @@ impl ProofContext {
             Ok(())
         })();
         match result {
-            Ok(()) => Ok(proof::NativeInput::MintIndex(witness)),
+            Ok(()) => Ok(proof::NativeInput::MintIndex(Box::new(witness))),
             Err(error)
                 if error
                     .downcast_ref::<rld_protocol::merkle::CompleteSubtreeRequired>()
@@ -229,7 +250,7 @@ impl ProofContext {
                         .context("Mint complete fallback")?
                         .push(value)
                 }
-                Ok(proof::NativeInput::MintIndex(witness))
+                Ok(proof::NativeInput::MintIndex(Box::new(witness)))
             }
             Err(error) => Err(error),
         }
@@ -444,9 +465,9 @@ impl ProofContext {
     pub fn native_input(&self, sequence: u64) -> Result<proof::NativeInput> {
         let witness = self.native_base(sequence)?;
         if witness.predecessor.is_none() {
-            return Ok(proof::NativeInput::Execution(
+            return Ok(proof::NativeInput::Execution(Box::new(
                 self.native_witness(sequence)?,
-            ));
+            )));
         }
         let claim = witness.state.mints.index_claim()?;
         let mint_certificate = self.mint_certificates.get(claim.events)?;
@@ -459,31 +480,31 @@ impl ProofContext {
         }
         let certificate = mint_certificate.as_ref().map(|c| (**c).clone());
         match self.indexed_controllers(witness.clone(), sequence, certificate.clone()) {
-            Ok(w) => return Ok(proof::NativeInput::IndexedControllers(w)),
+            Ok(w) => return Ok(proof::NativeInput::IndexedControllers(Box::new(w))),
             Err(e) if compact_capacity(&e) => {}
             Err(e) => return Err(e),
         }
         if certificate.is_some() {
             match self.indexed_controllers(witness.clone(), sequence, None) {
-                Ok(w) => return Ok(proof::NativeInput::IndexedControllers(w)),
+                Ok(w) => return Ok(proof::NativeInput::IndexedControllers(Box::new(w))),
                 Err(e) if compact_capacity(&e) => {}
                 Err(e) => return Err(e),
             }
         }
         match self.indexed_service(witness.clone(), sequence, certificate.clone()) {
-            Ok(w) => return Ok(proof::NativeInput::IndexedService(w)),
+            Ok(w) => return Ok(proof::NativeInput::IndexedService(Box::new(w))),
             Err(e) if compact_capacity(&e) => {}
             Err(e) => return Err(e),
         }
         if certificate.is_some() {
             match self.indexed_service(witness.clone(), sequence, None) {
-                Ok(w) => return Ok(proof::NativeInput::IndexedService(w)),
+                Ok(w) => return Ok(proof::NativeInput::IndexedService(Box::new(w))),
                 Err(e) if compact_capacity(&e) => {}
                 Err(e) => return Err(e),
             }
         }
         match self.indexed_definitions(witness.clone(), sequence, certificate.clone()) {
-            Ok(w) => return Ok(proof::NativeInput::IndexedDefinitions(w)),
+            Ok(w) => return Ok(proof::NativeInput::IndexedDefinitions(Box::new(w))),
             Err(e) if compact_capacity(&e) => {}
             Err(e) => return Err(e),
         }
@@ -491,41 +512,38 @@ impl ProofContext {
             // A Mint-only compact-height refusal must not force complete
             // historical definitions when their own access path still fits.
             match self.indexed_definitions(witness.clone(), sequence, None) {
-                Ok(w) => return Ok(proof::NativeInput::IndexedDefinitions(w)),
+                Ok(w) => return Ok(proof::NativeInput::IndexedDefinitions(Box::new(w))),
                 Err(e) if compact_capacity(&e) => {}
                 Err(e) => return Err(e),
             }
         }
         if let Some(certificate) = mint_certificate {
             match self.indexed_mint(witness.clone(), sequence, (*certificate).clone()) {
-                Ok(w) => return Ok(proof::NativeInput::IndexedMint(w)),
-                Err(e) if e.downcast_ref::<rld_protocol::merkle::CompleteSubtreeRequired>().is_some()
-                    || e.downcast_ref::<rld_protocol::permanent::capture::CaptureBudgetExceeded>().is_some() => {},
+                Ok(w) => return Ok(proof::NativeInput::IndexedMint(Box::new(w))),
+                Err(e) if compact_capacity(&e) => {}
                 Err(e) => return Err(e),
             }
         }
-        match self.indexed_utxo(witness.clone(),sequence){
-            Ok(w)=>return Ok(proof::NativeInput::IndexedUtxo(w)),
-            Err(e) if e.downcast_ref::<rld_protocol::merkle::CompleteSubtreeRequired>().is_some()
-                || e.downcast_ref::<rld_protocol::permanent::capture::CaptureBudgetExceeded>().is_some()=>{},
-            Err(e)=>return Err(e),
+        match self.indexed_utxo(witness.clone(), sequence) {
+            Ok(w) => return Ok(proof::NativeInput::IndexedUtxo(Box::new(w))),
+            Err(e) if compact_capacity(&e) => {}
+            Err(e) => return Err(e),
         }
-        match self.indexed_permanent(witness.clone(),sequence){
-            Ok(w)=>return Ok(proof::NativeInput::IndexedPermanent(w)),
-            Err(e) if e.downcast_ref::<rld_protocol::merkle::CompleteSubtreeRequired>().is_some()
-                || e.downcast_ref::<rld_protocol::permanent::capture::CaptureBudgetExceeded>().is_some()=>{},
-            Err(e)=>return Err(e),
+        match self.indexed_permanent(witness.clone(), sequence) {
+            Ok(w) => return Ok(proof::NativeInput::IndexedPermanent(Box::new(w))),
+            Err(e) if compact_capacity(&e) => {}
+            Err(e) => return Err(e),
         }
         match self.indexed_native(witness, sequence) {
-            Ok(w) => Ok(proof::NativeInput::IndexedExecution(w)),
+            Ok(w) => Ok(proof::NativeInput::IndexedExecution(Box::new(w))),
             Err(e)
                 if e.downcast_ref::<rld_protocol::merkle::CompleteSubtreeRequired>()
                     .is_some()
                     || e.downcast_ref::<WitnessBudgetExceeded>().is_some() =>
             {
-                Ok(proof::NativeInput::Execution(
+                Ok(proof::NativeInput::Execution(Box::new(
                     self.native_witness(sequence)?,
-                ))
+                )))
             }
             Err(e) => Err(e),
         }
@@ -535,8 +553,9 @@ impl ProofContext {
         n: proof::NativeWitness,
         sequence: u64,
     ) -> Result<proof::IndexedUtxoWitness> {
-        let (native, outputs, _, _, _, _) =
-            self.indexed_maps(n, sequence, true, None, false, false, false)?;
+        let CapturedMaps {
+            native, outputs, ..
+        } = self.indexed_maps(n, sequence, CaptureDepth::Outputs, None)?;
         Ok(proof::IndexedUtxoWitness {
             native,
             outputs: outputs.context("UTXO capture missing")?,
@@ -548,8 +567,8 @@ impl ProofContext {
         sequence: u64,
     ) -> Result<proof::IndexedPermanentWitness> {
         Ok(self
-            .indexed_maps(n, sequence, false, None, false, false, false)?
-            .0)
+            .indexed_maps(n, sequence, CaptureDepth::Permanent, None)?
+            .native)
     }
     fn indexed_mint(
         &self,
@@ -557,8 +576,12 @@ impl ProofContext {
         sequence: u64,
         certificate: rld_protocol::mints::index::Certificate,
     ) -> Result<proof::IndexedMintWitness> {
-        let (native, outputs, mints, _, _, _) =
-            self.indexed_maps(n, sequence, true, Some(certificate), false, false, false)?;
+        let CapturedMaps {
+            native,
+            outputs,
+            mints,
+            ..
+        } = self.indexed_maps(n, sequence, CaptureDepth::Outputs, Some(certificate))?;
         Ok(proof::IndexedMintWitness {
             native: proof::IndexedUtxoWitness {
                 native,
@@ -573,8 +596,13 @@ impl ProofContext {
         sequence: u64,
         certificate: Option<rld_protocol::mints::index::Certificate>,
     ) -> Result<proof::IndexedDefinitionWitness> {
-        let (native, outputs, mints, definitions, _, _) =
-            self.indexed_maps(n, sequence, true, certificate, true, false, false)?;
+        let CapturedMaps {
+            native,
+            outputs,
+            mints,
+            definitions,
+            ..
+        } = self.indexed_maps(n, sequence, CaptureDepth::Definitions, certificate)?;
         Ok(proof::IndexedDefinitionWitness {
             native: proof::IndexedUtxoWitness {
                 native,
@@ -590,8 +618,14 @@ impl ProofContext {
         sequence: u64,
         certificate: Option<rld_protocol::mints::index::Certificate>,
     ) -> Result<proof::IndexedServiceWitness> {
-        let (native, outputs, mints, definitions, service, _) =
-            self.indexed_maps(n, sequence, true, certificate, true, true, false)?;
+        let CapturedMaps {
+            native,
+            outputs,
+            mints,
+            definitions,
+            service,
+            ..
+        } = self.indexed_maps(n, sequence, CaptureDepth::Service, certificate)?;
         Ok(proof::IndexedServiceWitness {
             native: proof::IndexedDefinitionWitness {
                 native: proof::IndexedUtxoWitness {
@@ -610,8 +644,14 @@ impl ProofContext {
         sequence: u64,
         certificate: Option<rld_protocol::mints::index::Certificate>,
     ) -> Result<proof::IndexedControllerWitness> {
-        let (native, outputs, mints, definitions, service, controllers) =
-            self.indexed_maps(n, sequence, true, certificate, true, true, true)?;
+        let CapturedMaps {
+            native,
+            outputs,
+            mints,
+            definitions,
+            service,
+            controllers,
+        } = self.indexed_maps(n, sequence, CaptureDepth::Controllers, certificate)?;
         Ok(proof::IndexedControllerWitness {
             native: proof::IndexedServiceWitness {
                 native: proof::IndexedDefinitionWitness {
@@ -631,28 +671,10 @@ impl ProofContext {
         &self,
         mut native: proof::NativeWitness,
         sequence: u64,
-        include_outputs: bool,
+        depth: CaptureDepth,
         mint_certificate: Option<rld_protocol::mints::index::Certificate>,
-        include_definitions: bool,
-        include_service: bool,
-        include_controllers: bool,
-    ) -> Result<(
-        proof::IndexedPermanentWitness,
-        Option<rld_protocol::permanent::access::Access<Output>>,
-        Option<rld_protocol::mints::IndexedAccess>,
-        Option<proof::DefinitionAccess>,
-        Option<proof::ServiceAccess>,
-        Option<proof::ControllerAccess>,
-    )> {
+    ) -> Result<CapturedMaps> {
         use rld_protocol::permanent::capture::Budget;
-        ensure!(
-            !include_service || (include_definitions && include_outputs),
-            "service input composition"
-        );
-        ensure!(
-            !include_controllers || include_service,
-            "controller input composition"
-        );
         let budget = Budget::new(MAX_RECORD, 128)?;
         let mut state = native.state.clone();
         let c = state.currency;
@@ -687,7 +709,7 @@ impl ProofContext {
                 .clone()
                 .capture(c, &format!("{d}/funding"), budget.clone())?;
         state.used_funding = map;
-        let outputs = if include_outputs {
+        let outputs = if depth >= CaptureDepth::Outputs {
             let (map, trace) = state.outputs.clone().capture(budget.clone())?;
             state.outputs = map;
             Some(trace)
@@ -707,7 +729,7 @@ impl ProofContext {
         } else {
             None
         };
-        let definitions = if include_definitions {
+        let definitions = if depth >= CaptureDepth::Definitions {
             let (covers, cover_trace) =
                 state
                     .covers
@@ -726,7 +748,7 @@ impl ProofContext {
         } else {
             None
         };
-        let service = if include_service {
+        let service = if depth >= CaptureDepth::Service {
             let (map, services) =
                 state
                     .services
@@ -755,7 +777,7 @@ impl ProofContext {
         } else {
             None
         };
-        let controllers = if include_controllers {
+        let controllers = if depth >= CaptureDepth::Controllers {
             let (map, controllers) = state.controllers.clone().capture(
                 c,
                 &format!("{d}/controllers"),
@@ -882,8 +904,8 @@ impl ProofContext {
             (None, None) => None,
             _ => anyhow::bail!("Mint capture/certificate mismatch"),
         };
-        Ok((
-            proof::IndexedPermanentWitness {
+        Ok(CapturedMaps {
+            native: proof::IndexedPermanentWitness {
                 native: proof::IndexedNativeWitness {
                     currency: native.currency,
                     predecessor: native.predecessor.context("indexed maps predecessor")?,
@@ -898,7 +920,7 @@ impl ProofContext {
             definitions,
             service,
             controllers,
-        ))
+        })
     }
     fn indexed_native(
         &self,

@@ -41,12 +41,12 @@ pub enum Request {
         recovery_fee: Amount,
         cancel_fee_payout: Owner,
         recovery_fee_payout: Owner,
-        coupon: CouponEvidence,
+        coupon: Box<CouponEvidence>,
         inventories: Vec<PublicInventory>,
     },
     PrepareClaim {
         creator: Owner,
-        coupon: CouponEvidence,
+        coupon: Box<CouponEvidence>,
         work: PlacementWork,
         inventories: Vec<PublicInventory>,
     },
@@ -68,15 +68,15 @@ pub enum Request {
         source: Id,
         issuer: Owner,
         family_nonce: Id,
-        funding: Funding,
-        source_funding: Funding,
+        funding: Box<Funding>,
+        source_funding: Box<Funding>,
         coupons: Vec<Coupon>,
         covers: Vec<Cover>,
     },
     // Full protocol commands cover renewal, handoff, rejection/recovery,
     // retirement and explicit closure without a permissive RPC signing API.
     NativeCommand {
-        command: Command,
+        command: Box<Command>,
         covers: Vec<Cover>,
     },
 }
@@ -140,7 +140,7 @@ fn selected(s: &State, ids: &[Id], cover: Id) -> Result<Amount> {
             out.components.len() == 1 && out.components[0].cover == cover,
             "builder requires one exact cover; use explicit native command for mixed covers"
         );
-        total.add(sum(&out.components)?)
+        total.try_add(sum(&out.components)?)
     })?;
     ensure!(
         !cover_quarantined(s, cover)?,
@@ -235,10 +235,14 @@ fn leaves(s: &State, inventories: &[PublicInventory]) -> Result<Vec<KeyLeaf>> {
             let mut path = vec![];
             while level.len() > 1 {
                 path.push(level[index ^ 1]);
-                level = level
-                    .chunks_exact(2)
-                    .map(|p| rld_protocol::crypto::key_node(s.currency, p[0], p[1]))
-                    .collect();
+                // The validated inventory has a power-of-two leaf count.
+                // Each parent replaces a child we have already read.
+                let parents = level.len() / 2;
+                for i in 0..parents {
+                    level[i] =
+                        rld_protocol::crypto::key_node(s.currency, level[2 * i], level[2 * i + 1]);
+                }
+                level.truncate(parents);
                 index /= 2;
             }
             Ok(KeyLeaf {
@@ -272,8 +276,8 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
             let fees = fees(s, nonce, cover, &f, &s.configuration.fee_policy)?;
             let cost = fees
                 .iter()
-                .try_fold(amount, |n, f| n.add(sum(&f.payout.components)?))?;
-            let remainder = total.sub(cost)?;
+                .try_fold(amount, |n, f| n.try_add(sum(&f.payout.components)?))?;
+            let remainder = total.try_sub(cost)?;
             // Check usable recipient/change identities before producing a
             // draft to sign. This is a friendly-builder guard, not consensus.
             validate_owner(&recipient, "local payment recipient")?;
@@ -323,7 +327,7 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
                     && destination_fee >= terms.destination_fee_policy.minimum_service,
                 "coupon or destination fee minimum"
             );
-            let escrow = amount.add(destination_fee)?;
+            let escrow = amount.try_add(destination_fee)?;
             check_return_fee(
                 "cancel fee",
                 cancel_fee,
@@ -349,8 +353,8 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
             let fees = fees(s, nonce, cover, &f, &terms.source_fee_policy)?;
             let cost = fees
                 .iter()
-                .try_fold(escrow, |n, f| n.add(sum(&f.payout.components)?))?;
-            let remainder = total.sub(cost)?;
+                .try_fold(escrow, |n, f| n.try_add(sum(&f.payout.components)?))?;
+            let remainder = total.try_sub(cost)?;
             if remainder.0 > 0 {
                 validate_owner(&change, "payment change")?;
             }
@@ -395,7 +399,7 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
             };
             Command::PreparePayment {
                 ticket,
-                coupon,
+                coupon: *coupon,
                 keys: leaves(s, &inventories)?,
                 material: Blob(encode(&material)),
             }
@@ -448,7 +452,7 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
             };
             Command::PrepareClaim {
                 ticket,
-                coupon,
+                coupon: *coupon,
                 work,
                 keys: leaves(s, &inventories)?,
                 material: Blob(encode(&material)),
@@ -468,7 +472,7 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
             horizon,
             fee_policy,
         } => {
-            let remainder = selected(s, &inputs, cover)?.sub(amount)?;
+            let remainder = selected(s, &inputs, cover)?.try_sub(amount)?;
             ensure!(
                 amount.0 > 0 && capacity > 0 && horizon > 0 && family != Id::ZERO,
                 "funded service amount/capacity/horizon/family"
@@ -562,8 +566,8 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
             covers = definitions.clone();
             Command::CreateFamily(FamilyFunding {
                 family,
-                funding,
-                source_funding,
+                funding: *funding,
+                source_funding: *source_funding,
                 coupons,
                 covers: definitions,
             })
@@ -573,7 +577,7 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
             covers: definitions,
         } => {
             covers = definitions;
-            command
+            *command
         }
     };
     covers.sort_by_key(|c| c.id(s.currency));
@@ -729,6 +733,21 @@ mod tests {
         };
         state.invariants().unwrap();
         (state, owner, request)
+    }
+
+    #[test]
+    fn native_command_request_keeps_the_same_json_and_operation() {
+        let (state, _, request) = draft_fixture();
+        let nonce = Id([47; 32]);
+        let op = build(&state, nonce, request).unwrap();
+        let json = serde_json::json!({
+            "kind": "native_command",
+            "command": op.command,
+            "covers": op.covers,
+        });
+        let request: Request = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&request).unwrap(), json);
+        assert_eq!(build(&state, nonce, request).unwrap(), op);
     }
 
     #[test]

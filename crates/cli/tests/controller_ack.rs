@@ -98,7 +98,7 @@ async fn cli_with_response(status: &'static str, reply: Vec<u8>) -> Output {
     std::fs::create_dir(&directory.0).unwrap();
     let file = directory.0.join("unsigned.json");
     std::fs::write(&file, serde_json::to_vec(&draft).unwrap()).unwrap();
-    let expected = encode(&Payload::Cancel(draft));
+    let expected = encode(&Payload::Cancel(Box::new(draft)));
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -116,10 +116,11 @@ async fn cli_with_response(status: &'static str, reply: Vec<u8>) -> Output {
             if line == "\r\n" {
                 break;
             }
-            if let Some((key, value)) = line.split_once(':') {
-                if key.eq_ignore_ascii_case("content-length") {
-                    length = Some(value.trim().parse::<usize>().unwrap());
-                }
+            if let Some((_, value)) = line
+                .split_once(':')
+                .filter(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+            {
+                length = Some(value.trim().parse::<usize>().unwrap());
             }
         }
         assert_eq!(length, Some(expected.len()));

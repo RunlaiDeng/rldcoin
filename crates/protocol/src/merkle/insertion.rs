@@ -16,19 +16,17 @@ fn fold(
     c: Id,
     tag: &str,
     key: Id,
-    tree: Id,
-    count: u64,
+    (tree, count): (Id, u64),
     depth: u8,
-    sibling: Id,
-    sibling_count: u64,
+    (sibling, sibling_count): (Id, u64),
 ) -> Result<(Id, u64)> {
     let next = count
         .checked_add(sibling_count)
         .context("insertion count exhaustion")?;
     let tree = if bit(key, depth) {
-        branch_hash(c, tag, depth, key, sibling, sibling_count, tree, count)
+        branch_hash(c, tag, depth, key, (sibling, sibling_count), (tree, count))
     } else {
-        branch_hash(c, tag, depth, key, tree, count, sibling, sibling_count)
+        branch_hash(c, tag, depth, key, (tree, count), (sibling, sibling_count))
     };
     Ok((tree, next))
 }
@@ -65,11 +63,9 @@ pub fn insert_absent(
             c,
             tag,
             member.entry.key,
-            tree,
-            count,
+            (tree, count),
             path.depths[i],
-            path.siblings[i],
-            path.counts[i],
+            (path.siblings[i], path.counts[i]),
         )?;
     }
     // A non-unary binary subtree with n leaves has height <= n-1. Inserting
@@ -84,9 +80,9 @@ pub fn insert_absent(
     }
     let leaf = leaf_hash(c, tag, entry);
     tree = if bit(entry.key, split) {
-        branch_hash(c, tag, split, entry.key, tree, count, leaf, 1)
+        branch_hash(c, tag, split, entry.key, (tree, count), (leaf, 1))
     } else {
-        branch_hash(c, tag, split, entry.key, leaf, 1, tree, count)
+        branch_hash(c, tag, split, entry.key, (leaf, 1), (tree, count))
     };
     count = count.checked_add(1).context("insertion count exhaustion")?;
     for i in (0..cut).rev() {
@@ -98,11 +94,9 @@ pub fn insert_absent(
             c,
             tag,
             entry.key,
-            tree,
-            count,
+            (tree, count),
             path.depths[i],
-            path.siblings[i],
-            path.counts[i],
+            (path.siblings[i], path.counts[i]),
         )?;
     }
     ensure!(
@@ -130,11 +124,9 @@ pub fn remove_member(c: Id, tag: &str, expected: Id, member: &Membership) -> Res
             c,
             tag,
             member.entry.key,
-            tree,
-            n,
+            (tree, n),
             p.depths[i],
-            p.siblings[i],
-            p.counts[i],
+            (p.siblings[i], p.counts[i]),
         )?;
     }
     ensure!(n == count, "removal total count");
@@ -159,11 +151,9 @@ pub fn replace_member(
             c,
             tag,
             entry.key,
-            tree,
-            n,
+            (tree, n),
             p.depths[i],
-            p.siblings[i],
-            p.counts[i],
+            (p.siblings[i], p.counts[i]),
         )?;
     }
     ensure!(n == p.count, "replacement cardinality");

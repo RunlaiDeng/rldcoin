@@ -22,6 +22,8 @@ struct Args {
 #[derive(Subcommand)]
 enum Command {
     Profile,
+    /// Emit the build inventory, measured guest artifacts and runtime profile.
+    Binding,
     Native {
         #[arg(long)]
         input: PathBuf,
@@ -51,28 +53,25 @@ fn assumptions(
     match value {
         serde_json::Value::Object(map) => {
             for (key, value) in map {
-                if key == "receipt" {
-                    if let Some(encoded) = value.as_str() {
-                        if !encoded.is_empty() {
-                            let bytes = hex::decode(encoded)?;
-                            ensure!(
-                                bytes.len() <= rld_protocol::MAX_RECEIPT,
-                                "assumption receipt limit"
-                            );
-                            let id = Id::digest(&bytes);
-                            if seen.insert(id) {
-                                let r: Receipt = bincode::DefaultOptions::new()
-                                    .with_fixint_encoding()
-                                    .with_limit(rld_protocol::MAX_RECEIPT as u64)
-                                    .reject_trailing_bytes()
-                                    .deserialize(&bytes)?;
-                                ensure!(
-                                    matches!(r.inner, InnerReceipt::Succinct(_)),
-                                    "fake/composite/unsupported assumption"
-                                );
-                                out.push(r);
-                            }
-                        }
+                if let Some(encoded) = value.as_str().filter(|s| key == "receipt" && !s.is_empty())
+                {
+                    let bytes = hex::decode(encoded)?;
+                    ensure!(
+                        bytes.len() <= rld_protocol::MAX_RECEIPT,
+                        "assumption receipt limit"
+                    );
+                    let id = Id::digest(&bytes);
+                    if seen.insert(id) {
+                        let r: Receipt = bincode::DefaultOptions::new()
+                            .with_fixint_encoding()
+                            .with_limit(rld_protocol::MAX_RECEIPT as u64)
+                            .reject_trailing_bytes()
+                            .deserialize(&bytes)?;
+                        ensure!(
+                            matches!(r.inner, InnerReceipt::Succinct(_)),
+                            "fake/composite/unsupported assumption"
+                        );
+                        out.push(r);
                     }
                 }
                 assumptions(value, out, seen)?;
@@ -87,6 +86,51 @@ fn assumptions(
     }
     Ok(())
 }
+
+#[test]
+fn embedded_programs_match_their_computed_images_and_published_binding() {
+    let binding: serde_json::Value = serde_json::from_str(rld_methods::BINDING).unwrap();
+    let pin: serde_json::Value =
+        serde_json::from_str(include_str!("../../../spec/EXECUTABLE_PROFILE.json")).unwrap();
+    let measured = profile();
+    assert_eq!(
+        pin["proof_profile"],
+        serde_json::to_value(&measured).unwrap()
+    );
+    for field in ["format", "source_digest", "source_files", "guest_artifacts"] {
+        assert_eq!(pin[field], binding[field], "{field}");
+    }
+    for (role, bytes, expected) in [
+        ("native", rld_methods::NATIVE_ELF, measured.native_image),
+        (
+            "controller",
+            rld_methods::CONTROLLER_ELF,
+            measured.controller_image,
+        ),
+    ] {
+        let record = &binding["guest_artifacts"][role];
+        assert_eq!(record["program_bytes"], bytes.len());
+        assert_eq!(record["program_sha256"], Id::digest(bytes).to_string());
+        assert_eq!(
+            Id(risc0_zkvm::compute_image_id(bytes).unwrap().into()),
+            expected
+        );
+    }
+}
+
+#[test]
+fn only_nonempty_receipt_strings_are_decoded_at_any_depth() {
+    let mut receipts = Vec::new();
+    let mut seen = BTreeSet::new();
+    let empty = serde_json::json!({"other": "not hex", "items": [{"receipt": ""}]});
+    assumptions(&empty, &mut receipts, &mut seen).unwrap();
+    assert!(receipts.is_empty() && seen.is_empty());
+
+    let nested = serde_json::json!({"receipt": [{"receipt": "not hex"}]});
+    assert!(assumptions(&nested, &mut receipts, &mut seen).is_err());
+    assert!(receipts.is_empty() && seen.is_empty());
+}
+
 fn profile() -> ProofProfile {
     let (root, params) = proof::default_parameters();
     ProofProfile {
@@ -160,6 +204,11 @@ fn main() -> Result<()> {
     let expected = profile();
     match args.command {
         Command::Profile => println!("{}", serde_json::to_string_pretty(&expected)?),
+        Command::Binding => {
+            let mut binding: serde_json::Value = serde_json::from_str(rld_methods::BINDING)?;
+            binding["proof_profile"] = serde_json::to_value(expected)?;
+            println!("{}", serde_json::to_string_pretty(&binding)?);
+        }
         Command::Native { input, output } => {
             let bytes = load(&input)?;
             let witness: NativeInput = decode(&bytes, 1024 * 1024 * 1024)?;

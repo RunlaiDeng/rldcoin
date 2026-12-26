@@ -24,7 +24,7 @@ pub enum Message {
     #[n(1)]
     Vote(#[n(0)] Vote),
     #[n(2)]
-    ViewChange(#[n(0)] ViewChange),
+    ViewChange(#[n(0)] Box<ViewChange>),
     #[n(3)]
     NewView(#[n(0)] NewView),
     #[n(4)]
@@ -38,7 +38,7 @@ pub enum Message {
 #[derive(Clone, Debug)]
 pub enum Action {
     Sign { phase: u8, statement: Id },
-    Commit { proposal: Proposal, qc: Quorum },
+    Commit { proposal: Box<Proposal>, qc: Quorum },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
@@ -48,12 +48,12 @@ pub enum Payload {
         #[n(0)]
         batch: Batch,
         #[n(1)]
-        header: Checkpoint,
+        header: Box<Checkpoint>,
     },
     #[n(1)]
-    Export(#[n(0)] Release),
+    Export(#[n(0)] Box<Release>),
     #[n(2)]
-    Cancel(#[n(0)] Cancellation),
+    Cancel(#[n(0)] Box<Cancellation>),
 }
 impl Payload {
     pub fn statement(&self) -> Id {
@@ -141,7 +141,7 @@ impl Engine {
                 self.proposal = Some(proposal.clone());
                 self.finalized = Some(qc.clone());
                 actions.push(Action::Commit {
-                    proposal: proposal.clone(),
+                    proposal: Box::new(proposal.clone()),
                     qc: qc.clone(),
                 });
             }
@@ -249,12 +249,13 @@ impl Engine {
                     )?;
                     self.finalized = Some(qc.clone());
                     actions.push(Action::Commit {
-                        proposal: p.clone(),
+                        proposal: Box::new(p.clone()),
                         qc,
                     });
                 }
             }
             Message::ViewChange(vc) => {
+                let vc = vc.as_ref();
                 self.verify_change(vc)?;
                 ensure!(vc.next_view >= self.view, "stale view change");
                 if let Some(old) = self
@@ -395,13 +396,13 @@ impl Engine {
             self.verify_change(vc)?;
             ensure!(vc.next_view == nv.leader.view, "mixed new views");
             if let Some(p) = &vc.prepared {
-                if let Some(old) = highest {
-                    if p.proposal.preprepare.view == old.proposal.preprepare.view {
-                        ensure!(
-                            p.proposal.preprepare.statement == old.proposal.preprepare.statement,
-                            "conflicting highest prepared"
-                        );
-                    }
+                if let Some(old) =
+                    highest.filter(|old| p.proposal.preprepare.view == old.proposal.preprepare.view)
+                {
+                    ensure!(
+                        p.proposal.preprepare.statement == old.proposal.preprepare.statement,
+                        "conflicting highest prepared"
+                    );
                 }
                 if highest.is_none_or(|v| {
                     p.proposal.preprepare.view > v.proposal.preprepare.view

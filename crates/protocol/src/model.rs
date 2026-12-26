@@ -158,7 +158,7 @@ impl Currency {
         ensure!(
             !self.bootstrap_validators.is_empty()
                 && self.bootstrap_validators.len() <= 127
-                && (self.bootstrap_validators.len() - 1) % 3 == 0
+                && self.bootstrap_validators.len() % 3 == 1
                 && sorted_unique(&self.bootstrap_validators),
             "bootstrap identities"
         );
@@ -211,9 +211,8 @@ impl Configuration {
         self.fee_policy.validate()?;
         let n = self.validators.len();
         ensure!(
-            n >= 1
-                && n <= 127
-                && (n - 1) % 3 == 0
+            (1..=127).contains(&n)
+                && n % 3 == 1
                 && self
                     .validators
                     .windows(2)
@@ -381,7 +380,7 @@ pub enum Command {
     #[n(7)]
     Reject(#[n(0)] Release),
     #[n(8)]
-    RedeemRejected(#[n(0)] Rejected),
+    RedeemRejected(#[n(0)] Box<Rejected>),
     #[n(9)]
     FundService {
         #[n(0)]

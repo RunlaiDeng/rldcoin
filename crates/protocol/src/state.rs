@@ -12,6 +12,14 @@ use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeMap;
 mod wire;
 
+struct Preparation<'a> {
+    ticket: &'a Ticket,
+    evidence: &'a CouponEvidence,
+    keys: &'a [KeyLeaf],
+    material: &'a Blob,
+    claim: Option<&'a PlacementWork>,
+}
+
 pub const COLLECTIONS: &[&str] = &[
     "fee_policies",
     "outputs",
@@ -163,7 +171,7 @@ pub fn initial_anchor(c: Id, g: &DomainGenesis) -> Id {
     hash("RLD-INITIAL-DESCRIPTOR", c, &(&g.identity, config))
 }
 pub fn sum(parts: &[Component]) -> Result<Amount> {
-    parts.iter().try_fold(Amount(0), |a, v| a.add(v.amount))
+    parts.iter().try_fold(Amount(0), |a, v| a.try_add(v.amount))
 }
 fn parts(parts: &[Component]) -> Result<()> {
     ensure!(
@@ -182,7 +190,7 @@ fn totals<'a>(lists: impl IntoIterator<Item = &'a [Component]>) -> Result<BTreeM
         parts(list)?;
         for p in list {
             let n = out.get(&p.cover).copied().unwrap_or_default();
-            out.insert(p.cover, n.add(p.amount)?);
+            out.insert(p.cover, n.try_add(p.amount)?);
         }
     }
     Ok(out)
@@ -192,7 +200,7 @@ fn remaining(parts: &[Component], deduct: Amount) -> Result<Vec<Component>> {
     let mut result = Vec::new();
     for p in parts {
         let take = left.0.min(p.amount.0);
-        left = left.sub(Amount(take))?;
+        left = left.try_sub(Amount(take))?;
         if p.amount.0 > take {
             result.push(Component {
                 cover: p.cover,
@@ -670,14 +678,14 @@ impl State {
                 .get(&lift.from)
                 .copied()
                 .ok_or_else(|| anyhow::anyhow!("lift unused source"))?;
-            let rest = n.sub(lift.amount)?;
+            let rest = n.try_sub(lift.amount)?;
             if rest.0 == 0 {
                 a.remove(&lift.from);
             } else {
                 a.insert(lift.from, rest);
             }
             let old = a.get(&lift.to).copied().unwrap_or_default();
-            a.insert(lift.to, old.add(lift.amount)?);
+            a.insert(lift.to, old.try_add(lift.amount)?);
         }
         ensure!(
             a == totals(outputs.iter().filter(|v| !v.is_empty()).map(Vec::as_slice))?,
@@ -749,7 +757,7 @@ impl State {
             }
             self.allocation(&f.payout)?;
             let n = sum(&f.payout.components)?;
-            kinds[f.kind as usize] = kinds[f.kind as usize].add(n)?;
+            kinds[f.kind as usize] = kinds[f.kind as usize].try_add(n)?;
             if f.kind == 1 {
                 let m = f
                     .mint
@@ -908,7 +916,7 @@ impl State {
                 self.cover(g.cover)?.subset_of(&self.cover(work.cover)?)?;
                 self.configuration.accepts(&self.cover(work.cover)?)?;
                 crate::work::verify_mint(self.currency, work)?;
-                self.minted = self.minted.add(Amount(crate::REWARD))?;
+                self.minted = self.minted.try_add(Amount(crate::REWARD))?;
                 self.mints.insert(MintRecord {
                     event: id,
                     grant: g.id,
@@ -949,7 +957,16 @@ impl State {
             } => {
                 ensure!(ticket.kind == 0 && ticket.range.is_none(), "payment kind");
                 self.prepare(
-                    currency, op, ticket, coupon, keys, material, None, &mut index,
+                    currency,
+                    op,
+                    Preparation {
+                        ticket,
+                        evidence: coupon,
+                        keys,
+                        material,
+                        claim: None,
+                    },
+                    &mut index,
                 )?;
             }
             Command::PrepareClaim {
@@ -972,11 +989,13 @@ impl State {
                 self.prepare(
                     currency,
                     op,
-                    ticket,
-                    coupon,
-                    keys,
-                    material,
-                    Some(work),
+                    Preparation {
+                        ticket,
+                        evidence: coupon,
+                        keys,
+                        material,
+                        claim: Some(work),
+                    },
                     &mut index,
                 )?;
             }
@@ -1220,7 +1239,7 @@ impl State {
                 );
                 for cover in &f.covers {
                     cover.validate()?;
-                    self.configuration.accepts(&cover)?;
+                    self.configuration.accepts(cover)?;
                     if !self.covers.contains(cover, self.currency)? {
                         self.covers.insert(cover.clone())?;
                     }
@@ -1295,7 +1314,7 @@ impl State {
                             .iter()
                             .find(|v| v.id(self.currency) == *cover_id)
                             .ok_or_else(|| anyhow::anyhow!("family missing accepted cover"))?;
-                        self.configuration.accepts(&cover)?;
+                        self.configuration.accepts(cover)?;
                         ensure!(
                             cover.families.iter().any(|r| r == &coupon.source_family),
                             "source family differs from cover"
@@ -1443,7 +1462,7 @@ impl State {
                         .get(&cover)
                         .copied()
                         .ok_or_else(|| anyhow::anyhow!("service fee cover"))?;
-                    let rest = previous.sub(n)?;
+                    let rest = previous.try_sub(n)?;
                     if rest.0 == 0 {
                         balance.remove(&cover);
                     } else {
@@ -1473,7 +1492,7 @@ impl State {
                     .chain(std::iter::once(retired.clone()))
                     .collect();
                 self.conserve(&values, &out, &[])?;
-                self.retired = self.retired.add(sum(retired)?)?;
+                self.retired = self.retired.try_add(sum(retired)?)?;
                 self.remove_inputs(inputs)?;
                 for a in change {
                     self.output(id, &mut index, a)?;
@@ -1520,14 +1539,17 @@ impl State {
         &mut self,
         currency: &Currency,
         op: &Operation,
-        t: &Ticket,
-        e: &CouponEvidence,
-        keys: &[KeyLeaf],
-        material: &Blob,
-        claim: Option<&PlacementWork>,
+        preparation: Preparation<'_>,
         index: &mut u32,
     ) -> Result<()> {
         let v = Verifier { currency };
+        let Preparation {
+            ticket: t,
+            evidence: e,
+            keys,
+            material,
+            claim,
+        } = preparation;
         v.coupon(e)?;
         let coupon = &e.coupon;
         let p = coupon.id(self.currency);
@@ -1692,7 +1714,7 @@ impl State {
                     t.fees
                         .iter()
                         .filter(|f| f.kind == kind)
-                        .try_fold(Amount(0), |a, f| a.add(sum(&f.payout.components)?))
+                        .try_fold(Amount(0), |a, f| a.try_add(sum(&f.payout.components)?))
                 })
                 .into_iter()
                 .collect::<Result<Vec<_>>>()?;
@@ -1708,7 +1730,8 @@ impl State {
                         >= coupon.destination_fee_policy.minimum_service,
                 "destination service fee"
             );
-            let amount = sum(&t.recipient.components)?.add(sum(&t.destination_fee.components)?)?;
+            let amount =
+                sum(&t.recipient.components)?.try_add(sum(&t.destination_fee.components)?)?;
             ensure!(
                 sum(&t.recipient.components)? <= coupon.max_amount && amount.0 > 0,
                 "coupon principal"
@@ -1892,7 +1915,7 @@ impl State {
                             cover: p.cover,
                             amount: Amount(take),
                         });
-                        n = n.sub(Amount(take))?;
+                        n = n.try_sub(Amount(take))?;
                     }
                 }
                 let owner = fee_owner.clone();

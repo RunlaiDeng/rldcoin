@@ -346,10 +346,8 @@ impl StateIndex {
                 &tag,
                 depth,
                 entries[0].key,
-                left.tree,
-                left.count,
-                right.tree,
-                right.count,
+                (left.tree, left.count),
+                (right.tree, right.count),
             );
             (Some(left), Some(right), vec![], tree)
         };
@@ -555,7 +553,7 @@ impl StateIndex {
         match (&p.left, &p.right) {
             (None, None) => {
                 ensure!(
-                    p.entries.len() > 0
+                    !p.entries.is_empty()
                         && p.entries.len() <= LEAF
                         && p.entries.len() as u64 == r.count
                         && p.entries.windows(2).all(|w| w[0].key < w[1].key)
@@ -588,10 +586,8 @@ impl StateIndex {
                             &tag,
                             depth,
                             r.first,
-                            l.tree,
-                            l.count,
-                            right.tree,
-                            right.count
+                            (l.tree, l.count),
+                            (right.tree, right.count)
                         ) == r.tree,
                     "derived branch authentication"
                 );

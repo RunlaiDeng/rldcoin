@@ -221,7 +221,7 @@ pub fn validate_inventory(
         .collect();
     while level.len() > 1 {
         level = level
-            .chunks_exact(2)
+            .chunks(2)
             .map(|p| key_node(config.currency, p[0], p[1]))
             .collect();
     }

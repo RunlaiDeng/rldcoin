@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::BTreeMap;
 const CHUNK: usize = 1024 * 1024;
+const _: () = assert!(CHUNK.is_power_of_two());
 record!(Fragment {object:Id => 0,whole_sha256:Id => 1,total:u32 => 2,offset:u32 => 3,bytes:Blob => 4});
 record!(PartialManifest {object:Id => 0,whole_sha256:Id => 1,total:u32 => 2});
 impl Fragment {
@@ -11,7 +12,7 @@ impl Fragment {
             total > 0
                 && total <= rld_protocol::MAX_CAPSULE
                 && offset < total
-                && offset % CHUNK == 0
+                && offset & (CHUNK - 1) == 0
                 && self.bytes.0.len() == CHUNK.min(total - offset),
             "fragment bounds/size"
         );

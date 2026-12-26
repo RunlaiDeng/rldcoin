@@ -1342,12 +1342,12 @@ async fn main() -> Result<()> {
                         }
                     },
                 };
-                for i in 0..config.validators.len() {
-                    let id = config.validators[i].identity;
+                for (i, inventory) in inventories.iter().enumerate() {
+                    let id = inventory.validator;
                     config.validators[i].native_root =
-                        crypto::validate_inventory(&config, id, false, &inventories[i].native)?;
+                        crypto::validate_inventory(&config, id, false, &inventory.native)?;
                     config.validators[i].controller_root =
-                        crypto::validate_inventory(&config, id, true, &inventories[i].controller)?;
+                        crypto::validate_inventory(&config, id, true, &inventory.controller)?;
                 }
                 let draft = DomainGenesis {
                     identity,
@@ -1380,11 +1380,11 @@ async fn main() -> Result<()> {
                     .map(|p| json::<PublicInventory>(p))
                     .collect::<Result<Vec<_>>>()?;
                 inventories.sort_by_key(|i| i.validator);
-                let input = NativeInput::Admission(AdmissionWitness {
+                let input = NativeInput::Admission(Box::new(AdmissionWitness {
                     currency,
                     configuration,
                     inventories,
-                });
+                }));
                 private_create(&output, &encode(&input))?;
             }
             DomainCommand::Attest {
@@ -1527,7 +1527,7 @@ async fn main() -> Result<()> {
                     currency: node.core.state.currency,
                     home: node.core.state.domain,
                     nonce: random(),
-                    command: CommandProtocol::RedeemRejected(rejected),
+                    command: CommandProtocol::RedeemRejected(Box::new(rejected)),
                     covers: vec![],
                     authorizations: vec![],
                 };
@@ -1868,8 +1868,11 @@ async fn main() -> Result<()> {
                     covers: w.covers,
                     material: w.material,
                 };
-                submit_controller_candidate(&api, &rld_protocol::consensus::Payload::Export(r))
-                    .await?;
+                submit_controller_candidate(
+                    &api,
+                    &rld_protocol::consensus::Payload::Export(Box::new(r)),
+                )
+                .await?;
             }
             ControllerCommand::CancelDraft {
                 store,
@@ -1970,8 +1973,11 @@ async fn main() -> Result<()> {
             }
             ControllerCommand::CancelSubmit { api, input } => {
                 let c: Cancellation = json(&input)?;
-                submit_controller_candidate(&api, &rld_protocol::consensus::Payload::Cancel(c))
-                    .await?;
+                submit_controller_candidate(
+                    &api,
+                    &rld_protocol::consensus::Payload::Cancel(Box::new(c)),
+                )
+                .await?;
             }
         },
         Command::Mine(args) => mine(args).await?,
@@ -2013,11 +2019,11 @@ fn balance_report(state: &rld_protocol::state::State, key: Id) -> Result<serde_j
             }
         }
         if blocked {
-            quarantined = quarantined.add(n)?;
+            quarantined = quarantined.try_add(n)?;
         } else if out.owner.threshold == 1 {
-            owned = owned.add(n)?;
+            owned = owned.try_add(n)?;
         } else {
-            shared = shared.add(n)?;
+            shared = shared.try_add(n)?;
         }
         outputs.push(out);
     }

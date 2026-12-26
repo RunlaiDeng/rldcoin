@@ -95,7 +95,7 @@ impl<'b, C> Decode<'b, C> for Blob {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Amount(pub u128);
 impl Amount {
-    pub fn add(self, other: Self) -> Result<Self> {
+    pub fn try_add(self, other: Self) -> Result<Self> {
         Ok(Self(
             self.0
                 .checked_add(other.0)
@@ -103,7 +103,7 @@ impl Amount {
                 .ok_or_else(|| anyhow::anyhow!("amount overflow"))?,
         ))
     }
-    pub fn sub(self, other: Self) -> Result<Self> {
+    pub fn try_sub(self, other: Self) -> Result<Self> {
         Ok(Self(
             self.0
                 .checked_sub(other.0)
