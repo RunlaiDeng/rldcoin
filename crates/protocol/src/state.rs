@@ -93,6 +93,8 @@ pub struct State {
     pub resolutions: Permanent<Decision>,
     #[n(23)]
     pub fee_policies: Permanent<FeePolicy>,
+    #[n(24)]
+    pub pace: crate::work::MintPace,
 }
 impl State {
     fn from_wire(w: wire::StateWire) -> Result<Self> {
@@ -131,6 +133,7 @@ impl State {
             incidents: crate::incidents::Incidents::from_sorted(c, domain, w.incidents)?,
             pool_next: w.pool_next,
             minted: w.minted,
+            pace: w.pace,
             retired: w.retired,
             used_funding: Permanent::from_sorted(c, &format!("{domain}/funding"), w.used_funding)?,
             resolutions: Permanent::from_sorted(
@@ -218,6 +221,7 @@ impl State {
         let c = currency.id();
         let config = &g.configuration;
         config.validate()?;
+        config.fee_policy.validate_for(currency)?;
         ensure!(
             g.identity.id() == config.domain
                 && config.currency == c
@@ -278,6 +282,7 @@ impl State {
             incidents: crate::incidents::Incidents::new(c, config.domain),
             pool_next: 0,
             minted: Amount(0),
+            pace: Default::default(),
             retired: Amount(0),
             used_funding: Permanent::new(c, &format!("{}/funding", config.domain)),
             resolutions: Permanent::new(c, &format!("{}/resolutions", config.domain)),
@@ -330,6 +335,7 @@ impl State {
         Ok(state)
     }
     pub fn invariants(&self) -> Result<()> {
+        self.pace.validate()?;
         ensure!(
             self.currency == self.configuration.currency
                 && self.domain == self.configuration.domain
@@ -446,6 +452,7 @@ impl State {
                         self.pool_next,
                         self.minted,
                         self.retired,
+                        &self.pace,
                         self.configuration.id(),
                     ),
                 ),
@@ -915,7 +922,7 @@ impl State {
                 );
                 self.cover(g.cover)?.subset_of(&self.cover(work.cover)?)?;
                 self.configuration.accepts(&self.cover(work.cover)?)?;
-                crate::work::verify_mint(self.currency, work)?;
+                self.pace.verify_and_advance(currency, g.root, work)?;
                 self.minted = self.minted.try_add(Amount(crate::REWARD))?;
                 self.mints.insert(MintRecord {
                     event: id,
@@ -1382,6 +1389,7 @@ impl State {
                 )?;
                 let next = &h.next;
                 next.validate()?;
+                next.fee_policy.validate_for(currency)?;
                 ensure!(
                     next.limits == self.configuration.limits
                         && next.custody_profile == self.configuration.custody_profile

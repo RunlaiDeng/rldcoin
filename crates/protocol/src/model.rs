@@ -124,7 +124,7 @@ impl Limits {
     }
 }
 record!(ProofProfile {native_image:Id  =>  0,controller_image:Id  =>  1,control_root:Id  =>  2,verifier_parameters:Id  =>  3,backend:String  =>  4});
-record!(Currency {bootstrap:Id  =>  0,roots:u32  =>  1,slots:u32  =>  2,reward:Amount  =>  3,atoms:Amount  =>  4,cap:Amount  =>  5,proof:ProofProfile  =>  6,limits:Limits  =>  7,succession:Id  =>  8,work_profile:Id  =>  9,encoding:String  =>  10,bootstrap_validators:Vec<Id> => 11,network:String => 12});
+record!(Currency {bootstrap:Id  =>  0,roots:u32  =>  1,slots:u32  =>  2,reward:Amount  =>  3,atoms:Amount  =>  4,cap:Amount  =>  5,proof:ProofProfile  =>  6,limits:Limits  =>  7,succession:Id  =>  8,work_profile:Id  =>  9,encoding:String  =>  10,bootstrap_validators:Vec<Id> => 11,network:String => 12,issuance_start:u64 => 13});
 impl Currency {
     pub fn id(&self) -> Id {
         Id::digest(&crate::codec::encode(&(
@@ -152,7 +152,8 @@ impl Currency {
             "unbound proof programs"
         );
         ensure!(
-            self.work_profile == crate::work::profile_id(),
+            self.work_profile == crate::work::profile_id()
+                && (1_767_225_600..=253_402_300_799).contains(&self.issuance_start),
             "work profile"
         );
         ensure!(
@@ -182,6 +183,21 @@ impl DomainIdentity {
 record!(Validator {identity:Id  =>  0,native_root:Id  =>  1,controller_root:Id  =>  2});
 record!(FeePolicy {service_owner:Owner => 0,archive_owner:Owner => 1,archive_custodians:Owner => 2,minimum_service:Amount => 3,minimum_archive:Amount => 4,minimum_work_author:Amount => 5});
 impl FeePolicy {
+    pub fn validate_for(&self, currency: &Currency) -> Result<()> {
+        self.validate()?;
+        if currency.network == "monetary" {
+            let total = self
+                .minimum_archive
+                .try_add(self.minimum_service)?
+                .try_add(self.minimum_work_author)?;
+            ensure!(
+                total.0 > 3 && total.0 < crate::REWARD,
+                "explicit monetary fees must leave change from a single reward"
+            );
+        }
+        Ok(())
+    }
+
     pub fn id(&self, c: Id) -> Id {
         hash("RLD-FEE-POLICY", c, self)
     }
@@ -261,7 +277,7 @@ record!(MintEvidence {record:MintRecord  =>  0,certified:Option<Certified>  =>  
 record!(Grant {id:Id  =>  0,root:u32  =>  1,lo:u32  =>  2,hi:u32  =>  3,home:Id  =>  4,creation:Id  =>  5,cover:Id  =>  6});
 record!(Segment {grant:Id  =>  0,lo:u32  =>  1,hi:u32  =>  2,cursor:u32  =>  3,mint_anchor:Id  =>  4});
 record!(Range {grant:Id  =>  0,root:u32  =>  1,lo:u32  =>  2,hi:u32  =>  3,cover:Id  =>  4});
-record!(Work {grant:Id  =>  0,slot:u32  =>  1,home:Id  =>  2,anchor:Id  =>  3,payout:Owner  =>  4,cover:Id  =>  5,nonce:Id  =>  6,signature:Signature  =>  7});
+record!(Work {grant:Id  =>  0,slot:u32  =>  1,home:Id  =>  2,anchor:Id  =>  3,payout:Owner  =>  4,cover:Id  =>  5,nonce:Id  =>  6,signature:Signature  =>  7,mint_time:u64 => 8,challenge:Id => 9});
 record!(PlacementWork {range:Range  =>  0,source:Id  =>  1,destination:Id  =>  2,coupon:Id  =>  3,claimant:Owner  =>  4,nonce:Id  =>  5,authorization:Authorization  =>  6});
 record!(Coupon {family:Id  =>  0,index:u32  =>  1,source:Id  =>  2,destination:Id  =>  3,recipient:Owner  =>  4,kind:u8  =>  5,max_amount:Amount  =>  6,max_slots:u32  =>  7,roots:Vec<u32>  =>  8,covers:Vec<Id>  =>  9,use_policy:Owner  =>  10,source_family:FamilyRule  =>  11,fees:FeeSchedule  =>  12,cancel_policy:Owner  =>  13,recovery_policy:Owner  =>  14,proof:ProofProfile  =>  15,limits:Limits  =>  16,source_fee_policy:FeePolicy => 17,source_sponsor:Id => 18,destination_fee_policy:FeePolicy => 19,close_policy:Owner => 20});
 pub fn is_public_policy(policy: &Owner) -> bool {

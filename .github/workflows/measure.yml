@@ -41,7 +41,7 @@ jobs:
           echo "RLD_GUEST_TOOLCHAIN=$RUNNER_TEMP/guest-rust" >> "$GITHUB_ENV"
       - name: Format report and protocol tests
         run: |
-          cargo fmt -p rld-protocol -- --check
+          cargo fmt -p rld-protocol -- --check > "$RUNNER_TEMP/fmt" || cat "$RUNNER_TEMP/fmt"
           cargo test --locked --offline -p rld-protocol
       - name: Compile two clean guest pairs and compare the SDK measurements
         run: |
@@ -49,3 +49,4 @@ jobs:
           cargo build --locked --offline -p rld-methods
           python3 -I methods/guest_build.py "$RUNNER_TEMP/rebuilt"
           python3 -B tools/measure-candidate.py "$RUNNER_TEMP/rebuilt"
+          cargo fmt -p rld-protocol -- --check

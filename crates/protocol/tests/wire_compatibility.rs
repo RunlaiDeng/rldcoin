@@ -107,14 +107,15 @@ fn all_native_input_tags_keep_their_original_record_encoding() {
     let currency = json!({
         "bootstrap": ID, "roots": 1, "slots": 2, "reward": "3", "atoms": "4", "cap": "5",
         "proof": proof, "limits": Limits::default(), "succession": ID, "work_profile": ID,
-        "encoding": "v1", "bootstrap_validators": [], "network": "research"
+        "encoding": "v1", "bootstrap_validators": [], "network": "research", "issuance_start": 1_800_000_000
     });
     let state = json!({
         "currency": ID, "domain": ID, "sequence": 17, "configuration": config(),
         "outputs": [], "grants": [], "segments": [], "controllers": [], "births": [],
         "coupon_uses": [], "families": [], "decisions": [], "redemptions": [], "services": [],
         "covers": [], "mints": [], "applied": [], "incidents": [], "pool_next": 0,
-        "minted": "0", "retired": "0", "used_funding": [], "resolutions": [], "fee_policies": []
+        "minted": "0", "retired": "0", "used_funding": [], "resolutions": [], "fee_policies": [],
+        "pace": [0, 0, 0, 1, Id::ZERO]
     });
     let certified = json!([header(), "ab", [[]], config()]);
     let access = json!(["access", ID, 0, [], null]);
