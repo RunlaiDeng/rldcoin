@@ -125,9 +125,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
+    #[tokio::test]
     #[ignore = "requires a matching real succinct empty-index receipt and witness"]
-    fn recheck_public_mint_receipt() -> Result<()> {
+    async fn recheck_public_mint_receipt() -> Result<()> {
         use rld_protocol::mints::index;
         let dir = PathBuf::from(std::env::var_os("RLD_PUBLIC_MINT_SAMPLE").context("sample")?);
         let bytes = read_bounded(&dir.join("witness.cbor"), CAP)?;
@@ -165,6 +165,39 @@ mod tests {
         job.journal[0] ^= 1;
         assert_ne!(fingerprint(&job), original);
         assert!(job.verify(&receipt).is_err());
+        job.journal[0] ^= 1;
+        if let Some(prover) = std::env::var_os("RLD_SAMPLE_PROVER") {
+            // Use an empty, dedicated test directory, never an operator's pool.
+            let shared = dir.join("shared");
+            let configured = std::env::var_os("RLD_SHARED_RECEIPTS");
+            ensure!(configured.as_deref() == Some(shared.as_os_str()));
+            ensure!(fs::read_dir(&shared)?.next().is_none());
+            Slot::open(&shared, original)?.store_verified(&receipt)?;
+            let job = Arc::new(job);
+            for _ in 0..2 {
+                let home = Temp::new();
+                let workspace = Arc::new(Workspace {
+                    root: home.0.clone(),
+                    capacity: default_bytes(),
+                    active: Mutex::new(BTreeSet::new()),
+                    _lock: File::create(home.0.join("LOCK"))?,
+                });
+                let start = Instant::now();
+                let result = execute(
+                    job.clone(),
+                    Path::new(&prover),
+                    workspace,
+                    Duration::from_secs(1),
+                )
+                .await?;
+                println!("workspace_reuse_us={}", start.elapsed().as_micros());
+                assert_eq!(result, receipt);
+                let path = home.0.join(format!("native-{}.receipt.cbor", job.id));
+                assert_eq!(fs::read(path)?, encode(&receipt));
+                // Lock + witness + locally verified receipt. No proof attempt.
+                assert_eq!(fs::read_dir(&home.0)?.count(), 3);
+            }
+        }
         Ok(())
     }
 }

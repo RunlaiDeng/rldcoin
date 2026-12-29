@@ -1,0 +1,86 @@
+"""Build or check an isolated, zero-balance V5 stack. Linux, no mining or payments."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import check_admission
+import check_tls
+import stage
+
+
+def run(root, binaries, validators):
+    source = root / "source"
+    digest = stage.stage(source)
+    vm = source / "tools/research-vm"
+    work = root / "ledger"
+    if binaries is None:
+        subprocess.run(["cargo", "build", "--release", "--locked", "-p", "rld",
+                        "--bin", "rld"], cwd=source, check=True,
+                       env=dict(os.environ, CARGO_TARGET_DIR=str(root / "target")))
+        binaries = root / "target/release"
+    binary = binaries / "rld"
+    common = ["--work", str(work), "--bin-dir", str(binaries)]
+    python = [sys.executable, "-I", "-B"]
+
+    def step(name, *args):
+        start = time.monotonic()
+        data = json.loads(subprocess.check_output([*python, vm / "genesis.py", name, *common,
+                                                   *args], timeout=1500))
+        return data, round(time.monotonic() - start, 3)
+
+    manifest, elapsed = step("prepare", "--validators", str(validators), "--full-replay")
+    if (manifest["inventory_keys"] != validators * 131072 or manifest["source_digest"] != digest
+            or manifest["full_replay"] is not True):
+        raise ValueError("unexpected inventory")
+    interop = check_admission.verify(work, binary)
+    admission, _ = step("prove")
+    initial, _ = step("init")
+    if (admission["status"] != "FULL_INVENTORY_VERIFIED"
+            or initial["backend"] != stage.BACKEND or initial["network"] != "research"
+            or initial["height"] != 0 or initial["issued_RLD"] != "0"):
+        raise ValueError("unexpected initial state")
+
+    command = [*python, vm / "network.py"]
+    with subprocess.Popen([*command, "run", *common], stdout=subprocess.DEVNULL) as supervisor:
+        try:
+            end = time.monotonic() + 300
+            while not (work / "endpoints.json").exists():
+                if supervisor.poll() is not None or time.monotonic() >= end:
+                    raise RuntimeError("network startup failed")
+                time.sleep(0.5)
+            tls = check_tls.probe(binary, work)
+            status = json.loads(subprocess.check_output([*command, "status", "--work", work],
+                                                        timeout=30))
+            if (not status["synchronized"] or len(status["nodes"]) != validators + 1
+                    or status["currency"] != initial["currency"]
+                    or any(row["height"] != 0 for row in status["nodes"].values())):
+                raise ValueError("unsynchronized nodes")
+        finally:
+            if supervisor.poll() is None:
+                supervisor.terminate()
+                supervisor.wait(timeout=60)
+    return dict(backend=stage.BACKEND, source_digest=digest, validators=validators,
+                synchronized_nodes=len(status["nodes"]), height=0, issued_RLD="0",
+                inventory_keys=manifest["inventory_keys"], witness_bytes=manifest["witness_bytes"],
+                prepare_wall_seconds=elapsed, inventory_check_seconds=admission["elapsed_seconds"],
+                tls=tls, **interop)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin-dir", type=Path, help="directory containing an already built V5 rld")
+    parser.add_argument("--validators", type=int, choices=[1, 4], default=4)
+    args = parser.parse_args()
+    if sys.platform != "linux":
+        sys.exit("Linux required")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="rld-v5-") as folder:
+        print(json.dumps(run(Path(folder), args.bin_dir.resolve() if args.bin_dir else None,
+                             args.validators), indent=2))
