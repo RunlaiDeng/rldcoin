@@ -44,6 +44,42 @@ class PrivateWorkspace(unittest.TestCase):
             with self.assertRaises(genesis.Failure):
                 genesis.native_command('p', 'i', 'o', argparse.Namespace(segment_po2=value), {})
 
+    def test_measurement_is_bound_to_the_inventory_and_cannot_publish(self):
+        self.work.mkdir(mode=0o700)
+        lab = genesis.Lab(self.bin, self.work)
+        witness = self.work / 'admission.cbor'
+        genesis.write_new(witness, b'input')
+        record = dict(validators=1, inventory_keys=131072, currency='a' * 64, domain='b' * 64,
+                      source_digest=lab.pin['source_digest'], sha256={witness.name: genesis.digest(witness)})
+        limits = argparse.Namespace(scratch_parent=None, segment_po2=19)
+        stats = dict(status='ADMISSION_EXECUTED_ONLY', proof_generated=False, validators=1,
+                     inventory_keys=131072, witness_sha256=genesis.digest(witness), journal_sha256='f' * 64,
+                     image=lab.pin['proof_profile']['native_image'], segment_limit_po2=19,
+                     segment_po2_counts={'19': 2, '17': 1}, segments=3, user_cycles=1100000,
+                     padded_cycles=1179648, execution_ms=1)
+        with patch.object(lab, 'resume', return_value=record), patch.object(genesis, 'measure') as run:
+            lab.select_backend(True)
+            with self.assertRaises(genesis.Failure):
+                lab.measure_admission(limits)
+            run.assert_not_called()
+            lab.select_backend(False)
+            run.return_value = stats
+            measured = lab.measure_admission(limits)
+            self.assertEqual(run.call_args.args[0], [lab.prover, 'measure-admission', '--input',
+                                                     witness, '--segment-po2', '19'])
+            self.assertFalse(measured['admission_verified'])
+            self.assertFalse(measured['proof_generated'])
+            self.assertEqual(measured['padded_cycles'], 1179648)
+            for bad in (dict(proof_generated=True), dict(status='ADMISSION_VERIFIED'),
+                        dict(witness_sha256='b' * 64), dict(image='a' * 64), dict(inventory_keys=1),
+                        dict(segment_limit_po2=20), dict(segment_po2_counts={'55': 1}),
+                        dict(user_cycles=2000000), dict(padded_cycles=1), dict(segments=1)):
+                run.return_value = dict(stats, **bad)
+                with self.assertRaises(genesis.Failure):
+                    lab.measure_admission(limits)
+        self.assertFalse((self.work / 'receipt.cbor').exists())
+        self.assertFalse((self.work / 'genesis.json').exists())
+
     def test_measurement_does_not_follow_linked_directories(self):
         outside = self.root / 'other'
         outside.mkdir()

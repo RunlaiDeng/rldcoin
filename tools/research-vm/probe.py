@@ -69,6 +69,7 @@ def probe(lab, limits):
                             'Native probe receipt size mismatch')
             report.update(image=result['image'], receipt_bytes=size,
                           receipt_sha256=genesis.digest(output))
+            genesis.record_proof_stats(result, report)
         report['status'] = 'EMPTY_MINT_INDEX_VERIFIED'
         return report
     finally:

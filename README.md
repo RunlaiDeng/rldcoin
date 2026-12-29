@@ -37,8 +37,8 @@ history is preserved; no legacy ledger or key migration is supported.
 The [v2 report](docs/roadmap/evidence/PROVER_REPRODUCIBILITY_V2.zh-CN.md) covers the earlier Linux builds. For v4, use the [current program binding](spec/EXECUTABLE_PROFILE.json) and the [two-host verification workflow](.github/workflows/measure.yml). The macOS check imports the canonical Linux guests.
 
 Build the canonical guest programs on Linux x86_64. The Rust host uses
-1.98.0, the RISC Zero SDK uses 3.0.6, and the guest compiler is the verified
-Linux Rust 1.88.0 distribution. Install Python 3.11+, CMake, a C++ toolchain
+1.98.0, the RISC Zero SDK uses 3.2.0, and the guest compiler is the verified
+Linux Rust 1.88.0 distribution. Install Git, Python 3.11+, CMake, a C++ toolchain
 and the guest compiler. The [workflow](.github/workflows/build.yml) downloads
 the official archive, checks its exact size and SHA-256 and sets
 `RLD_GUEST_TOOLCHAIN` to the extracted directory containing `bin/rustc`.
@@ -47,7 +47,7 @@ The default is `~/.risc0/toolchains/v1.88.0-rust-x86_64-unknown-linux-gnu`.
 ```sh
 cargo fetch --locked
 cargo fetch --locked --manifest-path methods/guest/Cargo.toml
-# Set RECURSION_SRC_PATH to the verified archive as shown in the workflow.
+python3 -I -B tools/check-recursion.py
 cargo build --release --workspace --locked
 ./target/release/rld profile --prover "$PWD/target/release/rld-prover"
 python3 -I tools/pin-executable-profile.py
@@ -56,7 +56,10 @@ python3 -I tools/pin-executable-profile.py
 The two locked workspaces have different dependency graphs. The guest
 compiler runs with a private, fresh work directory at a fixed physical path,
 a clean environment and an offline Cargo cache populated only from verified
-archives. It needs about 2 GiB of space on an executable `/tmp` filesystem.
+archives and exact Git trees. The 4.2.0 recursion packages include their own
+programs. The guest pins RISC Zero's curve25519-dalek and crypto-bigint
+precompiles by commit, while the host retains its independent implementation.
+It needs about 2 GiB of space on an executable `/tmp` filesystem.
 Concurrent builds serialize at this step. Existing work directories are
 never reused. The locked SDK library packs the guest and compatibility
 kernel and computes each image ID directly from the combined bytes.
@@ -83,6 +86,11 @@ as an independent guest compilation.
 ### Versioned program binding
 
 The active [v4 candidate](spec/EXECUTABLE_PROFILE.json) has a new source and program binding.
+The [prior v4 profile](spec/history/EXECUTABLE_PROFILE_2026-12-29-replay.json)
+and [cost comparison](spec/history/EXECUTABLE_PROFILE_2026-12-29-meter.json) used
+3.0.6. They are historical benchmarks only. The upstream
+[3.2.0 release](https://github.com/risc0/risc0/releases/tag/v3.2.0) requires
+fresh receipts. The verifier accepts only the new pinned succinct profile for monetary domains.
 The [v3 record](spec/history/EXECUTABLE_PROFILE_2026-12-28-v3.json) preserves the former denomination.
 The [December 26 v2 record](spec/history/EXECUTABLE_PROFILE_2026-12-26.json) belongs to the previous revision.
 The [October 2026 profile](spec/history/EXECUTABLE_PROFILE_2026-10-20.json)

@@ -155,7 +155,7 @@ impl Currency {
         );
         ensure!(
             self.encoding == crate::ENCODING
-                && (self.proof.backend == "risc0-zkvm-3.0.6-succinct" || self.full_replay())
+                && (self.proof.backend == "risc0-zkvm-3.2.0-succinct" || self.full_replay())
                 && self.proof.native_image != Id::ZERO
                 && self.proof.controller_image != Id::ZERO
                 && self.proof.control_root != Id::ZERO

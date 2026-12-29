@@ -2,35 +2,35 @@
   "format": "RLD-EXECUTABLE-PROFILE-2",
   "guest_artifacts": {
     "controller": {
-      "program_bytes": 1253012,
-      "program_sha256": "15b4a3df20a86ca561e2b41dc7b58bca2bcd79715600adf42a1f41da7a406c1a",
-      "user_bytes": 1220588,
-      "user_sha256": "4f20cc44723a8212d4f1f5c0f4a3c10733cb98c4cb9ce2fa66bc8723eb2a8b81"
+      "program_bytes": 1252976,
+      "program_sha256": "87887c44939377fe0ba5f3fdf0a73c411de9833a762c166e265fb6321c556ad7",
+      "user_bytes": 1220552,
+      "user_sha256": "c32118ecbb1d0d36c5e267385af1727f66243fe58c60659dfa60669f64af2f34"
     },
     "kernel_sha256": "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921",
     "native": {
-      "program_bytes": 3440052,
-      "program_sha256": "74dc764648e640aa1371cd1fb9702cbfa492d9d6c8c66361c999d6498cd9a2c3",
-      "user_bytes": 3407628,
-      "user_sha256": "3e870a42a213909faf074e4d6a9cc3dcf95cc920f432d5e6fdbbba8464950adb"
+      "program_bytes": 3439924,
+      "program_sha256": "22ff59f91f23e72dffe6a85b281568861d935445952ff5c52a397a9b75782973",
+      "user_bytes": 3407500,
+      "user_sha256": "311c45dbdc23713ed9f0a7977109537472dd43b0ffdfd48e97d068ef0b1262b6"
     }
   },
   "proof_profile": {
-    "backend": "risc0-zkvm-3.0.6-succinct",
-    "control_root": "a54dc85ac99f851c92d7c96d7318af41dbe7c0194edfcc37eb4d422a998c1f56",
-    "controller_image": "b48338e178ce020aa7c399df903fba05bce4ad93e8f50868e017246ca1dc3bac",
-    "native_image": "cfb8ed41ba28998663cffca9aa4041b2676ea8e1212a2c96252c98f0d425b282",
-    "verifier_parameters": "ece5e9b8ae2cd6ea6b1827b464ff0348f9a7f4decd269c0087fdfd75098da013"
+    "backend": "risc0-zkvm-3.2.0-succinct",
+    "control_root": "361e9e5b78c94f38bce5bb51b4c8c0464ade2e6b1a57500bb857a33443d0d775",
+    "controller_image": "914e00caaabf9d7acc9ba91c9eb88748c3e84d9360eca0173a12fafa9981a936",
+    "native_image": "e549f692fa4be5a60fbb7d201de2d1f33a4054c725ee9b7ae7f8a1fee981e0de",
+    "verifier_parameters": "d6f799c1857ba2e9471f6eaae59ddea2e2763c2cc9489429ae4ef10b073dd5c2"
   },
-  "source_digest": "38dacd0053fdabe68050fa7da9ba41d9d6217eda192303afd866f9997aa4a00e",
+  "source_digest": "d13cff026de8f0c64991df83dbc4c095f5d7631c65fd8e80ffef2fe2ddd352ce",
   "source_files": [
     {
       "path": "Cargo.lock",
-      "sha256": "e757b3c85ad932012876da165979447c5f50098121f5cc40fb5e7e5f922d6f52"
+      "sha256": "d80554baca40719bd1e43f54964127005eaf2e3712716efd0beaaef3b6644122"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "1bebe75fb10e58e9f5e58bdee82e29b7e507e5ec394825b368a6580af4ef196b"
+      "sha256": "d97c5459a9825ab4c7f10f8019b2158f057b641c1647963d1765ed0112f6d72b"
     },
     {
       "path": "crates/protocol/Cargo.toml",
@@ -82,7 +82,7 @@
     },
     {
       "path": "crates/protocol/src/model.rs",
-      "sha256": "63523d9c22f2d15d0dcccbf0ac8a4fbb3838e3c0f773f590b22cd0d0f00fbec1"
+      "sha256": "19dff06c3f7452a5a519b4d06f9b583dda61c9d05822386d32a441fec6112004"
     },
     {
       "path": "crates/protocol/src/mutable.rs",
@@ -106,7 +106,7 @@
     },
     {
       "path": "crates/protocol/src/proof.rs",
-      "sha256": "cc48135061090351fac516aefa565c3535b8912a4e2be471a90869e86f40e2bd"
+      "sha256": "42cb1981a93a9df0546315318a254b5d99810d53fc5f161d93567515f66701ea"
     },
     {
       "path": "crates/protocol/src/replay.rs",
@@ -138,7 +138,7 @@
     },
     {
       "path": "methods/Cargo.toml",
-      "sha256": "723e2a2a331da1365a35f06a282a8a84f8d8c40e1cfce4618fab40fe55f83986"
+      "sha256": "460cd106dc09c418b07532c54de2694e73c46e1b70c09688faf02e02346ba4d4"
     },
     {
       "path": "methods/binding.rs",
@@ -150,11 +150,11 @@
     },
     {
       "path": "methods/guest/Cargo.lock",
-      "sha256": "e222f30177734849172042cf86c0d3ca26f7da45d173b7d4de6b2851c6f4ed05"
+      "sha256": "35e1418a1e380ccdfd3813fa7e47caed9cfb0c75596e3195de16a58badc20246"
     },
     {
       "path": "methods/guest/Cargo.toml",
-      "sha256": "7cb9e14a266ca27bc9fb8259b6ed3b0efbb521538adc0c4242ceaeb0862b3751"
+      "sha256": "8d4c2b30b8f15d47a968f8a45b9576038cb2654071eb752c0a3b499c408869d9"
     },
     {
       "path": "methods/guest/src/bin/controller.rs",
@@ -166,7 +166,7 @@
     },
     {
       "path": "methods/guest_build.py",
-      "sha256": "b1145fff640785030073d9966936670800752006571e09034ef30428e10450db"
+      "sha256": "8f5d323d44580ff71d276d6dbf1ad713a539f778c1fad4204e413a7b52090a4f"
     },
     {
       "path": "methods/src/lib.rs",

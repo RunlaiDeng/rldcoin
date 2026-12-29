@@ -1,4 +1,4 @@
-"""Prepare, prove and initialize a disposable, local Linux research domain.
+"""Prepare, measure, prove and initialize a disposable local Linux research domain.
 
 Use a new private --work outside Git. Its shared test password sits NEXT TO its
 temporary vaults so local processes can restart. Never use it for real assets.
@@ -254,6 +254,47 @@ class Lab:
                  str(private_file(receipt)), '--identity-signature', 'owner.sig.json',
                  *attestations, '--output', str(genesis))
 
+    def measure_admission(self, limits):
+        """Execute the pinned guest without retaining segments or publishing a receipt."""
+        record = self.resume(proving=True)
+        require(not self.full_replay, 'Measurement requires the succinct profile')
+        parent = scratch_directory(limits.scratch_parent or self.work)
+        attempt = 'cycles-' + secrets.token_hex(8)
+        report = dict(attempt=attempt, status='FAILED', proof_generated=False,
+                      admission_verified=False, network='research', currency=record['currency'],
+                      domain=record['domain'], source_digest=record['source_digest'])
+        try:
+            with tempfile.TemporaryDirectory(dir=parent, prefix='cycles-') as scratch:
+                witness = self.work / 'admission.cbor'
+                cmd = [self.prover, 'measure-admission', '--input', witness]
+                if limits.segment_po2 is not None:
+                    cmd.extend(['--segment-po2', str(limits.segment_po2)])
+                env = dict(self.env, HOME=scratch, TMPDIR=scratch)
+                data = measure(cmd, env, Path(scratch), limits, report)
+                require(data['status'] == 'ADMISSION_EXECUTED_ONLY' and data['proof_generated'] is False
+                        and data['image'] == self.pin['proof_profile']['native_image']
+                        and data['witness_sha256'] == record['sha256']['admission.cbor'] == digest(witness)
+                        and data['validators'] == record['validators']
+                        and data['inventory_keys'] == record['inventory_keys'] == 131072 * record['validators']
+                        and data['segment_limit_po2'] == limits.segment_po2,
+                        'Execution did not match the requested inventory and image')
+                counts = data['segment_po2_counts']
+                require(isinstance(counts, dict) and counts
+                        and all(k in {str(i) for i in range(1, (limits.segment_po2 or 32) + 1)}
+                                and type(n) is int and n > 0 for k, n in counts.items())
+                        and sum(counts.values()) == data['segments']
+                        and sum(n << int(k) for k, n in counts.items()) == data['padded_cycles']
+                        and 0 < data['user_cycles'] <= data['padded_cycles'],
+                        'Invalid execution statistics')
+                report['journal_sha256'] = identifier(data['journal_sha256'])
+                for key in ('image', 'witness_sha256', 'validators', 'inventory_keys', 'segment_limit_po2',
+                            'segment_po2_counts', 'segments', 'user_cycles', 'padded_cycles', 'execution_ms'):
+                    report[key] = data[key]
+            report['status'] = 'ADMISSION_EXECUTED_ONLY'
+            return report
+        finally:
+            save(self.work / (attempt + '.json'), report)
+
     def prove(self, limits):
         receipt = self.work / 'receipt.cbor'
         require(not os.path.lexists(receipt), 'Receipt already present')
@@ -296,6 +337,7 @@ class Lab:
                     require(details['unconditional_verified'] is True
                             and details['image'] == self.pin['proof_profile']['native_image']
                             and details['receipt_bytes'] > 0, 'Prover did not attest the expected image')
+                    record_proof_stats(details, report)
                 self.assemble(record, output, temp / 'checked-genesis.json')
                 report['receipt_sha256'] = publish_receipt(output, receipt)
                 report['receipt_bytes'] = details['receipt_bytes']
@@ -377,6 +419,13 @@ def usage(pid, temp):
     return rss, size, count
 
 
+def record_proof_stats(details, report):
+    # Older prover hosts with identical guest images may omit statistics.
+    fields = ('segments', 'user_cycles', 'paging_cycles', 'reserved_cycles', 'total_cycles')
+    if all(type(details.get(k)) is int and details[k] >= 0 for k in fields):
+        report['proof_stats'] = {k: details[k] for k in fields}
+
+
 def measure(cmd, env, temp, limits, report):
     """Bound one local native invocation. No partial result may leave temp."""
     def restrict_process():
@@ -406,7 +455,8 @@ def measure(cmd, env, temp, limits, report):
                 report['peak_temp_bytes'] = max(report['peak_temp_bytes'], size)
                 now = time.monotonic()
                 if limits.progress_seconds and now >= next_update:
-                    print(json.dumps(dict(status='PROVING', elapsed_seconds=round(now - start, 2),
+                    stage = 'MEASURING' if 'measure-admission' in cmd else 'PROVING'
+                    print(json.dumps(dict(status=stage, elapsed_seconds=round(now - start, 2),
                                           rss_kib=rss // 1024, temp_bytes=size, bincode_files=count,
                                           disk_free_bytes=shutil.disk_usage(temp).free)),
                           file=sys.stderr, flush=True)
@@ -454,7 +504,7 @@ def nonnegative(value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['prepare', 'prove', 'init'])
+    parser.add_argument('stage', choices=['prepare', 'measure', 'prove', 'init'])
     parser.add_argument('--bin-dir', type=Path, required=True, help='Trusted local Linux binaries')
     parser.add_argument('--work', type=Path, required=True, help='Private local directory outside Git')
     parser.add_argument('--validators', type=int, choices=[1, 4], help='prepare only, default 4')
@@ -470,12 +520,12 @@ def main(argv=None):
                             help='Proof limit, 0 disables. RSS and temp are sampled, address per process')
     segment_option(parser)
     args = parser.parse_args(argv)
-    require(args.stage == 'prove' or args.segment_po2 is None, '--segment-po2 applies only to prove')
+    measuring = args.stage in ('measure', 'prove')
+    require(measuring or args.segment_po2 is None, '--segment-po2 applies only to measure and prove')
     require(sys.platform.startswith('linux'), 'Linux host required')
     require(args.stage == 'prepare' or args.validators is None, '--validators applies only to prepare')
     require(args.stage == 'prepare' or not args.full_replay, '--full-replay applies only to prepare')
-    require(args.stage == 'prove' or args.scratch_parent is None,
-            '--scratch-parent applies only to prove')
+    require(measuring or args.scratch_parent is None, '--scratch-parent applies only to measure and prove')
     binaries = args.bin_dir.resolve(strict=True)
     require(not args.work.is_symlink(), 'Refusing a linked work directory')
     work = args.work.resolve()
@@ -493,6 +543,8 @@ def main(argv=None):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.stage == 'prepare':
             return lab.prepare(args.validators or 4, args.full_replay)
+        if args.stage == 'measure':
+            return lab.measure_admission(args)
         if args.stage == 'prove':
             return lab.prove(args)
         return lab.initialize()

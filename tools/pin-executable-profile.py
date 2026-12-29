@@ -9,6 +9,8 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / "spec/EXECUTABLE_PROFILE.json"
 HISTORY = ROOT / "spec/history/EXECUTABLE_PROFILE_2026-10-20.json"
+V4_METER = ROOT / "spec/history/EXECUTABLE_PROFILE_2026-12-29-meter.json"
+V4_METER_SHA = "cdc21b0e660750fc5987050449cd54dca6a569ee084d27e58490d62c9c643835"
 V4_REPLAY = ROOT / "spec/history/EXECUTABLE_PROFILE_2026-12-29-replay.json"
 V4_REPLAY_SHA = "ae09cb5bcb369699222ff11bc861e9312d92c71b2dd9c2386020c153d18a9930"
 V4 = ROOT / "spec/history/EXECUTABLE_PROFILE_2026-12-29-v4.json"
@@ -59,6 +61,8 @@ def observe(prover, second):
     require(hashlib.sha256(V4.read_bytes()).hexdigest() == V4_SHA, "historical v4 changed")
     require(hashlib.sha256(V4_REPLAY.read_bytes()).hexdigest() == V4_REPLAY_SHA,
             "historical v4 replay profile changed")
+    require(hashlib.sha256(V4_METER.read_bytes()).hexdigest() == V4_METER_SHA,
+            "historical 3.0.6 cost profile changed")
     binding = run("binding")
     require(binding["format"] == "RLD-EXECUTABLE-PROFILE-2", "unknown binding format")
     source, files = inventory()
@@ -66,7 +70,15 @@ def observe(prover, second):
             "stale prover or incomplete source inventory")
     measured = run("profile")
     require(binding["proof_profile"] == measured, "embedded/runtime profiles differ")
-    original = json.loads(history)["proof_profile"]
+    # Observed independently with the locked 3.2.0 SDK. Earlier control
+    # roots and receipts are incompatible and retained for history only.
+    original = {
+        "backend": "risc0-zkvm-3.2.0-succinct",
+        "control_root": "361e9e5b78c94f38bce5bb51b4c8c0464ade2e6b1a57500bb857a33443d0d775",
+        "verifier_parameters": "d6f799c1857ba2e9471f6eaae59ddea2e2763c2cc9489429ae4ef10b073dd5c2",
+        "native_image": None,
+        "controller_image": None,
+    }
     require(set(measured) == set(original), "unexpected proof fields")
     for key in ("backend", "control_root", "verifier_parameters"):
         require(measured[key] == original[key], f"unreviewed change to {key}")
@@ -106,7 +118,7 @@ def main():
     try:
         binding = observe(args.prover, args.second)
         if args.candidate:
-            require(args.candidate.resolve() not in (PIN, HISTORY, V2, V3, V4, V4_REPLAY), "cannot overwrite profiles")
+            require(args.candidate.resolve() not in (PIN, HISTORY, V2, V3, V4, V4_REPLAY, V4_METER), "cannot overwrite profiles")
             with args.candidate.open("x", encoding="utf-8") as output:
                 json.dump(binding, output, indent=2)
                 output.write("\n")

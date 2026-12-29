@@ -85,10 +85,22 @@ python3 -I -B "$VM/genesis.py" prove "${limits[@]}"
 python3 -I -B "$VM/genesis.py" init --work "$WORK" --bin-dir "$BIN"
 ```
 
+### 先测量完整库存
+
+在压缩证明模式的 `prepare` 后，可以独立运行以下命令。直接测量使用原始见证和同一个原生程序。宿主另行执行准入校验，两侧输出逐字节一致才会报告成功。
+
+```bash
+python3 -I -B "$VM/genesis.py" measure --work "$WORK" --bin-dir "$BIN" --scratch-parent "$SCRATCH" \
+  --segment-po2 19 --timeout 3600 --max-rss-mib 6000 --max-temp-mib 10000 --progress-seconds 30
+```
+
+`cycles-*.json` 中的 `user_cycles` 是程序执行周期，`padded_cycles` 是各段按实际大小补齐后的周期之和。分段统计和每段大小可用于比较相同输入规模与相同分段上限下的证明负担。测量阶段不保存分段轨迹，不生成回执，不能作为创世输入。实际证明要重新执行程序，生成各段的证明并压缩。成功时 `proof_stats` 记录证明器报告的周期和段数。旧版回执不适用于 3.2.0，切换程序后需重新准备研究域。
+
 ### 核对结果
 
 | 标记 | 已完成的验证 |
 | --- | --- |
+| `ADMISSION_EXECUTED_ONLY` | 完整库存的程序执行与宿主一致，尚未生成证明。 |
 | `EMPTY_MINT_INDEX_VERIFIED` | 空索引的原生程序、证明和公开执行结果通过验证。该回执随即销毁，不能用于创世。 |
 | `FULL_INVENTORY_VERIFIED` | 研究网全量重放完成库存和组装校验，保留完整见证以及承诺。 |
 | `ADMISSION_VERIFIED` | 完整库存通过准入证明。证明器核对程序与执行结果，原生 CLI 重新组装并验证创世材料。 |

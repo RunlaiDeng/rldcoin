@@ -108,7 +108,7 @@ hardware-backed forward security. Copies of old encrypted vaults can invalidate
 erasure assumptions. Those properties require independent custody work.
 
 Monetary networks and the default research profile accept only pinned real
-RISC Zero 3.0.6 succinct receipts. The host checks
+RISC Zero 3.2.0 succinct receipts. The host checks
 receipt type, exact image, control/verifier parameters and exact journal. Receipt
 verification requires a successful unconditional claim. The guest verifies
 recursive assumptions; the prover must resolve every assumption before the

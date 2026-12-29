@@ -42,7 +42,7 @@ impl Verifier<'_> {
     }
     pub fn receipt(&self, image: Id, journal: &[u8], seal: &Blob) -> Result<()> {
         ensure!(
-            self.currency.proof.backend == "risc0-zkvm-3.0.6-succinct",
+            self.currency.proof.backend == "risc0-zkvm-3.2.0-succinct",
             "succinct proof backend required"
         );
         let (root, params) = default_parameters();

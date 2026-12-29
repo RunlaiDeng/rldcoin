@@ -271,7 +271,7 @@ async fn historic_programs_are_rejected_without_touching_the_descriptor() {
     let before = fs::read(&path).unwrap();
     let output = fixture.check("http://127.0.0.1:18443", &[]).await;
     assert!(!output.status.success() && output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("currency program binding differs"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unbound proof programs"));
     assert_eq!(fs::read(path).unwrap(), before);
 }
 

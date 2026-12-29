@@ -86,25 +86,14 @@ jobs:
         with:
           name: reviewed-guest-pair-${{ github.sha }}
           path: ${{ runner.temp }}/reviewed
-      - name: Fetch and verify the pinned recursion archive
-        shell: bash
+      - name: Select the reviewed guest pair
         run: |
-          set -euo pipefail
-          revision=8c215e2f4ccdd935f0517bf05d90f1ae032840a9
-          sha256=744b999f0a35b3c86753311c7efb2a0054be21727095cf105af6ee7d3f4d8849
-          archive="$RUNNER_TEMP/recursion_zkr.zip"
-          curl --fail --show-error --silent --location --retry 2 \
-            --connect-timeout 15 --max-time 180 --max-filesize 59768781 \
-            --proto '=https' --proto-redir '=https' --output "$archive" \
-            "https://media.githubusercontent.com/media/risc0/risc0/$revision/risc0/circuit/recursion/src/recursion_zkr.zip"
-          test "$(wc -c < "$archive")" -eq 59768781
-          printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
-          echo "RECURSION_SRC_PATH=$archive" >> "$GITHUB_ENV"
           echo "RLD_GUEST_ELF_DIR=$RUNNER_TEMP/reviewed" >> "$GITHUB_ENV"
       - name: Assemble and compare on macOS using the canonical Linux guests
         run: |
           set -euo pipefail
           cargo fetch --locked
+          python3 -I -B tools/check-recursion.py
           if ! xcrun --sdk macosx metal --version >/dev/null 2>&1; then
             xcodebuild -downloadComponent MetalToolchain
           fi

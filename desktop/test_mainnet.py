@@ -38,7 +38,7 @@ class MainnetProfileTests(unittest.TestCase):
         self.genesis = self.source / 'genesis.json'
         self.cert = self.source / 'node.pem'
         self.cert.write_bytes(b'-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----\n')
-        self.host = dict(source_digest=SOURCE, proof_profile={'backend': 'risc0-zkvm-3.0.6-succinct'})
+        self.host = dict(source_digest=SOURCE, proof_profile={'backend': 'risc0-zkvm-3.2.0-succinct'})
         self.descriptor = dict(CURRENT, network='monetary', bootstrap=DOMAIN, proof=self.host['proof_profile'])
         self.currency.write_text(json.dumps(self.descriptor))
         self.genesis.write_text(json.dumps(dict(configuration={'initial_anchor': ANCHOR})))
