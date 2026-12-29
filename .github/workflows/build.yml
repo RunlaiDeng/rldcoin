@@ -6,6 +6,23 @@ on:
 permissions:
   contents: read
 jobs:
+  v5-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise the research ML-DSA inventory and authorization tests
+        run: |
+          set -euo pipefail
+          python3 -m pip install --only-binary=:all: -r tools/v5/requirements.txt
+          python3 -B -m unittest discover -s tools/v5
+          python3 -B tools/v5/fixture.py "$RUNNER_TEMP/pools" --validators 4
+          python3 -B tools/v5/fixture_check.py "$RUNNER_TEMP/pools"
   host:
     runs-on: ubuntu-latest
     steps:
@@ -127,6 +144,8 @@ jobs:
           python3 -I -B tools/research-vm/payments.py --help
           ./target/release/rld wallet remote-draft --help
           ./target/release/rld mine --help | grep -- '--stop-after-submit'
+      - name: Verify the opt-in V5 dispatcher with the pinned Linux CLI
+        run: RLD_TEST_BIN_DIR=target/release python3 -B -m unittest discover -s tools/v5 -p test_worker.py
       - name: Save the Linux test bundle without wallets or node state
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

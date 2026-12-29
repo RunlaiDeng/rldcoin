@@ -1,0 +1,39 @@
+{
+  "status": "HOST_INVENTORY_ONLY",
+  "proof_generated": false,
+  "python": "3.12.16",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "cpus": 4,
+  "cryptography": "50.0.0",
+  "openssl": "OpenSSL 4.0.1 9 Jun 2026",
+  "validators": 1,
+  "pool_keys": 131072,
+  "pool_bytes": 255852544,
+  "shard_bytes": 7995392,
+  "parallel_workers": 4,
+  "rss_sample_ms": 20,
+  "runs": [
+    {
+      "mode": "flat",
+      "seconds": 5.313445959,
+      "roster_sha256": "7a63dba3b57cabe5e9626dea801344ffd7ff7d1f71ec557b758cb113a517b9f6",
+      "sampled_sum_rss_bytes": 299261952
+    },
+    {
+      "mode": "parallel",
+      "seconds": 1.699529918,
+      "roster_sha256": "7a63dba3b57cabe5e9626dea801344ffd7ff7d1f71ec557b758cb113a517b9f6",
+      "commitment": "0f715ce3a27ebc9e1a70fd1bf0e625f36bf603a91c9668ca43fa99e6bba68960",
+      "cache_hits": 0,
+      "sampled_sum_rss_bytes": 135311360
+    },
+    {
+      "mode": "reuse",
+      "seconds": 0.75838276,
+      "roster_sha256": "7a63dba3b57cabe5e9626dea801344ffd7ff7d1f71ec557b758cb113a517b9f6",
+      "commitment": "0f715ce3a27ebc9e1a70fd1bf0e625f36bf603a91c9668ca43fa99e6bba68960",
+      "cache_hits": 32,
+      "sampled_sum_rss_bytes": 128606208
+    }
+  ]
+}

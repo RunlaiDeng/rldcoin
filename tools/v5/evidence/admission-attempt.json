@@ -1,0 +1,29 @@
+{
+  "admission_sha256": "eca242246e82514aa476ab19a7bfacfa9f0b0f52a723010d8f3cb38f31791d07",
+  "elapsed_seconds": 300.217,
+  "exit_code": null,
+  "initialized": false,
+  "max_address_mib": 0,
+  "max_rss_mib": 5000,
+  "max_temp_mib": 3072,
+  "network": "research",
+  "peak_bincode_files": 9500,
+  "peak_rss_kib": 127024,
+  "peak_temp_bytes": 583499776,
+  "segment_po2": 19,
+  "source_digest": "d13cff026de8f0c64991df83dbc4c095f5d7631c65fd8e80ffef2fe2ddd352ce",
+  "status": "TIMEOUT",
+  "termination_signal": 9,
+  "timeout_seconds": 300,
+  "affinity": [
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "proof_generated": false,
+  "admission_verified": false,
+  "validators": 1,
+  "inventory_keys": 131072
+}

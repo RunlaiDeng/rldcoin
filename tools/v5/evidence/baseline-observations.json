@@ -1,0 +1,124 @@
+{
+  "scope": "one-validator Ed25519 admission, execution only, partially concurrent, non-comparable timing",
+  "platform": "Linux x86_64 AMD EPYC 9V74",
+  "visible_logical_cpus": 9,
+  "system_memory_kib": 10206448,
+  "timeout_seconds": 300,
+  "max_rss_mib": 4096,
+  "max_temp_mib": 1536,
+  "segment_limit_po2": 19,
+  "proof_cost_measured": false,
+  "observations": [
+    {
+      "version": "3.0.6",
+      "cli_revision": "60d0d078ae621075abba5fbbdeb9cd8e7d965ad8",
+      "reader_revision": "2c5a3fc7d7e72c4e3b3da3224b936655d8d8619f",
+      "cli_sha256": "9e386e2490c64c3b41e7db9c8e70f99ef71e6d4cbb0414dc9eee0ac2a92e4bbe",
+      "reader_sha256": "7552acff2feafca7cd3d38fc2a13f83d411c57f43b6db1653849204a346bf609",
+      "image": "5cfd0efb9ca3b80ed420904f44adb7d7fb7baa0865df8035eb9921aaad14dda5",
+      "source_digest": "a3aa1cb219232d17c9f5d07d83cd57e1f2b41efce43dbed9f15adb45d38f772e",
+      "witness_bytes": 4457352,
+      "witness_sha256": "a2453a4b090a9b2ebea12e5add48781431dfa06d985e5ea9cf1d518f73e1f95a",
+      "validators": 1,
+      "inventory_keys": 131072,
+      "proof_generated": false,
+      "admission_verified": false,
+      "rayon_num_threads": null,
+      "status": "TIMEOUT",
+      "elapsed_seconds": 300.099,
+      "peak_rss_kib": 100688,
+      "peak_temp_bytes": 0,
+      "termination_signal": 9
+    },
+    {
+      "version": "3.2.0",
+      "cli_revision": "68adc953891734c720fc123720c914e65a96e4f3",
+      "reader_revision": "68adc953891734c720fc123720c914e65a96e4f3",
+      "cli_sha256": "1e96c53d100b318ba0334a99509cb76ec7e5389ae3c2eb66a2f4a341386a2c86",
+      "reader_sha256": "38d359ccab8668b1bb66b55f16eb1576543e40872f7202ab306c499b219ddda8",
+      "image": "e549f692fa4be5a60fbb7d201de2d1f33a4054c725ee9b7ae7f8a1fee981e0de",
+      "source_digest": "d13cff026de8f0c64991df83dbc4c095f5d7631c65fd8e80ffef2fe2ddd352ce",
+      "witness_bytes": 4457352,
+      "witness_sha256": "eca242246e82514aa476ab19a7bfacfa9f0b0f52a723010d8f3cb38f31791d07",
+      "validators": 1,
+      "inventory_keys": 131072,
+      "proof_generated": false,
+      "admission_verified": false,
+      "meter_sha256": "66bbb53dcdaf3dbbb2fa960611cb530f194f559e5b87aa555723f7c07d4e1f3b",
+      "rayon_num_threads": 9,
+      "progress_samples": [
+        {
+          "elapsed_seconds": 20.05,
+          "rss_kib": 92932,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 40.16,
+          "rss_kib": 92956,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 60.17,
+          "rss_kib": 93000,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 80.25,
+          "rss_kib": 93004,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 100.28,
+          "rss_kib": 93024,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 120.28,
+          "rss_kib": 93036,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 140.48,
+          "rss_kib": 90312,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 160.54,
+          "rss_kib": 90332,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 180.57,
+          "rss_kib": 90344,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 200.61,
+          "rss_kib": 107620,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 220.8,
+          "rss_kib": 126404,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 240.83,
+          "rss_kib": 126428,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 260.95,
+          "rss_kib": 126432,
+          "temp_bytes": 0
+        },
+        {
+          "elapsed_seconds": 281.1,
+          "rss_kib": 126644,
+          "temp_bytes": 0
+        }
+      ],
+      "status": "TIMEOUT"
+    }
+  ]
+}
