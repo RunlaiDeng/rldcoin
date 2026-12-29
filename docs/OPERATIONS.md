@@ -75,10 +75,13 @@ same public configuration checks without wallet arguments or mining, use:
 
 ```sh
 rld mine-check --node https://node.example --currency currency.json \
-  --tls-certificate node.pem --tls-pin "$APPROVED_NODE_PIN"
+  --tls-certificate node.pem --tls-pin "$APPROVED_NODE_PIN" --expected-domain "$DOMAIN_ID"
 ```
 
-Use your actual approved endpoint, descriptor, certificate and pin. The JSON
+Use the approved endpoint, descriptor, certificate, pin and nonzero domain ID.
+The CLI option `--expected-domain` pins the domain across all work pages. The
+desktop requires it on both `mine-check` and `mine`, and checks the domain
+again on certified balance snapshots. The JSON
 report identifies the descriptor's currency and network, worker count, round
 interval and minimum worker memory (not total process memory). Success means
 only that the local inputs are consistent with this executable. It does not
@@ -98,8 +101,8 @@ same root. These checks do not establish that the node has the latest state.
 Workers rotate through the available
 frontiers in fresh node replies, even with a single worker. Disappearing
 frontiers are not reused. With current nodes the miner sizes each read-only
-work page to its worker count and follows the server continuation; older
-nodes still work with the original response. A matching queue acknowledgement
+work page to its worker count and follows the server continuation. An unpaged
+reply must still use the v3 tuple. Earlier network formats are incompatible. A matching queue acknowledgement
 is not an earned reward: certified native inclusion consumes the slot and
 creates the fixed reward.
 A missing or inconsistent submission reply leaves the outcome unconfirmed;
@@ -132,7 +135,7 @@ sponsorship and native inclusion; work alone moves no slots.
 `rld draft` operates on an exclusively opened, fully replayed local store and a
 JSON construction request. `crates/cli/src/builder.rs` defines the strict request
 schema. Friendly builders support local payment, prepared payment, prepared
-claim, service funding and funded family construction. The simple payment
+claim, service funding, prepaid archive settlement and funded family construction. The simple payment
 builder conserves one exact cover; an explicit `native_command` request supports
 the full mixed-cover/signed-lift protocol. Amounts are decimal atomic strings.
 Friendly drafts reject an input cover already marked quarantined in the
@@ -142,6 +145,15 @@ return fee independently against both the coupon limit and the escrow amount
 fee policy and existing service ID before creating a draft. Drafting never signs, reserves
 inputs, or certifies future spendability. Do not rebase a reviewed ticket's
 nonce, fees, recipient, range or expiry context while collecting owner signatures.
+
+For an earned archive payout, use a draft request with `kind` set to
+`settle_archive` and `service` set to the exact archive reserve ID. Verify the
+underlying storage delivery, outstanding obligations, horizon and independent
+approvals first. Both owner and custodian policies must authorize the same
+bytes. The entire current balance goes to that custodian in one output. No
+new fee reserve is created. Ordinary service contracts still require fees.
+The protocol can verify authorization and amounts. Operators must retain the
+evidence of performance and account for the cost of processing this settlement.
 
 `rld wallet sign` appends one actual owner's authorization to the exact operation.
 It rejects a draft above the native 64-owner-group limit and can add signatures

@@ -25,6 +25,10 @@ class Unavailable(Exception):
     """Only fixed user-facing messages may leave the adapter."""
 
 
+class MissingProfile(Unavailable):
+    """An intentionally offline package has no network profile."""
+
+
 def require(ok, message='软件包校验失败，请使用完整的测试版。'):
     if not ok:
         raise Unavailable(message)
@@ -35,10 +39,22 @@ def sha256(path):
         return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
+def check_windows_volume(root, drive_type=None):
+    message = 'Windows 钱包需要本机固定磁盘。当前本地应用数据目录位于网络、可移动或未知磁盘。'
+    require(root.is_absolute() and re.fullmatch(r'[A-Za-z]:', root.drive), message)
+    if drive_type is None:
+        import ctypes
+        drive_type = ctypes.windll.kernel32.GetDriveTypeW
+        drive_type.argtypes = [ctypes.c_wchar_p]
+        drive_type.restype = ctypes.c_uint
+    require(drive_type(root.anchor) == 3, message)
+
+
 def profile_dir(currency):
     require(re.fullmatch(HEXDIGEST, currency))
     if sys.platform == 'win32':
-        root = Path(os.environ['LOCALAPPDATA'])
+        root = Path(os.environ.get('LOCALAPPDATA', ''))
+        check_windows_volume(root)
     elif sys.platform == 'darwin':
         root = Path.home() / 'Library' / 'Application Support'
     else:
@@ -142,6 +158,7 @@ class Wallet:
 class Checkpoint:
     height: int
     amount: int
+    domain: str
 
     @property
     def rld(self):
@@ -149,17 +166,20 @@ class Checkpoint:
         return f'{whole}.{rest:024d}'.rstrip('0').rstrip('.')
 
     @classmethod
-    def read(cls, raw, currency, previous=None):
+    def read(cls, raw, currency, domain, previous=None):
         obj = parse_object(raw)
         height, amount = obj.get('height'), obj.get('spendable_atomic')
         note = '余额暂未核实，请稍后重试。'
+        require(re.fullmatch(HEXDIGEST, domain) and obj.get('domain') == domain,
+                '账户所属域与软件包不匹配，已拒绝此余额。')
         require(obj.get('currency') == currency and type(height) is int
                 and 0 <= height < 2**64 and obj.get('prepared_escrow_excluded') is True
                 and isinstance(obj.get('outputs'), list) and isinstance(amount, str)
                 and re.fullmatch(r'0|[1-9][0-9]{0,31}', amount)
                 and int(amount) <= 21_000_000 * ATOMS, note)
-        result = cls(height, int(amount))
-        require(previous is None or result == previous or result.height > previous.height,
+        result = cls(height, int(amount), domain)
+        require(previous is None or result == previous or
+                (result.domain == previous.domain and result.height > previous.height),
                 '检查点倒退或冲突，当前余额未知。')
         return result
 
@@ -170,20 +190,21 @@ class Bundle:
     currency: str
     api: tuple[str, ...]
     node: str
+    domain: str
 
     @classmethod
     def inspect(cls, root, sealed_files):
         # The file inventory is embedded at build time, never loaded from user settings.
         if not sealed_files:
-            raise Unavailable('开发预览没有网络配置，无法开始挖矿。')
+            raise MissingProfile('开发预览没有网络配置，无法开始挖矿。')
         require(set(sealed_files) in ({CLI_NAME}, PROFILE_FILES | {CLI_NAME}))
         for name, expected in sealed_files.items():
             path = root / name
             require(path.is_file() and not path.is_symlink() and sha256(path) == expected)
         if len(sealed_files) == 1:
-            raise Unavailable('此版本未附测试网络配置，挖矿和钱包均未启用。')
+            raise MissingProfile('此版本未附测试网络配置，挖矿和钱包均未启用。')
         manifest = parse_object((root / 'research.json').read_bytes())
-        require(set(manifest) == {'node', 'currency', 'tls_pin'} and
+        require(set(manifest) == {'node', 'currency', 'domain', 'tls_pin'} and
                 all(isinstance(v, str) for v in manifest.values()))
         node = manifest['node']
         parts = urlsplit(node)
@@ -192,16 +213,18 @@ class Bundle:
                 and all(33 <= ord(c) <= 126 and c not in '\\?#' for c in node)
                 and (parts.port is None or 1 <= parts.port <= 65535)
                 and re.fullmatch(HEXDIGEST, manifest['tls_pin'])
+                and re.fullmatch(HEXDIGEST, manifest['domain'])
                 and re.fullmatch(HEXDIGEST, manifest['currency']))
         api = ('--node', node, '--currency', str(root / 'currency.json'),
                '--tls-certificate', str(root / 'node.pem'), '--tls-pin', manifest['tls_pin'])
-        return cls((str(root / CLI_NAME),), manifest['currency'], api, node)
+        return cls((str(root / CLI_NAME),), manifest['currency'], api, node, manifest['domain'])
 
     def check(self, workers=1):
         require(type(workers) is int and 1 <= workers <= MAX_THREADS, 'CPU 线程数超出范围。')
-        args = [*self.api, '--threads', str(workers)]
+        args = [*self.api, '--threads', str(workers), '--expected-domain', self.domain]
         obj = parse_object(run_cli([*self.cli, 'mine-check', *args]))
         require(obj.get('network') == 'research' and obj.get('currency') == self.currency
+                and obj.get('expected_domain') == self.domain
                 and obj.get('status') == 'configuration_checked_offline'
                 and type(obj.get('threads')) is int and obj['threads'] == workers
                 and obj.get('minimum_worker_memory_mib') == workers * 64
@@ -213,7 +236,7 @@ class Bundle:
         require(re.fullmatch(HEXDIGEST, public))
         raw = run_cli([*self.cli, 'wallet', 'remote-balance', *self.api,
                        '--public-key', public], timeout=100)
-        return Checkpoint.read(raw, self.currency, previous)
+        return Checkpoint.read(raw, self.currency, self.domain, previous)
 
 
 def work_rate(line):

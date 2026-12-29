@@ -255,6 +255,7 @@ async fn mine_check_needs_no_wallet_and_makes_no_connection() {
             actual,
             json!({
                 "status": "configuration_checked_offline",
+                "expected_domain": null,
                 "currency": fixture.currency.id(),
                 "network": "research",
                 "threads": workers,

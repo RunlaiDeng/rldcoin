@@ -1,8 +1,13 @@
 name: Measure candidate execution profile
 on:
   push:
-    branches: [release/earth-readiness-v3]
-    paths: ['crates/protocol/src/**', 'methods/**', '.github/workflows/measure.yml']
+    branches: ['verify/reproducible-*']
+  workflow_dispatch:
+    inputs:
+      verify_macos:
+        description: 'Check the active profile and build a second host using the verified pair'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -41,7 +46,7 @@ jobs:
           echo "RLD_GUEST_TOOLCHAIN=$RUNNER_TEMP/guest-rust" >> "$GITHUB_ENV"
       - name: Format report and protocol tests
         run: |
-          cargo fmt -p rld-protocol -- --check > "$RUNNER_TEMP/fmt" || cat "$RUNNER_TEMP/fmt"
+          cargo fmt -p rld-protocol -- --check
           cargo test --locked --offline -p rld-protocol
       - name: Compile two clean guest pairs and compare the SDK measurements
         run: |
@@ -49,4 +54,61 @@ jobs:
           cargo build --locked --offline -p rld-methods
           python3 -I methods/guest_build.py "$RUNNER_TEMP/rebuilt"
           python3 -B tools/measure-candidate.py "$RUNNER_TEMP/rebuilt"
-          cargo fmt -p rld-protocol -- --check
+      - name: Stage only a reviewed pair for a second host
+        if: inputs.verify_macos || startsWith(github.ref, 'refs/heads/verify/reproducible-')
+        run: python3 -B tools/measure-candidate.py "$RUNNER_TEMP/rebuilt" --check
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.verify_macos || startsWith(github.ref, 'refs/heads/verify/reproducible-')
+        with:
+          name: reviewed-guest-pair-${{ github.sha }}
+          path: ${{ runner.temp }}/rebuilt
+          if-no-files-found: error
+          retention-days: 7
+  secondary:
+    if: inputs.verify_macos || startsWith(github.ref, 'refs/heads/verify/reproducible-')
+    needs: candidate
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+          components: rustfmt, clippy
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: reviewed-guest-pair-${{ github.sha }}
+          path: ${{ runner.temp }}/reviewed
+      - name: Fetch and verify the pinned recursion archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=8c215e2f4ccdd935f0517bf05d90f1ae032840a9
+          sha256=744b999f0a35b3c86753311c7efb2a0054be21727095cf105af6ee7d3f4d8849
+          archive="$RUNNER_TEMP/recursion_zkr.zip"
+          curl --fail --show-error --silent --location --retry 2 \
+            --connect-timeout 15 --max-time 180 --max-filesize 59768781 \
+            --proto '=https' --proto-redir '=https' --output "$archive" \
+            "https://media.githubusercontent.com/media/risc0/risc0/$revision/risc0/circuit/recursion/src/recursion_zkr.zip"
+          test "$(wc -c < "$archive")" -eq 59768781
+          printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+          echo "RECURSION_SRC_PATH=$archive" >> "$GITHUB_ENV"
+          echo "RLD_GUEST_ELF_DIR=$RUNNER_TEMP/reviewed" >> "$GITHUB_ENV"
+      - name: Assemble and compare on macOS using the canonical Linux guests
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          if ! xcrun -sdk macosx metal -v >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          ./tools/build-macos.sh build --release --locked --offline --workspace
+          ./target/release/rld profile --prover "$PWD/target/release/rld-prover"
+          python3 -I tools/pin-executable-profile.py --second "$RLD_GUEST_ELF_DIR"
+          git diff --exit-code HEAD -- Cargo.lock methods/guest/Cargo.lock spec

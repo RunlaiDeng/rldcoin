@@ -50,6 +50,9 @@ pub enum Request {
         work: PlacementWork,
         inventories: Vec<PublicInventory>,
     },
+    SettleArchive {
+        service: Id,
+    },
     FundService {
         inputs: Vec<Id>,
         cover: Id,
@@ -456,6 +459,31 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
                 work,
                 keys: leaves(s, &inventories)?,
                 material: Blob(encode(&material)),
+            }
+        }
+        Request::SettleArchive { service } => {
+            let reserve = s.services.get(service)?.context("archive reserve missing")?;
+            ensure!(
+                reserve.family == Id::ZERO
+                    && reserve.beneficiary == s.domain
+                    && sum(&reserve.balance)?.0 > 0,
+                "funded local archive reserve required"
+            );
+            validate_owner(&reserve.owner, "archive owner")?;
+            validate_owner(&reserve.custodians, "archive custodians")?;
+            for part in &reserve.balance {
+                ensure!(
+                    !cover_quarantined(s, part.cover)?,
+                    "archive balance is quarantined"
+                );
+            }
+            Command::PayService {
+                service,
+                payouts: vec![Allocation {
+                    owner: reserve.custodians.clone(),
+                    components: reserve.balance.clone(),
+                }],
+                fees: vec![],
             }
         }
         Request::FundService {

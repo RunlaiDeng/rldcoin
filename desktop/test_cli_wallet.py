@@ -19,7 +19,8 @@ def check_descriptor(command, wallet, data, pub, endpoint):
     identity = str(base / 'identity.json')
     profile = base / 'proof.json'
     descriptor = str(base / 'currency.json')
-    run_cli([*command, 'domain', 'identity', *wallet.args, '--output', identity], data)
+    domain = run_cli([*command, 'domain', 'identity', *wallet.args, '--output', identity],
+                     data).decode('ascii').strip()
     host = json.loads(run_cli([*command, 'profile']))
     profile.write_text(json.dumps(host['proof_profile']), encoding='utf-8')
     currency = run_cli([
@@ -27,7 +28,7 @@ def check_descriptor(command, wallet, data, pub, endpoint):
         '--bootstrap-validator', pub, '--proof-profile', str(profile),
         '--network', 'research', '--issuance-start', '1893456000', '--output', descriptor,
     ]).decode('ascii').strip()
-    bundle = Bundle(command, currency, ('--node', endpoint, '--currency', descriptor), endpoint)
+    bundle = Bundle(command, currency, ('--node', endpoint, '--currency', descriptor), endpoint, domain)
     bundle.check()
     return bundle
 
@@ -148,7 +149,7 @@ def check_no_work(command, wallet, data, pub):
             check_frontend(bundle, wallet, data)
             if not server.seen.is_set():
                 raise RuntimeError('The desktop did not request work from the fixture.')
-            args = [*command, 'mine', *bundle.api, *wallet.args, '--stop-on-stdin-eof']
+            args = [*command, 'mine', *bundle.check(), *wallet.args, '--stop-on-stdin-eof']
             for parent_exit in (False, True):
                 server.seen.clear()
                 check_pipe(args, wallet.folder, data, parent_exit)

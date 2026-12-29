@@ -396,3 +396,203 @@ fn synthetic_state(alice: &Owner) -> Result<(Currency, State, Owner, Id, Id, Id)
 
 #[path = "payment_restart_research.rs"]
 mod payment_restart_research;
+
+#[test]
+fn prepaid_archive_settlement_requires_both_policies_and_drains_once() -> Result<()> {
+    let temp = TemporaryWallets::new()?;
+    let wallet = |name: &str| -> Result<(Vault, Owner)> {
+        let path = temp.0.join(name);
+        let head = temp.0.join(format!("{name}.head"));
+        let password = b"disposable archive settlement fixture";
+        let key = Vault::create_wallet(&path, &head, password)?;
+        let owner = Owner {
+            threshold: 1,
+            keys: vec![key],
+        };
+        Ok((Vault::open(&path, &head, password)?, owner))
+    };
+    let (payer_wallet, payer) = wallet("payer")?;
+    let (custody_wallet, custodian) = wallet("custodian")?;
+    assert_ne!(payer, custodian);
+    let (currency, mut initial, sink, cover, mint, input) = synthetic_state(&payer)?;
+    let c = initial.currency;
+    let d = initial.domain;
+    // The shared fixture's sink is a public key only. Install two independent
+    // wallet policies before any payment creates a reserve in this test.
+    initial.configuration.fee_policy.archive_owner = payer.clone();
+    initial.configuration.fee_policy.archive_custodians = custodian.clone();
+    initial.configuration.validate()?;
+    let policy = initial.configuration.fee_policy.clone();
+    initial.fee_policies.insert(policy.clone())?;
+    initial.invariants()?;
+    let execute = |state: &State, previous, op| {
+        state.execute_batch(
+            &currency,
+            previous,
+            &Batch {
+                operations: vec![op],
+            },
+        )
+    };
+    let sign_both = |mut op: Operation| -> Result<Operation> {
+        let mut other = op.clone();
+        add_signature(&mut op, payer.clone(), &payer_wallet)?;
+        add_signature(&mut other, custodian.clone(), &custody_wallet)?;
+        crate::ensure_wallet_authorization_capacity(&op, Some(&custodian))?;
+        op.authorizations.append(&mut other.authorizations);
+        Ok(op)
+    };
+    let costs = Fees {
+        mint_event: mint,
+        service: Amount(1),
+        work_author: Amount(1),
+        archive: Amount(5),
+        archive_horizon: 1,
+    };
+    let previous = Id([201; 32]);
+    let nonce = Id([202; 32]);
+    let mut payment = build(
+        &initial,
+        nonce,
+        Request::LocalPayment {
+            inputs: vec![input],
+            cover,
+            recipient: sink.clone(),
+            amount: Amount(20),
+            change: payer.clone(),
+            fees: costs.clone(),
+        },
+    )?;
+    add_signature(&mut payment, payer.clone(), &payer_wallet)?;
+    let (locked, header) = execute(&initial, previous, payment)?;
+    let service = hash("RLD-ARCHIVE-RESERVE", c, &(d, nonce));
+    let reserve = locked.services.get(service)?.context("missing reserve")?;
+    assert_eq!(reserve.owner, payer);
+    assert_eq!(reserve.custodians, custodian);
+    assert_eq!(reserve.family, Id::ZERO);
+    assert_eq!(sum(&reserve.balance)?, Amount(5));
+    let payout = |n| allocation(custodian.clone(), cover, Amount(n));
+    let draft = build(&locked, Id([203; 32]), Request::SettleArchive { service })?;
+    assert_eq!(
+        draft.command,
+        Command::PayService {
+            service,
+            payouts: vec![payout(5)],
+            fees: vec![],
+        }
+    );
+    let signed = sign_both(draft.clone())?;
+    for missing in 0..2 {
+        let mut partial = signed.clone();
+        partial.authorizations.remove(missing);
+        assert!(
+            execute(&locked, header.id(), partial)
+                .unwrap_err()
+                .to_string()
+                .contains("missing owner authorization")
+        );
+    }
+    // Re-sign each different intent, so a stale signature cannot explain rejection.
+    for payouts in [
+        vec![payout(0)],
+        vec![payout(4)],
+        vec![payout(6)],
+        vec![payout(2), payout(3)],
+        vec![allocation(payer.clone(), cover, Amount(5))],
+    ] {
+        let mut invalid = draft.clone();
+        invalid.command = Command::PayService {
+            service,
+            payouts,
+            fees: vec![],
+        };
+        assert!(execute(&locked, header.id(), sign_both(invalid)?).is_err());
+    }
+
+    let (paid, paid_header) = execute(&locked, header.id(), signed.clone())?;
+    let output = hash("RLD-OUTPUT-ID", c, &(signed.id(), 0u32));
+    let credit = paid.outputs.get(output)?.context("missing archive payout")?;
+    assert_eq!(credit.owner, custodian);
+    assert_eq!(credit.components, reserve.balance);
+    assert_eq!(paid.outputs.len(), locked.outputs.len() + 1);
+    assert_eq!(paid.services.len(), locked.services.len());
+    assert!(paid.services.get(service)?.unwrap().balance.is_empty());
+    assert_eq!(paid.minted, initial.minted);
+    assert_eq!(paid.retired, initial.retired);
+    assert_eq!(
+        balance_report(&paid, custodian.keys[0])?["spendable_atomic"],
+        "5"
+    );
+    assert_eq!(
+        balance_report(&paid, sink.keys[0])?["spendable_atomic"],
+        "21"
+    );
+    assert_eq!(
+        balance_report(&paid, payer.keys[0])?["spendable_atomic"],
+        (currency.reward.0 - 26).to_string()
+    );
+    let (replay, _) = execute(&paid, paid_header.id(), signed)?;
+    for name in ["outputs", "services", "applied"] {
+        assert_eq!(replay.collection(name)?, paid.collection(name)?);
+    }
+    let mut repeat = draft.clone();
+    repeat.nonce = Id([204; 32]);
+    assert!(build(&paid, repeat.nonce, Request::SettleArchive { service }).is_err());
+    assert!(execute(&paid, paid_header.id(), sign_both(repeat)?).is_err());
+
+    // Start a separate ordinary service from the original synthetic state.
+    // Joint signatures cannot remove its fees. Its normal paid path still works.
+    let mut funding = build(
+        &initial,
+        Id([205; 32]),
+        Request::FundService {
+            inputs: vec![input],
+            cover,
+            change: payer.clone(),
+            owner: payer.clone(),
+            beneficiary: d,
+            family: Id([206; 32]),
+            amount: Amount(5),
+            capacity: 1,
+            renewal_payer: payer.clone(),
+            custodians: custodian.clone(),
+            horizon: 1,
+            fee_policy: policy.id(c),
+        },
+    )?;
+    let Command::FundService { service, .. } = &funding.command else {
+        unreachable!()
+    };
+    let ordinary = service.id;
+    add_signature(&mut funding, payer.clone(), &payer_wallet)?;
+    let (funded, funded_header) = execute(&initial, previous, funding)?;
+    let mut withdrawal = draft;
+    withdrawal.nonce = Id([207; 32]);
+    let request = Request::SettleArchive { service: ordinary };
+    assert!(build(&funded, withdrawal.nonce, request).is_err());
+    withdrawal.command = Command::PayService {
+        service: ordinary,
+        payouts: vec![payout(5)],
+        fees: vec![],
+    };
+    let free = sign_both(withdrawal.clone())?;
+    assert!(execute(&funded, funded_header.id(), free).is_err());
+    let charges = Fees {
+        archive: Amount(1),
+        ..costs
+    };
+    withdrawal.command = Command::PayService {
+        service: ordinary,
+        payouts: vec![payout(2)],
+        fees: fees(&funded, withdrawal.nonce, cover, &charges, &policy)?,
+    };
+    add_signature(&mut withdrawal, custodian.clone(), &custody_wallet)?;
+    let (normal, _) = execute(&funded, funded_header.id(), withdrawal)?;
+    assert!(normal.services.get(ordinary)?.unwrap().balance.is_empty());
+    assert_eq!(normal.services.len(), funded.services.len() + 1);
+    assert_eq!(
+        balance_report(&normal, custodian.keys[0])?["spendable_atomic"],
+        "2"
+    );
+    Ok(())
+}

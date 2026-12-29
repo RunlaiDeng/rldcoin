@@ -584,6 +584,9 @@ struct MiningConfig {
     /// Independently authenticated currency descriptor JSON
     #[arg(long)]
     currency: PathBuf,
+    /// Require this domain ID on every work page before spending CPU
+    #[arg(long, value_parser = Id::parse)]
+    expected_domain: Option<Id>,
     /// CPU workers, 1-64; at least 64 MiB per worker plus process overhead
     #[arg(long, default_value_t = 1)]
     threads: usize,
@@ -2058,6 +2061,7 @@ fn balance_report(state: &rld_protocol::state::State, key: Id) -> Result<serde_j
     }
     Ok(serde_json::json!({
         "currency": state.currency,
+        "domain": state.domain,
         "height": state.sequence,
         "spendable_atomic": owned,
         "threshold_shared_atomic": shared,
@@ -2150,6 +2154,7 @@ struct MiningWorkRequest {
 
 #[derive(Default)]
 struct MiningPager {
+    expected_domain: Option<Id>,
     pace: work::MintPace,
     started: bool,
     enabled: bool,
@@ -2361,6 +2366,10 @@ async fn wait_mining_work(
                     page,
                     domain,
                 } => {
+                    ensure!(
+                        pager.expected_domain.is_none_or(|id| id == domain),
+                        "miner domain mismatch"
+                    );
                     pager.pace = pace;
                     let switched_domain = page.is_some()
                         && request.after.is_some()
@@ -2550,6 +2559,10 @@ fn checked_mining_config(args: &MiningConfig) -> Result<(reqwest::Client, Curren
         (1..=60).contains(&args.refresh_seconds),
         "miner --refresh-seconds must be in 1..=60"
     );
+    ensure!(
+        args.expected_domain != Some(Id::ZERO),
+        "expected a nonzero mining domain"
+    );
     // Validate the endpoint and optional pin/certificate before asking for a
     // password or opening a wallet. Constructing a client makes no request.
     let client = client(&args.api).context("invalid miner node endpoint or TLS configuration")?;
@@ -2566,6 +2579,7 @@ fn mine_check(config: &MiningConfig) -> Result<()> {
             "status": "configuration_checked_offline",
             "currency": currency.id(),
             "network": currency.network,
+            "expected_domain": config.expected_domain,
             "threads": config.threads,
             "refresh_seconds": config.refresh_seconds,
             "minimum_worker_memory_mib": 64 * config.threads,
@@ -2622,7 +2636,10 @@ async fn mine(args: MineArgs) -> Result<()> {
     let submit_url = format!("{base}/v1/submit");
     let refresh = Duration::from_secs(args.config.refresh_seconds);
     let mut after = None;
-    let mut pager = MiningPager::default();
+    let mut pager = MiningPager {
+        expected_domain: args.config.expected_domain,
+        ..MiningPager::default()
+    };
     loop {
         let mut tasks = wait_mining_work(
             &client,

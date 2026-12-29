@@ -25,7 +25,9 @@ signed installers, network availability and real payouts are not established.
    process. Starting again requires a new explicit action and password.
 5. **核对余额** requests a certified snapshot via `wallet remote-balance`.
    A locked session first needs the local password to identify its public key.
-   The display shows the exact spendable amount and verified height. Queued
+   The display shows the exact spendable amount for the configured domain,
+   its ID prefix and verified height. It refuses other domains, even for the
+   same currency. A snapshot is a completed read, not a persistent connection. Queued
    submissions never add money. A successful query does not identify which
    submission settled or prove the checkpoint is the newest one. Errors show
    an unknown balance. A backwards height or a conflicting amount at the same
@@ -33,7 +35,8 @@ signed installers, network availability and real payouts are not established.
 
 Wallet storage is scoped to the currency ID inside `Rldcoin/research/` under
 the current user's local app data on Windows, Application Support on macOS or
-XDG data on Linux. Use an account with a private home directory. The app
+XDG data on Linux. Windows requires a fixed local volume for LOCALAPPDATA.
+Use an account with a private home directory. The app
 does not import, export, migrate or repair keys. It passes passwords through
 the child's standard input, suppresses raw logs, clears entries and overwrites
 its mutable input buffers. Python and Tk cannot guarantee erasure of transient
@@ -78,21 +81,23 @@ and production acceptance remain separate.
 Only a maintainer preparing a reviewed test campaign supplies a profile at
 build time. Obtain the public inputs through an independently authenticated
 channel and review the intended network, issuance start, bootstrap identity,
-program binding, node address and certificate. Use a dedicated folder outside
+program binding, domain ID, node address and certificate. Use a dedicated folder outside
 the repository with exactly three public files.
 
 | Name | Content |
 | --- | --- |
 | `currency.json` | The CLI-compatible currency descriptor with `network` set to `research`. |
 | `node.pem` | The intended HTTPS node's public certificate. |
-| `research.json` | A JSON object containing `node` (HTTPS origin), `currency` (currency ID), and `tls_pin` (DER certificate SHA-256). Both IDs use 64 lowercase hexadecimal digits. |
+| `research.json` | A JSON object containing `node` (HTTPS origin), `currency` (currency ID), `domain` (expected domain ID), and `tls_pin` (DER certificate SHA-256). Both IDs and the pin use 64 lowercase hexadecimal digits. |
 
 ```sh
 python -B desktop/build_desktop.py --research-dir /path/to/reviewed-public-profile
 ```
 
 The build runs `mine-check` before packaging and again from the packaged
-self-check. Files are bound to the application at build time. A sibling CLI,
+self-check. Both `mine-check` and `mine` receive the configured
+`--expected-domain`. A balance query checks the authenticated domain
+reported by `wallet remote-balance`. Files are bound to the application at build time. A sibling CLI,
 a user-supplied environment variable or a pasted URL cannot select the node.
 The local digest checks require a trusted outer package and do not replace an
 independently verified publisher signature. Changing the research profile

@@ -72,7 +72,14 @@ pub(crate) fn publish(path: &Path, staged: &Path, bytes: &[u8]) -> Result<()> {
     drop(file);
     // SAFETY: both UTF-16 buffers are NUL-terminated, with no embedded NUL.
     // MoveFileExW borrows them only for this synchronous call.
-    if unsafe { move_file(source.as_ptr(), destination.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+    if unsafe {
+        move_file(
+            source.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
         return Err(io::Error::last_os_error().into());
     }
     ensure!(

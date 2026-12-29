@@ -3,26 +3,26 @@
   "guest_artifacts": {
     "controller": {
       "program_bytes": 1272356,
-      "program_sha256": "e1acdc99f78182b611440c0598793c853877ab5ec38c40659412f3a1da155ab3",
+      "program_sha256": "fe3a0976efe340bf8f7a40bc14cb677cfb7f5786d2deaf11c7f4d47c8e2de936",
       "user_bytes": 1239932,
-      "user_sha256": "41bc255bf962d487f35bad81c9a4b2c2dccbb4637e440c753ba792380989abcc"
+      "user_sha256": "5007869a6550a529e0f6f7ff5faaf142d9f0f592484e9871ea1284f6bacf565b"
     },
     "kernel_sha256": "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921",
     "native": {
-      "program_bytes": 3488916,
-      "program_sha256": "27a44b18424c077b1cd721cd3aa86cc52a9563d1abc0d1211301a4bde8e917ab",
-      "user_bytes": 3456492,
-      "user_sha256": "edb238c44c34bf1c54c77a0ceec8c95008ed1d50e9b2dd97d7af6d023d6650eb"
+      "program_bytes": 3489504,
+      "program_sha256": "a9489231dff739d5c332ef44e4c46cae6df3cd233339c7ab070c18015984f261",
+      "user_bytes": 3457080,
+      "user_sha256": "3ac537f3a07083d7e3065ed924321bdc1f3e5205a637cfee9482d182096b105d"
     }
   },
   "proof_profile": {
     "backend": "risc0-zkvm-3.0.6-succinct",
     "control_root": "a54dc85ac99f851c92d7c96d7318af41dbe7c0194edfcc37eb4d422a998c1f56",
     "controller_image": "34eb36248dcced49808597c3d41c6a74cf40ef94ae4fb2d75a99b3454a154220",
-    "native_image": "d0cc7395ef5d6ff99263cd4c13624e2240432691a4bdd37fda7ee9b00bfd597a",
+    "native_image": "a61a557669a041ae373615a43f1840ebd052b7ea82e209d7dc65acb250437864",
     "verifier_parameters": "ece5e9b8ae2cd6ea6b1827b464ff0348f9a7f4decd269c0087fdfd75098da013"
   },
-  "source_digest": "6b5cc946874fba9b99c3da54817903064e555456f1ab931db1142ac24ab42ce2",
+  "source_digest": "c30f6d01217e7be45398932731d810d16df0d711fb4e4f770cb53e08f490381f",
   "source_files": [
     {
       "path": "Cargo.lock",
@@ -110,7 +110,7 @@
     },
     {
       "path": "crates/protocol/src/state.rs",
-      "sha256": "c8890e4375ab94d776ffd182db3819bfebc3dbe9c3b54a670530f12dea6d3915"
+      "sha256": "a4efb640b0fc68ea6bfbf7d065a826fb965a78f7989e347b33f5b964e72ff43f"
     },
     {
       "path": "crates/protocol/src/state/wire.rs",

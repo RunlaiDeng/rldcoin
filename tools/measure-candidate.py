@@ -1,18 +1,18 @@
 """Print public guest measurements for review, without changing the active pin."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
 import re
 import runpy
 import struct
-import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 pin = runpy.run_path(str(ROOT / "tools/pin-executable-profile.py"))
 require = pin["require"]
 
 
-def measure(second):
+def measure(second, check=False):
     binding_path, = (ROOT / "target/debug/build").glob("rld-methods-*/out/binding.json")
     record = json.loads(binding_path.read_bytes())
     source, inventory = pin["inventory"]()
@@ -37,9 +37,18 @@ def measure(second):
         words, = re.findall(role.upper() + r"_ID: \[u32; 8\] = (\[.*?\]);", rust)
         images[role + "_image"] = struct.pack("<8I", *json.loads(words)).hex()
     require(images["native_image"] != images["controller_image"], "identical images")
+    if check:
+        active = json.loads(pin["PIN"].read_bytes())
+        require(record == {k: active[k] for k in record}, "source or artifact changed")
+        require(all(active["proof_profile"][k] == v for k, v in images.items()),
+                "unreviewed guest program")
     print("RLD-MEASUREMENT " + json.dumps(dict(source_digest=source,
           guest_artifacts=artifacts, images=images), sort_keys=True))
 
 
 if __name__ == "__main__":
-    measure(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("second", type=Path)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    measure(args.second, args.check)

@@ -9,13 +9,14 @@ from payload import unpack_payload
 import tkinter as tk
 from tkinter import font, messagebox, ttk
 
-from client import (Bundle, CLI_NAME, MAX_THREADS, Unavailable, Wallet, mine, passphrase,
+from client import (Bundle, CLI_NAME, MAX_THREADS, MissingProfile, Unavailable, Wallet, mine, passphrase,
                     profile_dir, require, run_cli, wipe)
 
 INK, MUTED, CANVAS, CARD = '#182543', '#51637d', '#edf2f7', '#ffffff'
 NAVY, ICE, MINT, ACCENT, RUST = '#122648', '#bbd2eb', '#72ebcf', '#006957', '#a33422'
 STATES = {
-    'scheduled': '等待发行开始',
+    'scheduled': '等待发行开始', 'setup_error': '本地检查未通过',
+    'balance_check': '正在核对域内余额',
     'checking': '正在核对软件包', 'blocked': '网络尚未配置', 'new': '创建测试钱包',
     'ready': '准备就绪', 'creating': '正在创建本地钱包', 'starting': '正在解锁钱包',
     'connecting': '正在请求任务', 'working': '正在进行 CPU 挖矿', 'waiting': '等待可用任务',
@@ -27,7 +28,7 @@ STATES = {
 @cache
 def packaged():
     if not getattr(sys, 'frozen', False):
-        raise Unavailable('开发预览没有网络配置，无法开始挖矿。')
+        raise MissingProfile('开发预览没有网络配置，无法开始挖矿。')
     from _desktop_release import SEALED, DIGEST
     # Never look on PATH or in an adjacent user-editable configuration folder.
     packaged.runtime = tempfile.TemporaryDirectory(prefix='rld-', ignore_cleanup_errors=True)
@@ -160,7 +161,7 @@ class Desktop:
         account.pack(fill='x', pady=(13, 0))
         self.refresh = ttk.Button(account, text='核对余额', style='Soft.TButton', command=self.balance)
         self.refresh.pack(side='right', anchor='n')
-        self.summary = self.label(account, '已验证可用余额    /    未查询', 13, MUTED)
+        self.summary = self.label(account, '域内可用余额    /    未查询', 13, MUTED)
         self.summary.pack(fill='x')
         self.amount = self.label(account, '—   RLD', 20, bold=True)
         self.amount.pack(fill='x', pady=(3, 5))
@@ -216,8 +217,11 @@ class Desktop:
                 require(self.inputs[0].get() == self.inputs[1].get(), '两次输入的密码不一致。')
             return passphrase(self.inputs[0].get())
         finally:
-            for entry in self.inputs:
-                entry.delete(0, 'end')
+            self.clear_inputs()
+
+    def clear_inputs(self):
+        for entry in self.inputs:
+            entry.delete(0, 'end')
 
     def post(self, kind, task, data=None):
         def execute():
@@ -259,13 +263,22 @@ class Desktop:
         if not self.has_wallet or self.refreshing:
             return
         try:
-            data = None if self.public else self.take_secret()
+            if self.public:
+                # An already identified wallet needs no password for this read.
+                # Never leave typed credentials available to a later Start click.
+                self.clear_inputs()
+                data = None
+            else:
+                data = self.take_secret()
         except Unavailable:
             self.notice.configure(text='请输入钱包密码以核对本地地址。')
             return
         public, previous = self.public, self.checkpoint
         self.refreshing = True
-        self.render()
+        if self.stop is None:
+            self.render('balance_check', '本次查询不会启动挖矿。')
+        else:
+            self.render()
 
         def read():
             key = public or self.wallet.unlock(self.bundle.cli, data)
@@ -278,14 +291,14 @@ class Desktop:
         if self.public != public:
             self.checkpoint = None
             self.amount.configure(text='—   RLD')
-            self.summary.configure(text='已验证可用余额    /    未查询')
+            self.summary.configure(text='域内可用余额    /    未查询')
         self.public = public
 
     def handle(self, kind, result):
         failed = isinstance(result, Unavailable)
         if kind == 'setup':
             if failed:
-                self.render('blocked', str(result))
+                self.render('blocked' if isinstance(result, MissingProfile) else 'setup_error', str(result))
                 return
             self.bundle, self.wallet, self.has_wallet = result
             self.network.configure(text='测试网络    /    ' + self.bundle.node[:40])
@@ -304,16 +317,22 @@ class Desktop:
         elif kind == 'balance':
             self.refreshing = False
             if failed or (self.public and self.public != result[0]):
-                self.summary.configure(text='可用余额    /    暂未核实')
+                self.summary.configure(text='域内可用余额    /    暂未核实')
                 self.amount.configure(text='—   RLD')
-                self.notice.configure(text='未取得有效余额凭据。请检查密码或稍后重试。')
+                self.notice.configure(text=str(result) if failed else '地址已改变，未显示上次查询结果。')
+                status = '本次余额未核实。挖矿尚未启动。'
             else:
                 self.identify(result[0])
                 self.checkpoint = result[1]
                 self.amount.configure(text=f'{self.checkpoint.rld}   RLD')
-                self.summary.configure(text=f'可用余额    /    已验证高度 {self.checkpoint.height}')
+                self.summary.configure(text=f'域内可用余额    /    {self.checkpoint.domain[:10]}…'
+                                            f'    /    已验证高度 {self.checkpoint.height}')
                 self.notice.configure(text='余额是该高度的钱包快照，可能有延迟，不能单独证明某笔奖励已到账。')
-            self.render()
+                status = '已取得域内余额快照。当前未持续连接节点。'
+            if self.stop is None and self.state == 'balance_check':
+                self.render('ready', status)
+            else:
+                self.render()
         elif kind == 'finished':
             self.stop = None
             self.render('error', str(result)) if failed else self.render('stopped', '如需继续，请重新输入密码。')
@@ -356,6 +375,19 @@ class Desktop:
             self.render()
 
 
+def run_window(window):
+    ui = Desktop(window)
+    if window.tk.call('tk', 'windowingsystem') == 'aqua':
+        window.createcommand('::tk::mac::Quit', ui.close)
+    try:
+        window.mainloop()
+    finally:
+        # Also covers root.quit(), unexpected destruction and interrupted loops.
+        # No Tk calls are safe here. The worker closes the child's lifetime pipe.
+        if ui.stop is not None:
+            ui.stop.set()
+
+
 def smoke_check():
     root, sealed = packaged()
     cli = root / CLI_NAME
@@ -379,6 +411,4 @@ if __name__ == '__main__':
             # A windowed bootloader's interactive traceback would stall CI.
             raise SystemExit(2) from None
     else:
-        window = tk.Tk()
-        Desktop(window)
-        window.mainloop()
+        run_window(tk.Tk())

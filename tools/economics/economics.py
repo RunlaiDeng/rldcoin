@@ -38,9 +38,12 @@ def ceil_div(a, b):
 
 
 def plan(p, candidate=None):
-    fields(p, ("format", "mode", "domain", "cost_unit", "period_days", "base_payments", "low_payments",
-               "units_per_rld", "floor_units_per_rld", "costs", "startup", "legacy_reserve",
-               "owners", "max_fee_atoms", "cost_evidence", "authority_evidence"), "plan")
+    required = {"format", "mode", "domain", "cost_unit", "period_days", "base_payments",
+                "low_payments", "units_per_rld", "floor_units_per_rld", "costs", "startup",
+                "legacy_reserve", "owners", "max_fee_atoms", "cost_evidence", "authority_evidence"}
+    if isinstance(p, dict) and "archive_settlement" in p:
+        required.add("archive_settlement")
+    fields(p, required, "plan")
     require(p["format"] == "rld-cost-plan-v1", "wrong cost format")
     token(p["domain"], "domain")
     token(p["cost_unit"], "cost unit")
@@ -64,10 +67,24 @@ def plan(p, candidate=None):
     require(sum(costs["service"]) > 0 and sum(costs["archive"]) > 0,
             "service costs and future storage obligations must be priced")
 
+    # Old plans retain the standard fee-bearing path. Never infer prepaid settlement.
+    settlement = p.get("archive_settlement", {"path": "ordinary_fees"})
+    require(isinstance(settlement, dict), "invalid settlement plan")
+    path = settlement.get("path")
+    require(path in ("ordinary_fees", "prepaid_full", "unpriced"), "unknown archive path")
+    fixed = variable = 0
+    if path == "prepaid_full":
+        fields(settlement, ("path", "fixed", "per_payment", "evidence"), "prepaid handling")
+        fixed = amount(settlement["fixed"], "fixed prepaid handling cost")
+        variable = amount(settlement["per_payment"], "variable prepaid handling cost")
+        require(fixed + variable > 0, "price external settlement work or declare unpriced")
+    else:
+        fields(settlement, ("path",), "archive settlement")
+
     def budget(n):
         totals = {role: fixed + n * unit for role, (fixed, unit) in costs.items()}
         # Current storage invoices belong to the operator budget. Future contracts are locked.
-        totals["service"] += totals.pop("archive_cash")
+        totals["service"] += totals.pop("archive_cash") + fixed + n * variable
         return totals
 
     legacy = p["legacy_reserve"]
@@ -80,6 +97,7 @@ def plan(p, candidate=None):
     cash = amount(start["committed_cash_units"], "startup cash")
     needed = amount(start["setup_units"], "setup") + periods * budget(0)["service"]
     startup = {"zero_issuance": True, "periods": periods, "required_units": str(needed),
+               "settlement_fixed_in_service_units": str(periods * fixed) if path != "unpriced" else None,
                "committed_external_units": str(cash), "shortfall_units": str(max(0, needed - cash))}
     target = budget(low)
     minimum = {name: max(1, ceil_div(target[role] * ATOMS, floor * low))
@@ -111,6 +129,8 @@ def plan(p, candidate=None):
         return {"payments": n, "units_per_rld": str(value), "fees_atoms": str(n * total),
                 "service_cash": rows["service"], "prior_author_pool": rows["work_author"],
                 "new_archive_locked": rows["archive"],
+                "prepaid_handling_in_service_units": str(fixed + n * variable)
+                if path != "unpriced" else None,
                 "current_archive_cash_in_service_units": str(costs["archive_cash"][0]
                                                             + n * costs["archive_cash"][1]),
                 "legacy_archive_shortfall_units": str(max(0, due - locked * value // ATOMS)),
@@ -119,6 +139,8 @@ def plan(p, candidate=None):
     scenarios = {"base": scenario(base, price), "low_volume_and_price": scenario(low, floor),
                  "no_exchange": scenario(base, 0)}
     flags = []
+    if path == "unpriced":
+        flags.append("ARCHIVE_SETTLEMENT_UNPRICED")
     if total <= 3:
         flags.append("RESEARCH_ONLY_THREE_ATOM_MINIMUM")
     if total > MAX_MONETARY_FEE:
@@ -149,7 +171,23 @@ def plan(p, candidate=None):
         "legacy_obligations_units": str(due),
         "required_minima_atoms": {k: str(v) for k, v in minimum.items()},
         "funding_gaps": flags, "mint_subsidy_in_operating_budget_atoms": "0",
-        "same_policy_archive_topup_for_one_atom_payout": str(total + 1 - fees["archive"]),
+        "archive_settlement": {
+            "selected_path": path,
+            "native_receipt": "NOT_CHECKED",
+            "paid_atoms": None,
+            "operating_cash_credit_atoms": "0",
+            "ordinary_same_rate_topup_for_one_atom_payout": str(total + 1 - fees["archive"]),
+            "prepaid_terms_if_eligible": {
+                "family": "0" * 64,
+                "beneficiary": "LOCAL_DOMAIN",
+                "components": "EXACT_CONTRACT_BALANCE_VECTOR",
+                "required_policies": ["archive_owner", "archive_custodians"],
+                "single_output_to": "archive_custodians",
+                "amount": "FULL_POSITIVE_CONTRACT_BALANCE",
+                "fees": [],
+                "new_archive_lock_atoms": "0",
+            } if path == "prepaid_full" else None,
+        },
         "restrictions": ["PRIOR_AUTHOR_POOL_IS_NOT_ACTIVE_MINER_INCOME",
                          "ARCHIVE_LOCKS_ARE_NOT_CASH_OR_PROOF_OF_RELEASE",
                          "PRICES_AND_VOLUME_ARE_ASSUMPTIONS", "NO_AUTOMATIC_APPROVAL"],
@@ -178,6 +216,8 @@ def main(argv=None):
             report, policy, keys = plan(record, existing)
             roles = ("operator", "reviewer")
             sources = [record["cost_evidence"], record["authority_evidence"]]
+            if report["archive_settlement"]["selected_path"] == "prepaid_full":
+                sources.append(record["archive_settlement"]["evidence"])
             report["policy_source"] = "provided" if existing is not None else "calculated"
             encoding = (json.dumps(policy, indent=2, sort_keys=True) + "\n").encode()
             report["canonical_policy_sha256"] = hashlib.sha256(encoding).hexdigest()

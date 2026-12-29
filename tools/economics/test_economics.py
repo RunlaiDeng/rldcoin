@@ -41,7 +41,57 @@ class Fees(unittest.TestCase):
         self.assertEqual(r["service_cash"]["estimated_units"], "1160000")
         self.assertEqual(r["new_archive_locked"]["estimated_units"], "100000")
         self.assertEqual(r["prior_author_pool"]["estimated_units"], "20000")
-        self.assertEqual(report["same_policy_archive_topup_for_one_atom_payout"], str(118*10**18+1))
+        self.assertEqual(report["archive_settlement"]["ordinary_same_rate_topup_for_one_atom_payout"],
+                         str(118*10**18+1))
+
+    def test_prepaid_cost_is_cash_not_a_payment_receipt(self):
+        r = plan(self.p)[0]
+        archive = r["archive_settlement"]
+        terms = archive["prepaid_terms_if_eligible"]
+        self.assertEqual(terms["family"], "0"*64)
+        self.assertEqual(terms["beneficiary"], "LOCAL_DOMAIN")
+        self.assertEqual(terms["components"], "EXACT_CONTRACT_BALANCE_VECTOR")
+        self.assertEqual(terms["required_policies"], ["archive_owner", "archive_custodians"])
+        self.assertEqual(terms["single_output_to"], "archive_custodians")
+        self.assertEqual(terms["amount"], "FULL_POSITIVE_CONTRACT_BALANCE")
+        self.assertEqual(terms["fees"], [])
+        self.assertEqual(terms["new_archive_lock_atoms"], "0")
+        self.assertEqual(archive["native_receipt"], "NOT_CHECKED")
+        self.assertIsNone(archive["paid_atoms"])
+        self.assertEqual(archive["operating_cash_credit_atoms"], "0")
+        for row in r["scenarios"].values():
+            self.assertEqual(int(row["prepaid_handling_in_service_units"]), row["payments"])
+            self.assertEqual(int(row["service_cash"]["budget_units"]), 1100000 + 6*row["payments"])
+
+    def test_prepaid_fixed_processing_also_counts_before_launch(self):
+        self.p["archive_settlement"].update(fixed="10000", per_payment="0")
+        r = plan(self.p)[0]
+        self.assertEqual(r["startup"]["settlement_fixed_in_service_units"], "30000")
+        self.assertEqual(r["startup"]["shortfall_units"], "30000")
+        self.assertEqual(r["scenarios"]["low_volume_and_price"]["service_cash"]["budget_units"], "1160000")
+        self.assertIn("STARTUP_CASH_SHORTFALL", r["funding_gaps"])
+
+    def test_ordinary_mode_preserves_legacy_processing(self):
+        del self.p["archive_settlement"]
+        legacy = plan(self.p)[0]
+        self.assertEqual(legacy, plan(dict(self.p, archive_settlement={"path":"ordinary_fees"}))[0])
+        self.assertIsNone(legacy["archive_settlement"]["prepaid_terms_if_eligible"])
+        self.assertEqual(legacy["scenarios"]["low_volume_and_price"]["service_cash"]["budget_units"], "1150000")
+
+    def test_unpriced_processing_is_never_treated_as_free(self):
+        self.p["archive_settlement"].update(per_payment="0")
+        with self.assertRaises(ValueError):
+            plan(self.p)
+        r = plan(dict(self.p, archive_settlement={"path":"unpriced"}))[0]
+        self.assertIn("ARCHIVE_SETTLEMENT_UNPRICED", r["funding_gaps"])
+        self.assertIsNone(r["scenarios"]["base"]["prepaid_handling_in_service_units"])
+        self.assertIsNone(r["archive_settlement"]["paid_atoms"])
+
+    def test_forbids_declaring_settlement_or_alternate_recipient(self):
+        for field in ("paid_atoms", "custodians", "fees", "family", "amount"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                plan(dict(self.p, archive_settlement={**self.p["archive_settlement"], field:"1"}))
+
 
     def test_round_up_and_recheck(self):
         self.p["floor_units_per_rld"] = "999983"
@@ -269,6 +319,7 @@ class Attestation(unittest.TestCase):
     def make_plan(self):
         p = sample("plan")
         p.update(mode="documented", domain="SyntheticDomain", cost_evidence=self.source("cost"), authority_evidence=self.source("authority"))
+        p["archive_settlement"]["evidence"] = self.source("prepaid_processing")
         for name in p["owners"]:
             p["owners"][name]["keys"] = [self.public(name)]
         self.attest(p, ("operator", "reviewer"))
@@ -294,6 +345,22 @@ class Attestation(unittest.TestCase):
                          hashlib.sha256(self.output.read_bytes()).hexdigest())
         self.assertEqual(self.execute("plan","--policy-out",self.output)[0], 1)
         self.assertEqual(self.execute("plan","--policy-in",self.output)[0], 0)
+
+    def test_signed_plan_requires_distinct_prepaid_cost_evidence(self):
+        p = self.make_plan()
+        rc, out = self.execute("plan")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(json.loads(out)["attestations"]["evidence_files"], 3)
+        self.assertIsNone(json.loads(out)["archive_settlement"]["paid_atoms"])
+        (self.bundle / "evidence" / p["archive_settlement"]["evidence"]).unlink()
+        self.assertEqual(self.execute("plan", "--policy-out", self.output)[0], 1)
+        p["archive_settlement"]["evidence"] = p["cost_evidence"]
+        self.attest(p, ("operator", "reviewer"))
+        self.assertEqual(self.execute("plan", "--policy-out", self.output)[0], 1)
+        p["archive_settlement"] = {"path":"unpriced"}
+        self.attest(p, ("operator", "reviewer"))
+        self.assertEqual(self.execute("plan", "--policy-out", self.output)[0], 1)
+        self.assertFalse(self.output.exists())
 
     def test_no_export_with_infeasible_two_payment_budget(self):
         p = self.make_plan()

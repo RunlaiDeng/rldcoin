@@ -174,6 +174,8 @@ impl Fixture {
                 "--password-stdin",
                 "--currency",
                 "currency.json",
+                "--expected-domain",
+                &self.configuration.domain.to_string(),
                 "--refresh-seconds",
                 "1",
             ])
@@ -316,5 +318,22 @@ async fn rld_miner_honors_http_429_retry_after_then_checks_fresh_work() {
     assert!(!output.status.success());
     assert!(stderr.contains("temporarily unavailable"), "{stderr}");
     assert!(stderr.contains("miner currency mismatch"), "{stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[tokio::test]
+async fn desktop_rejects_another_domain_even_on_an_empty_work_page() {
+    let fixture = Fixture::new();
+    let other = Configuration {
+        domain: Id([9; 32]),
+        ..fixture.configuration.clone()
+    };
+    let (output, requests) = fixture
+        .run(vec![("200 OK", fixture.work_response(&other))])
+        .await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(requests, 1, "{stderr}");
+    assert!(!output.status.success());
+    assert!(stderr.contains("miner domain mismatch"), "{stderr}");
     assert!(output.stdout.is_empty());
 }

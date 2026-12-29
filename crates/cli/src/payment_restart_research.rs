@@ -4,7 +4,6 @@ use super::*;
 use anyhow::bail;
 use rld_node::store::{Store, Tip, private_create, read_bounded};
 use std::{
-    fs,
     io::Read,
     path::Path,
     process::{Child, Command as Process, ExitStatus, Stdio},

@@ -2,7 +2,7 @@ name: Desktop research candidates
 on:
   workflow_dispatch:
   push:
-    branches: [release/earth-readiness-v3]
+    branches: [main, release/earth-readiness-v3]
     paths: ['desktop/**', '.github/workflows/desktop.yml', 'Cargo.*', 'crates/**', 'spec/EXECUTABLE_PROFILE.json']
 permissions:
   contents: read
@@ -33,6 +33,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.98.0
+          components: rustfmt, clippy
       - name: Install build-only dependency
         run: python -m pip install --disable-pip-version-check pyinstaller==6.16.0
       - name: Run adapter tests and GUI flows with isolated fixtures

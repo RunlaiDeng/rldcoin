@@ -6,11 +6,11 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import app
-from client import Bundle, CLI_NAME, Unavailable, Wallet
+from client import Bundle, CLI_NAME, MissingProfile, Unavailable, Wallet, passphrase
 from payload import pack_payload, unpack_payload
-from test_client import STUB, CURRENCY
+from test_client import STUB, CURRENCY, DOMAIN
 
 
 class PayloadTests(unittest.TestCase):
@@ -63,7 +63,7 @@ class ControllerTests(unittest.TestCase):
         base = Path(temp.name)
         mock_cli = base / 'fake_cli.py'
         mock_cli.write_text(STUB, encoding='utf-8')
-        self.bundle = Bundle((sys.executable, str(mock_cli)), CURRENCY, ('--node', 'https://test.invalid'), 'https://test.invalid')
+        self.bundle = Bundle((sys.executable, str(mock_cli)), CURRENCY, ('--node', 'https://test.invalid'), 'https://test.invalid', DOMAIN)
         self.wallet = Wallet(base / 'wallet')
         ui = self.ui = app.Desktop.__new__(app.Desktop)
         for field in ('root', 'wallet_label', 'amount', 'network', 'heading', 'detail', 'count',
@@ -89,10 +89,50 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(predicate())
 
     def test_no_profile_means_no_start(self):
-        self.ui.handle('setup', Unavailable('测试'))
+        self.ui.handle('setup', MissingProfile('测试'))
+        self.assertEqual(self.ui.state, 'blocked')
         self.ui.primary()
         self.assertEqual(self.ui.button['state'], 'disabled')
         self.assertIsNone(self.ui.stop)
+
+    def test_setup_error_is_distinct_from_offline_preview(self):
+        self.ui.handle('setup', Unavailable('本地钱包文件不完整'))
+        self.assertEqual(self.ui.state, 'setup_error')
+        self.assertEqual(self.ui.detail['text'], '本地钱包文件不完整')
+        self.assertEqual(self.ui.button['state'], 'disabled')
+
+    def test_reopen_check_snapshot_and_clear_unused_input(self):
+        ui = self.ui
+        pub = self.wallet.create(self.bundle.cli, passphrase('test phrase'))
+        ui.handle('setup', (self.bundle, self.wallet, True))
+        self.assertIn('尚未连接', ui.detail['text'])
+        ui.inputs[0].value = 'test phrase'
+        ui.balance()
+        self.until(lambda: not ui.refreshing)
+        self.assertEqual(ui.public, pub)
+        self.assertEqual(ui.state, 'ready')
+        self.assertIn('余额快照', ui.detail['text'])
+        self.assertIn(DOMAIN[:10], ui.summary['text'])
+        ui.inputs[0].value = ui.inputs[1].value = 'must be cleared'
+        ui.balance()
+        self.until(lambda: not ui.refreshing)
+        self.assertEqual([entry.get() for entry in ui.inputs], ['', ''])
+        ui.primary()
+        self.assertIsNone(ui.stop)
+
+    def test_macos_quit_and_unexpected_loop_end_both_stop(self):
+        from threading import Event
+        for platform in ('aqua', 'win32', 'x11'):
+            window, ui = Mock(), self.ui
+            ui.stop = Event()
+            window.tk.call.return_value = platform
+            window.mainloop.side_effect = RuntimeError('window destroyed')
+            with patch('app.Desktop', return_value=ui):
+                with self.assertRaises(RuntimeError):
+                    app.run_window(window)
+            if platform == 'aqua':
+                window.createcommand.assert_called_once_with('::tk::mac::Quit', ui.close)
+            self.assertTrue(ui.stop.is_set())
 
     def test_setup_create_start_balance_close(self):
         ui = self.ui
@@ -137,13 +177,13 @@ class NativeWindow(unittest.TestCase):
         root = tk.Tk()
         root.withdraw()
         try:
-            ui = app.Desktop(root, loader=lambda: Unavailable('未配置'))
+            ui = app.Desktop(root, loader=lambda: MissingProfile('未配置'))
             end = time.monotonic() + 5
             while ui.state != 'blocked' and time.monotonic() < end:
                 root.update()
                 time.sleep(.01)
             self.assertTrue(ui.button.instate(['disabled']))
-            ui.handle('setup', (Bundle(('not-run',), CURRENCY, ('--node', 'https://test.invalid'), 'https://test.invalid'),
+            ui.handle('setup', (Bundle(('not-run',), CURRENCY, ('--node', 'https://test.invalid'), 'https://test.invalid', DOMAIN),
                                 Wallet(Path('not-used')), False))
             root.update_idletasks()
             self.assertFalse(ui.button.instate(['disabled']))

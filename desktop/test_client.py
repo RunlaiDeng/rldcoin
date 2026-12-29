@@ -1,5 +1,5 @@
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sys
 import tempfile
 import threading
@@ -11,6 +11,7 @@ from client import (Bundle, CLI_NAME, Checkpoint, Wallet, Unavailable, passphras
                     mine, event)
 
 CURRENCY = 'a' * 64
+DOMAIN = 'd' * 64
 PUB = 'b' * 64
 # This subprocess has no wallet implementation or work loop. Only the explicit
 # HTTP fixture below connects, and only to the test's local 503 responder.
@@ -25,6 +26,7 @@ if args[0] == 'profile':
 elif args[:2] == ['domain', 'identity']:
     assert sys.stdin.buffer.read() == b'test phrase'
     Path(arg('--output')).write_text('{}')
+    print('d'*64)
 elif args[:2] == ['currency', 'draft']:
     assert arg('--network') == 'research'
     assert arg('--issuance-start') == '1893456000'
@@ -32,17 +34,19 @@ elif args[:2] == ['currency', 'draft']:
     print('a'*64)
 elif args[0] == 'mine-check':
     print(json.dumps(dict(status='configuration_checked_offline', currency='a'*64,
-        network='research', threads=int(arg('--threads')), node_contacted=False,
+        network='research', expected_domain=arg('--expected-domain'), threads=int(arg('--threads')), node_contacted=False,
         minimum_worker_memory_mib=64*int(arg('--threads')), wallet_opened=False,
         mining_started=False)))
 elif args[0] == 'wallet':
     assert args[1] == 'remote-balance' and arg('--public-key') == 'b'*64
-    print(json.dumps(dict(currency='a'*64, height=2, spendable_atomic='1',
+    assert '--expected-domain' not in args
+    print(json.dumps(dict(currency='a'*64, domain='d'*64, height=2, spendable_atomic='1',
                     outputs=[{}], prepared_escrow_excluded=True)))
 else:
     assert '--password-stdin' in args and 'test phrase' not in ' '.join(args)
     if args[0] == 'mine':
         assert '--stop-on-stdin-eof' in args
+        assert arg('--expected-domain') == 'd'*64
         assert sys.stdin.buffer.readline() == b'test phrase' + bytes([10])
         if arg('--node') != 'https://test.invalid':
             import http.client
@@ -82,7 +86,7 @@ class DesktopTests(unittest.TestCase):
         helper.write_text(STUB, encoding='utf-8')
         self.wallet = Wallet(self.base / 'test folder')
         self.bundle = Bundle((sys.executable, str(helper)), CURRENCY,
-                             ('--node', 'https://test.invalid'), 'https://test.invalid')
+                             ('--node', 'https://test.invalid'), 'https://test.invalid', DOMAIN)
 
     def test_missing_changed_or_untrusted_profile(self):
         root = self.base
@@ -98,16 +102,31 @@ class DesktopTests(unittest.TestCase):
         for node in ['http://example.org', 'https://x@host', 'https://host/a',
                      'https://example.org?q=1', 'https://test.invalid']:
             config = root / 'research.json'
-            config.write_text(json.dumps(dict(node=node, currency=CURRENCY, tls_pin='c'*64)))
+            config.write_text(json.dumps(dict(node=node, currency=CURRENCY, domain=DOMAIN, tls_pin='c'*64)))
             sealed[config.name] = sha256(config)
             if node == 'https://test.invalid':
                 self.assertEqual(Bundle.inspect(root, sealed).currency, CURRENCY)
+                self.assertEqual(Bundle.inspect(root, sealed).domain, DOMAIN)
             else:
                 with self.assertRaises(Unavailable):
                     Bundle.inspect(root, sealed)
+        valid = config.read_bytes()
+        config.write_text(json.dumps(dict(node=node, currency=CURRENCY, tls_pin='c'*64)))
+        sealed[config.name] = sha256(config)
+        with self.assertRaises(Unavailable):
+            Bundle.inspect(root, sealed)
+        config.write_bytes(valid)
+        sealed[config.name] = sha256(config)
         (root / 'currency.json').write_bytes(b'changed')
         with self.assertRaises(Unavailable):
             Bundle.inspect(root, sealed)
+
+    def test_local_windows_drive_only(self):
+        fixed = PureWindowsPath('C:/Users/Local/AppData')
+        client.check_windows_volume(fixed, lambda _: 3)
+        for path, kind in [(fixed, 2), (fixed, 4), (PureWindowsPath('//server/share/user'), 3)]:
+            with self.assertRaisesRegex(Unavailable, '本机固定磁盘'):
+                client.check_windows_volume(path, lambda _: kind)
 
     def test_package_refuses_combined_node_service_file(self):
         path = self.base / 'node.pem'
@@ -123,8 +142,8 @@ class DesktopTests(unittest.TestCase):
         for n in (0, False, 65, 1.5):
             with self.assertRaises(Unavailable):
                 self.bundle.check(n)
-        report = json.loads(client.run_cli([*self.bundle.cli, 'mine-check', '--threads', '1']))
-        for prop, value in [('currency', PUB), ('network', 'monetary'), ('threads', 2),
+        report = json.loads(client.run_cli([*self.bundle.cli, 'mine-check', '--threads', '1', '--expected-domain', DOMAIN]))
+        for prop, value in [('currency', PUB), ('expected_domain', PUB), ('expected_domain', None), ('network', 'monetary'), ('threads', 2),
                             ('wallet_opened', True), ('node_contacted', True),
                             ('mining_started', True), ('minimum_worker_memory_mib', 0)]:
             with patch('client.run_cli', return_value=json.dumps({**report, prop:value})):
@@ -209,18 +228,19 @@ class DesktopTests(unittest.TestCase):
 
     def test_balance_requires_matching_receipt_report(self):
         self.assertEqual(self.bundle.balance(PUB).rld, '0.'+'0'*23+'1')
-        expected = dict(currency=CURRENCY, height=3, spendable_atomic='5126953125000000000000',
+        expected = dict(currency=CURRENCY, domain=DOMAIN, height=3, spendable_atomic='5126953125000000000000',
                         outputs=[{}], prepared_escrow_excluded=True)
-        first = Checkpoint.read(json.dumps(expected), CURRENCY)
+        first = Checkpoint.read(json.dumps(expected), CURRENCY, DOMAIN)
         self.assertEqual(first.rld, '0.005126953125')
-        self.assertEqual(Checkpoint(4, 0).rld, '0')
-        self.assertEqual(Checkpoint(5, 21_000_000 * client.ATOMS).rld, '21000000')
+        self.assertEqual(Checkpoint(4, 0, DOMAIN).rld, '0')
+        self.assertEqual(Checkpoint(5, 21_000_000 * client.ATOMS, DOMAIN).rld, '21000000')
         for change in [dict(height=2), dict(height=False), dict(currency=PUB),
+                       dict(domain=PUB, height=4), dict(domain=None),
                        dict(prepared_escrow_excluded=False), dict(outputs=None),
                        *(dict(spendable_atomic=bad) for bad in
                          ['0', '-1', 12, 0.2, '2.0', '1e5', '9'*32])]:
             with self.assertRaises(Unavailable):
-                Checkpoint.read(json.dumps({**expected, **change}), CURRENCY, first)
+                Checkpoint.read(json.dumps({**expected, **change}), CURRENCY, DOMAIN, first)
 
 
 if __name__ == '__main__':
