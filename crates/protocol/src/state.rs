@@ -1455,7 +1455,22 @@ impl State {
                         && payouts.iter().all(|a| a.owner == contract.custodians),
                     "contract service payout policy"
                 );
-                self.fees(currency, fees, &self.configuration.fee_policy)?;
+                if fees.is_empty() {
+                    // A payment already paid for one archive settlement. Only
+                    // the exact reserve can go to the named custodian. Storage
+                    // performance remains a joint off-chain attestation.
+                    ensure!(
+                        contract.family == Id::ZERO
+                            && contract.beneficiary == self.domain
+                            && payouts.len() == 1
+                            && !contract.balance.is_empty()
+                            && payouts[0].components == contract.balance,
+                        "exact prepaid archive settlement required"
+                    );
+                    crypto::authorize(&contract.owner, &op.authorizations, &op.signing_bytes())?;
+                } else {
+                    self.fees(currency, fees, &self.configuration.fee_policy)?;
+                }
                 for a in payouts {
                     self.allocation(a)?;
                 }
