@@ -1,7 +1,7 @@
 name: Build and verify
 on:
   push:
-    branches: [main, 'verify/reproducible-*']
+    branches: [main, 'verify/reproducible-*', 'verify/linux-prover-*']
   pull_request:
 permissions:
   contents: read
@@ -111,3 +111,31 @@ jobs:
           path: ${{ runner.temp }}/rebuilt
           if-no-files-found: error
           retention-days: 30
+
+      - name: Bundle the verified native programs for isolated Linux testing
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --offline -p rld --example settlement
+          pack="$RUNNER_TEMP/linux-tools"
+          mkdir "$pack"
+          install -m 0755 target/release/rld target/release/rld-prover \
+            target/release/examples/settlement "$pack/"
+          cp spec/EXECUTABLE_PROFILE.json "$pack/"
+          cd "$pack"
+          ./rld profile --prover "$PWD/rld-prover" > host.json
+          ./rld-prover binding > binding.json
+          ./settlement --help > /dev/null
+          printf '%s\n' "$GITHUB_SHA" > revision.txt
+          sha256sum rld rld-prover settlement EXECUTABLE_PROFILE.json host.json binding.json revision.txt > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+          cat SHA256SUMS
+          tar -czf "$RUNNER_TEMP/rld-linux-x86_64.tar.gz" \
+            rld rld-prover settlement EXECUTABLE_PROFILE.json host.json binding.json revision.txt SHA256SUMS
+      - name: Save the Linux test bundle without wallets or node state
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rld-linux-x86_64-${{ github.sha }}
+          path: ${{ runner.temp }}/rld-linux-x86_64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
