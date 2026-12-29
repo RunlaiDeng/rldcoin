@@ -614,7 +614,7 @@ struct MiningConfig {
     /// Require this domain ID on every work page before spending CPU
     #[arg(long, value_parser = Id::parse)]
     expected_domain: Option<Id>,
-    /// Signed domain genesis to verify locally with the three expected IDs
+    /// Signed domain genesis to verify locally with the three expected IDs (required for monetary)
     #[arg(long)]
     genesis: Option<PathBuf>,
     /// Independently authenticated genesis checkpoint ID
@@ -2679,7 +2679,10 @@ fn checked_mining_config(args: &MiningConfig) -> Result<(reqwest::Client, Curren
         args.expected_genesis,
         args.expected_initial_anchor,
     ) {
-        (None, None, None) => {}
+        (None, None, None) if currency.network == "research" => {}
+        (None, None, None) => {
+            bail!("monetary mining requires signed --genesis and all three expected IDs")
+        }
         (Some(path), Some(head), Some(anchor)) => {
             ensure!(
                 head != Id::ZERO && anchor != Id::ZERO && args.expected_domain.is_some(),

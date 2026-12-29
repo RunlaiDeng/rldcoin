@@ -29,6 +29,7 @@ BINDINGS = dict(currency=token(1), domain=token(6), genesis=token(7))
 COVER = token(8)
 PARTIES = [token(i) for i in range(9, 12)]
 CHECKPOINTS = [token(i) for i in range(12, 15)]
+INITIAL_ANCHOR = token(15)
 
 
 def plan(height):
@@ -56,6 +57,7 @@ def balance(party, height, entries):
     outputs = [dict(id=p.output_id(token(1), token(event), index), home=token(6),
                     **p.allocation(PARTIES[party], COVER, value)) for event, index, value in entries]
     return dict(currency=token(1), domain=token(6), height=height, outputs=outputs,
+                checkpoint=CHECKPOINTS[height - 1], initial_anchor=INITIAL_ANCHOR,
                 threshold_shared_atomic='0', quarantined_atomic='0', prepared_escrow_excluded=True,
                 spendable_atomic=str(sum(value for _, _, value in entries)))
 
@@ -106,15 +108,24 @@ class Accounting(unittest.TestCase):
             for party, entries in enumerate(rows):
                 row = balance(party, height, entries)
                 expected = str(sum(item[-1] for item in entries))
-                self.assertEqual(p.check_balance(row, plan(height), height, party, COVER), expected)
+                def check(report):
+                    return p.check_balance(report, plan(height), height, party, COVER,
+                                           checkpoint=CHECKPOINTS[height - 1],
+                                           initial_anchor=INITIAL_ANCHOR)
+
+                self.assertEqual(check(row), expected)
                 for key, value in [('spendable_atomic', int(expected)), ('height', 0),
+                                   ('checkpoint', token(32)), ('initial_anchor', token(33)),
                                    ('threshold_shared_atomic', '1'), ('quarantined_atomic', '1')]:
+                    with self.subTest(height=height, party=party, key=key), self.assertRaises(Failure):
+                        check(dict(row, **{key: value}))
+                for key in ('checkpoint', 'initial_anchor'):
                     with self.assertRaises(Failure):
-                        p.check_balance(dict(row, **{key: value}), plan(height), height, party, COVER)
+                        check({k: v for k, v in row.items() if k != key})
                 if entries:
                     row['outputs'][0]['id'] = token(30)
                     with self.assertRaises(Failure):
-                        p.check_balance(row, plan(height), height, party, COVER)
+                        check(row)
 
     def test_replay_output_must_match_all_three_heights(self):
         result = dict(scope='isolated_research_replay_only', currency=token(1), genesis=token(7),
@@ -148,6 +159,7 @@ class Safety(unittest.TestCase):
         trial.lab = self.lab
         trial.lab.full_replay = True
         trial.plan = plan(1)
+        trial.initial_anchor = INITIAL_ANCHOR
         trial.api = {role: ['--node', role] for role in p.ROLES}
         barrier = threading.Barrier(2, timeout=5)
         queried = {role: [] for role in p.ROLES}
@@ -167,10 +179,10 @@ class Safety(unittest.TestCase):
         trial.state = {'cover': None}
         disagree = True
         with self.assertRaisesRegex(Failure, 'covers differ'):
-            trial.balances(1)
+            trial.balances(1, CHECKPOINTS[0])
         self.assertIsNone(trial.state['cover'])
         disagree = False
-        self.assertEqual(trial.balances(1), {'A': str(10**24), 'B': '0', 'C': '0'})
+        self.assertEqual(trial.balances(1, CHECKPOINTS[0]), {'A': str(10**24), 'B': '0', 'C': '0'})
         self.assertEqual(trial.state['cover'], COVER)
         self.assertEqual(queried, {r: [0, 1, 2] * 2 for r in p.ROLES})
 
@@ -285,6 +297,46 @@ class Safety(unittest.TestCase):
                     remember.assert_called_once_with(expected)
                 else:
                     remember.assert_not_called()
+
+    def test_deadline_gives_only_one_submission_a_bounded_response_window(self):
+        start = f'Submitting Mint: {token(2)}; outcome pending\n'.encode()
+        ack = (f'Node acknowledged mint queueing: {token(2)}; '
+               'reward requires certified inclusion\n').encode()
+        for reply, error in [(ack, None), (b'', None), (start, 'More than one Mint attempt'),
+                             (ack + start, 'More than one Mint attempt'),
+                             (ack + ack, 'More than one Mint reply'),
+                             (ack.replace(token(2).encode(), token(3).encode()), 'differs')]:
+            with (self.subTest(reply=reply), patch('payments.time') as clock,
+                  patch('payments.os.read', side_effect=[start, reply]) as read,
+                  patch('payments.selectors.DefaultSelector') as selector):
+                child = Mock(stdin=io.BytesIO(), returncode=0)
+                child.communicate.return_value = (b'', None)
+                remember = Mock()
+                clock.monotonic.return_value = 0
+                waits = []
+
+                def poll(timeout):
+                    waits.append(timeout)
+                    if len(waits) == 1:
+                        clock.monotonic.return_value = 0.99
+                        return True
+                    # The response arrives well past the original 1s search
+                    # limit, or the POST does not reply before its own limit.
+                    self.assertEqual(len(waits), 2)
+                    clock.monotonic.return_value += 5 if reply else timeout
+                    return bool(reply)
+
+                selector.return_value.__enter__.return_value.select.side_effect = poll
+                if error:
+                    with self.assertRaisesRegex(Failure, error):
+                        p.monitor(child, b'example', 1, remember)
+                else:
+                    self.assertEqual(p.monitor(child, b'example', 1, remember), token(2))
+                    child.communicate.assert_called_once_with(timeout=5)
+                self.assertEqual(waits[0], 1)
+                self.assertAlmostEqual(waits[1], 15)
+                self.assertEqual(read.call_count, 2 if reply else 1)
+                remember.assert_called_once_with(token(2))
 
     @patch('payments.monitor')
     @patch('payments.subprocess.Popen')
@@ -424,6 +476,55 @@ class Safety(unittest.TestCase):
         with self.assertRaisesRegex(Failure, 'Different pending'):
             trial.submit(token(3))
         self.lab.cli.assert_called_once()
+
+    @patch('payments.mine')
+    def test_resume_checks_exact_tip_and_completed_run_can_replay_twice(self, mine):
+        args = argparse.Namespace(recover_mint=None, resubmit_payment=None,
+                                  wait_seconds=30, mine_seconds=None)
+        for height in range(4):
+            with self.subTest(height=height):
+                trial = object.__new__(p.Trial)
+                trial.plan = plan(height)
+                trial.ops = trial.plan['operations']
+                trial.checkpoints = CHECKPOINTS[:height]
+                trial.state = dict(mining=False, cover=COVER if height else None)
+                tip = CHECKPOINTS[height - 1] if height else BINDINGS['genesis']
+                trial.wait = Mock(return_value=tip)
+                trial.balances = Mock(return_value={'C': str(p.VALUES[2])})
+                trial.draft = Mock(side_effect=p.Pending('pause before signing'))
+                trial.submit, trial.persist = Mock(), Mock()
+                trial.replay = Mock(return_value={'status': 'verified'})
+                if height == 0:
+                    with self.assertRaisesRegex(p.Pending, 'Explicit --mine-seconds'):
+                        trial.run(args)
+                    trial.balances.assert_not_called()
+                elif height < 3:
+                    with self.assertRaisesRegex(p.Pending, 'pause before signing'):
+                        trial.run(args)
+                    trial.balances.assert_called_once_with(height, tip)
+                    trial.draft.assert_called_once_with(height, tip)
+                else:
+                    for _ in range(2):
+                        self.assertEqual(trial.run(args)['status'], 'verified')
+                        trial.balances.assert_called_with(3, CHECKPOINTS[2])
+                    self.assertEqual(trial.replay.call_count, 2)
+                    trial.draft.assert_not_called()
+                trial.submit.assert_not_called()
+                trial.persist.assert_not_called()
+                self.assertEqual(trial.checkpoints, CHECKPOINTS[:height])
+        mine.assert_not_called()
+
+    def test_resubmit_must_still_match_tip_after_balance_queries(self):
+        trial = object.__new__(p.Trial)
+        trial.checkpoints = CHECKPOINTS[:1]
+        trial.ops = plan(2)['operations']
+        trial.wait = Mock(side_effect=CHECKPOINTS[:2])
+        trial.balances, trial.submit = Mock(), Mock()
+        args = argparse.Namespace(recover_mint=None, resubmit_payment=trial.ops[-1], wait_seconds=30)
+        with self.assertRaisesRegex(Failure, 'Tip moved'):
+            trial.run(args)
+        trial.balances.assert_called_once_with(1, CHECKPOINTS[0])
+        trial.submit.assert_not_called()
 
     def test_failed_replay_never_saves_verified_file(self):
         trial = object.__new__(p.Trial)

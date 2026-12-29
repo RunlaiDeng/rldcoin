@@ -33,6 +33,9 @@ ROLES = ('validator', 'observer')
 CAPTURE = ROOT / 'tools/settlement/capture.py'
 MAX_THREADS = 64  # Same upper bound as checked_mining_config in rld.
 MAX_MINE_SECONDS = 86400
+# The pinned TLS client has a 10-second request timeout. Once the CLI
+# announces a submission it cannot resume searching (--stop-after-submit).
+SUBMISSION_GRACE_SECONDS = 15
 
 
 class Pending(Exception):
@@ -108,7 +111,7 @@ def check_draft(op, plan, height, cover, policy):
             'Unexpected work-author event or archive reserve')
 
 
-def check_balance(row, plan, height, party, cover):
+def check_balance(row, plan, height, party, cover, *, checkpoint, initial_anchor):
     """Compare every unspent output, including earlier change and author fees."""
     public = plan['parties'][party]
     expected = []
@@ -127,6 +130,7 @@ def check_balance(row, plan, height, party, cover):
     total = str(sum(int(out['components'][0]['amount']) for out in expected))
     require(row['currency'] == plan['currency'] and row['domain'] == plan['domain']
             and type(row['height']) is int and row['height'] == height
+            and row.get('checkpoint') == checkpoint and row.get('initial_anchor') == initial_anchor
             and row['spendable_atomic'] == total and row['prepared_escrow_excluded'] is True
             and row['quarantined_atomic'] == row['threshold_shared_atomic'] == '0'
             and sorted(row['outputs'], key=lambda o: o['id']) == sorted(expected, key=lambda o: o['id']),
@@ -221,13 +225,15 @@ def mint_line(line):
 
 
 def monitor(child, password, seconds, remember):
-    """Record even an uncertain operation and immediately close the stop pipe."""
+    """Limit CPU search, then allow one announced submission to finish."""
     attempted = None
+    replied = False
     started = time.monotonic()
+    deadline = started + seconds
     report_at = started + 60
 
     def observe(line):
-        nonlocal attempted, report_at
+        nonlocal attempted, replied, deadline, report_at
         rate = re.fullmatch(rb'Work rate: ([0-9]+\.[0-9]{2}) attempts/s', line)
         if rate and time.monotonic() >= report_at:
             now = time.monotonic()
@@ -239,33 +245,36 @@ def monitor(child, password, seconds, remember):
         if start:
             require(attempted is None, 'More than one Mint attempt')
             attempted = identifier(start[1].decode())
+            # Closing stdin terminates the worker, even in the middle of
+            # its POST. Allow a bounded response window only for this ID.
+            deadline = time.monotonic() + SUBMISSION_GRACE_SECONDS
             remember(attempted)
-            return False
+            return
         require(b'Submitting Mint:' not in line, 'Invalid pending Mint ID')
         operation = mint_line(line)
         if operation:
+            require(not replied, 'More than one Mint reply')
             require(attempted == operation, 'Mint result differs from the announced submission')
-            return True
-        return False
+            replied = True
 
     child.stdin.write(password + b'\n')
     child.stdin.flush()
-    deadline = started + seconds
     partial = b''
     with selectors.DefaultSelector() as poll:
         poll.register(child.stdout, selectors.EVENT_READ)
-        while time.monotonic() < deadline and poll.select(max(0, deadline - time.monotonic())):
+        while not replied:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not poll.select(remaining):
+                break
             data = os.read(child.stdout.fileno(), 8192)
             require(data, 'Miner ended unexpectedly')
             partial += data
             require(len(partial) < 65536, 'Excessive miner output')
             while b'\n' in partial:
                 line, partial = partial.split(b'\n', 1)
-                if observe(line):
-                    child.stdin.close()
-                    require(child.wait(timeout=5) == 0, 'Miner stop failed')
-                    return attempted
-    # If the POST overlaps the deadline, retain the ID even without an ack.
+                observe(line)
+    # Close stdin and drain the pipe. Retain any last ID even without an
+    # acknowledgement, and reject extra attempts buffered after the reply.
     remaining, _ = child.communicate(timeout=5)
     require(child.returncode == 0, 'Miner stop failed')
     for line in (partial + remaining).splitlines():
@@ -337,10 +346,11 @@ class Trial:
         self.api, self.ports = endpoints(lab.work, bindings, self.info)
         cfg = load(lab.work / 'config.json')
         self.policy = cfg['fee_policy']
+        self.initial_anchor = identifier(cfg['initial_anchor'])
         # Exercise the same signed genesis and work-page binding as the desktop miner.
         self.miner_api = [*self.api['observer'], '--genesis', 'genesis.json',
                           '--expected-genesis', bindings['genesis'],
-                          '--expected-initial-anchor', identifier(cfg['initial_anchor'])]
+                          '--expected-initial-anchor', self.initial_anchor]
         fees = prices(self.policy)
         self.password = private_file(lab.work / 'password').read_bytes()
         require(re.fullmatch(rb'[A-Za-z0-9_-]{64}', self.password), 'Invalid research password')
@@ -406,7 +416,7 @@ class Trial:
                 time.sleep(min(2, remaining))
         raise Pending(f'Waiting for {reason} at height {height}')
 
-    def balances(self, height):
+    def balances(self, height, checkpoint):
         def verify_role(role):
             cover = self.state['cover']
             amounts = {}
@@ -416,7 +426,9 @@ class Trial:
                 if cover is None:
                     require(height == 1 and len(row['outputs']) == 1, 'Missing Mint credit')
                     cover = identifier(row['outputs'][0]['components'][0]['cover'])
-                amounts['ABC'[i]] = check_balance(row, self.plan, height, i, cover)
+                amounts['ABC'[i]] = check_balance(row, self.plan, height, i, cover,
+                                                  checkpoint=checkpoint,
+                                                  initial_anchor=self.initial_anchor)
             return cover, amounts
 
         # Each replay client must load its own inventory. Overlap the two
@@ -480,8 +492,10 @@ class Trial:
         if args.resubmit_payment:
             require(len(self.checkpoints) in (1, 2) and len(self.ops) == len(self.checkpoints) + 1
                     and args.resubmit_payment == self.ops[-1], 'No such pending transfer')
-            self.wait(len(self.checkpoints), args.wait_seconds)
-            self.balances(len(self.checkpoints))
+            height = len(self.checkpoints)
+            tip = self.wait(height, args.wait_seconds)
+            self.balances(height, tip)
+            require(tip == self.wait(height, args.wait_seconds), 'Tip moved before resubmission')
             self.submit(args.resubmit_payment)
         if not self.ops:
             require(not self.state['mining'], 'Interrupted miner, check the original Mint ID')
@@ -499,7 +513,7 @@ class Trial:
         while True:
             height = len(self.ops)
             tip = self.wait(height, args.wait_seconds)
-            amounts = self.balances(height)
+            amounts = self.balances(height, tip)
             require(tip == self.wait(height, args.wait_seconds), 'Tip moved while checking balances')
             if len(self.checkpoints) < height:
                 self.checkpoints.append(tip)

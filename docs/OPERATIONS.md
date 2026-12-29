@@ -110,6 +110,7 @@ and a newly created payout wallet, use the authenticated domain and currency.
 
 ```sh
 rld mine --node http://127.0.0.1:18443 --currency currency.json \
+  --genesis genesis.json --expected-genesis "$GENESIS_ID" --expected-initial-anchor "$ANCHOR" \
   --expected-domain "$DOMAIN_ID" --key miner.wallet --key-head miner.head --threads 1
 ```
 
@@ -155,10 +156,13 @@ same public configuration checks without wallet arguments or mining, use:
 
 ```sh
 rld mine-check --node https://node.example --currency currency.json \
+  --genesis genesis.json --expected-genesis "$GENESIS_ID" --expected-initial-anchor "$ANCHOR" \
   --tls-certificate node.pem --tls-pin "$APPROVED_NODE_PIN" --expected-domain "$DOMAIN_ID"
 ```
 
 Use the approved endpoint, descriptor, certificate, pin and nonzero domain ID.
+Monetary mining requires the signed genesis, its expected checkpoint ID and
+initial anchor on both commands. Check these values independently before use.
 The CLI option `--expected-domain` pins the domain across all work pages. The
 desktop requires it on both `mine-check` and `mine`, and checks the domain
 again on certified balance snapshots. The JSON

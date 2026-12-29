@@ -247,6 +247,16 @@ fn currency_inspection_rejects_legacy_units_even_with_current_images() {
 }
 
 #[tokio::test]
+async fn monetary_mining_requires_signed_genesis_before_wallet_or_work() {
+    let mut fixture = PublicDescriptor::new();
+    fixture.currency.network = "monetary".into();
+    fixture.write();
+    let output = fixture.check("http://127.0.0.1:18443", &[]).await;
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("monetary mining requires signed"));
+}
+
+#[tokio::test]
 async fn historic_programs_are_rejected_without_touching_the_descriptor() {
     let mut fixture = PublicDescriptor::new();
     let active = fixture.currency.id();
