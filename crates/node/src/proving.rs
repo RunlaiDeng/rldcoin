@@ -5,6 +5,7 @@ use crate::{runtime::Initial, store::MAX_RECORD};
 use anyhow::{Context, Result, ensure};
 use rld_protocol::{
     codec::{Id, decode, hash},
+    mints::index::Claim as MintClaim,
     model::*,
     proof,
     state::State,
@@ -85,6 +86,56 @@ struct CapturedMaps {
     controllers: Option<proof::ControllerAccess>,
 }
 
+// This is a scheduling budget, not a limit on the Mint index relation.
+const MINT_INDEX_BATCH: u64 = 64;
+
+fn mint_target(
+    mut lo: u64,
+    mut lower: MintClaim,
+    mut hi: u64,
+    mut upper: MintClaim,
+    mut claim_at: impl FnMut(u64) -> Result<MintClaim>,
+) -> Result<Option<u64>> {
+    let ordered = |a: &MintClaim, b: &MintClaim| {
+        a.currency == b.currency && a.home == b.home && (a.count < b.count || a == b)
+    };
+    ensure!(
+        lo <= hi
+            && (lo != 0 || lower.count == 0)
+            && upper.count <= u64::from(rld_protocol::ROOTS) * u64::from(rld_protocol::SLOTS)
+            && ordered(&lower, &upper)
+            && (lo != hi || lower == upper),
+        "Mint correspondence count/prefix mismatch"
+    );
+    if lower == upper {
+        return Ok(None);
+    }
+    let base = lower.count;
+    if upper.count - base <= MINT_INDEX_BATCH {
+        return Ok(Some(hi));
+    }
+
+    // Counts only grow. Find the last committed height inside the budget,
+    // including any intervening blocks with no new records. If the first
+    // increase alone exceeds it, that entire block must still make progress.
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        let claim = claim_at(mid)?;
+        ensure!(
+            ordered(&lower, &claim) && ordered(&claim, &upper),
+            "Mint correspondence count/prefix mismatch"
+        );
+        if claim.count - base <= MINT_INDEX_BATCH {
+            lo = mid;
+            lower = claim;
+        } else {
+            hi = mid;
+            upper = claim;
+        }
+    }
+    Ok(Some(if lower.count == base { hi } else { lo }))
+}
+
 #[derive(Clone)]
 pub struct ProofContext {
     pub(crate) initial: Initial,
@@ -113,30 +164,19 @@ impl ProofContext {
             .mint_claim()
     }
     pub fn next_mint_index_target(&self) -> Result<Option<u64>> {
-        let Some((at, certificate)) = self.mint_certificates.latest()? else {
-            return Ok(Some(0));
+        // The witness already supports starting from the empty index. Do
+        // not schedule a proof for it, even after many non-Mint blocks.
+        let (at, base) = match self.mint_certificates.latest()? {
+            Some((at, certificate)) => (at, certificate.claim.clone()),
+            None => (0, self.mint_claim_at(0)?),
         };
-        let current = self.mint_claim_at(self.state.sequence)?;
-        if current == certificate.claim {
-            return Ok(None);
-        }
-        ensure!(
-            current.count > certificate.claim.count && at < self.state.sequence,
-            "Mint correspondence count/prefix mismatch"
-        );
-        let (mut lo, mut hi) = (
-            at.checked_add(1).context("Mint anchor exhaustion")?,
+        mint_target(
+            at,
+            base,
             self.state.sequence,
-        );
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if self.mint_claim_at(mid)?.count > certificate.claim.count {
-                hi = mid
-            } else {
-                lo = mid + 1
-            }
-        }
-        Ok(Some(lo))
+            self.mint_claim_at(self.state.sequence)?,
+            |sequence| self.mint_claim_at(sequence),
+        )
     }
     pub fn mint_index_input(&self, at: u64) -> Result<proof::NativeInput> {
         use rld_protocol::mints::index::{Append, Witness};
@@ -1047,5 +1087,117 @@ impl ProofContext {
             covers: m.covers,
             cancellation_authorization: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod mint_target_tests {
+    use super::*;
+
+    // Only the scheduling observations are synthetic. The scheduler neither
+    // issues nor verifies certificates.
+    fn claim(count: u64) -> MintClaim {
+        MintClaim {
+            currency: Id([1; 32]),
+            home: Id([2; 32]),
+            events: Id::digest(&count.to_be_bytes()),
+            slots: Id::digest(&count.to_le_bytes()),
+            count,
+        }
+    }
+
+    fn plan(counts: &[u64], start: u64) -> Result<Option<u64>> {
+        let end = counts.len() as u64 - 1;
+        let get = |at: u64| claim(counts[at as usize]);
+        mint_target(start, get(start), end, get(end), |at| Ok(get(at)))
+    }
+
+    #[test]
+    fn empty_or_unchanged_index_is_idle() -> Result<()> {
+        assert_eq!(plan(&[0], 0)?, None);
+        assert_eq!(plan(&[0, 0, 0], 0)?, None);
+        assert_eq!(plan(&[0, 8, 8, 8], 1)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_empty_witness_still_executes() -> Result<()> {
+        use rld_protocol::{ATOMS, CAP, ENCODING, REWARD, ROOTS, SLOTS, codec::Amount, mints};
+
+        let home = Id([2; 32]);
+        let currency = Currency {
+            bootstrap: home,
+            roots: ROOTS,
+            slots: SLOTS,
+            reward: Amount(REWARD),
+            atoms: Amount(ATOMS),
+            cap: Amount(CAP),
+            proof: crate::executable_profile()?,
+            limits: Limits::default(),
+            succession: Id::digest(b"RLD-HANDOFF-1"),
+            work_profile: rld_protocol::work::profile_id(),
+            encoding: ENCODING.into(),
+            bootstrap_validators: vec![Id([3; 32])],
+            network: "research".into(),
+            issuance_start: 1_800_000_000,
+        };
+        let expected = mints::Mints::new(currency.id(), home).index_claim()?;
+        let witness = mints::index::Witness {
+            currency,
+            home,
+            predecessor: None,
+            complete: None,
+            steps: vec![],
+        };
+        assert_eq!(mints::index::execute(&witness)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn schedule_the_tip_immediately_when_it_fits() -> Result<()> {
+        for n in [1, 63, 64] {
+            let at = mint_target(1, claim(9), 500, claim(9 + n), |_| unreachable!())?;
+            assert_eq!(at, Some(500));
+        }
+        assert_eq!(plan(&[0, 1, 2, 3], 0)?, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn coalesce_sparse_history_without_splitting_a_block() -> Result<()> {
+        let counts = [0, 0, 3, 60, 64, 64, 75, 101, 129];
+        assert_eq!(plan(&counts, 0)?, Some(5));
+        assert_eq!(plan(&counts, 5)?, Some(7));
+        assert_eq!(plan(&counts, 7)?, Some(8));
+        assert_eq!(plan(&[0, 0, 0, 79, 79, 100], 0)?, Some(3));
+        assert_eq!(plan(&[0, 6, 6, 71], 1)?, Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn search_is_logarithmic_even_at_the_height_limit() -> Result<()> {
+        let mut reads = 0;
+        let found = mint_target(0, claim(0), u64::MAX, claim(65), |_| {
+            reads += 1;
+            Ok(claim(64))
+        })?;
+        assert_eq!(found, Some(u64::MAX - 1));
+        assert!(reads <= 64);
+        Ok(())
+    }
+
+    #[test]
+    fn refuse_inconsistent_observations_and_propagate_history_errors() {
+        assert!(plan(&[1, 2], 0).is_err());
+        assert!(plan(&[0, 7, 6], 1).is_err());
+        assert!(plan(&[0, 100, 65], 0).is_err());
+        assert!(plan(&[0, u64::MAX], 0).is_err());
+        assert!(mint_target(2, claim(0), 1, claim(0), |_| unreachable!()).is_err());
+        assert!(mint_target(1, claim(2), 1, claim(3), |_| unreachable!()).is_err());
+        let mut changed = claim(3);
+        changed.slots = Id::ZERO;
+        assert!(mint_target(1, claim(3), 2, changed, |_| unreachable!()).is_err());
+        let error = mint_target(0, claim(0), 2, claim(70), |_| anyhow::bail!("missing"));
+        assert_eq!(error.unwrap_err().to_string(), "missing");
     }
 }

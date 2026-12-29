@@ -1,5 +1,6 @@
 //! Separate bounded proving lanes. Witness replay never holds the live node
 //! mutex; immutable observations grant no new ledger or signing authority.
+mod shared;
 use super::*;
 use crate::{proving::ProofContext, store::sync_dir};
 use fs2::FileExt;
@@ -650,6 +651,16 @@ async fn execute(
         return verify(job, receipt).await;
     }
     let _attempt = workspace.begin(job.id)?;
+    // A shared hit is only a candidate until the local verifier checks it.
+    // Keep the slot reserved while proving so a second process can retry.
+    let pool = shared::Slot::claim(&job)?;
+    if let Some(slot) = &pool
+        && let Some(candidate) = slot.read()?
+    {
+        let receipt = verify(job, candidate).await?;
+        crate::store::atomic_replace(&complete, &encode(&receipt))?;
+        return Ok(receipt);
+    }
     let mut nonce = [0u8; 32];
     OsRng.fill_bytes(&mut nonce);
     let stem = format!("{}-{}-attempt-{}", job.kind(), job.id, Id(nonce));
@@ -739,5 +750,10 @@ async fn execute(
     );
     fs::rename(output, complete)?;
     sync_dir(&workspace.root)?;
+    if let Some(slot) = pool
+        && let Err(error) = slot.store_verified(&receipt)
+    {
+        tracing::warn!("could not share verified receipt: {error:#}");
+    }
     Ok(receipt)
 }

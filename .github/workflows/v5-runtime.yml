@@ -2,7 +2,7 @@ name: V5 PQ replay runtime
 on:
   workflow_dispatch:
   push:
-    branches: [verify/v5-pq-runtime, main]
+    branches: [verify/v5-pq-runtime, verify/v5-proof-cost, main]
     paths:
       - 'tools/v5/runtime/**'
       - '.github/workflows/v5-runtime.yml'
@@ -13,6 +13,7 @@ permissions:
   contents: read
 jobs:
   linux:
+    if: github.ref_name != 'verify/v5-proof-cost'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -66,3 +67,44 @@ jobs:
           path: ${{ runner.temp }}/v5
           retention-days: 7
           if-no-files-found: error
+  proof-cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+          components: rustfmt, clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: proof-tests-linux-1.98-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            proof-tests-linux-1.98-${{ hashFiles('Cargo.lock') }}-
+      - name: Run production scheduling and receipt tests
+        run: |
+          set -euo pipefail
+          cargo test --locked -p rld-node --lib mint_target_tests
+          cargo test --locked -p rld-node --lib service::proofs::shared
+          cargo test --locked -p rld-node --lib --no-run --message-format=json > "$RUNNER_TEMP/tests.jsonl"
+          src=$(jq -r 'select(.executable != null) | .executable' "$RUNNER_TEMP/tests.jsonl")
+          test -x "$src"
+          cp "$src" "$RUNNER_TEMP/receipt-tests"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v4-receipt-tests-${{ github.sha }}
+          path: ${{ runner.temp }}/receipt-tests
+          retention-days: 3
+          if-no-files-found: error
+      - run: cargo clippy --locked -p rld-node --lib --tests --no-deps -- -D warnings
+      - run: cargo fmt --all -- --check
