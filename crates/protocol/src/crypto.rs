@@ -1,5 +1,5 @@
 use crate::{
-    codec::{Id, hash, sorted_unique, tagged},
+    codec::{Id, sorted_unique, tagged},
     model::*,
 };
 use anyhow::{Result, ensure};
@@ -65,30 +65,62 @@ pub fn identity_attestations(
     }
     Ok(())
 }
+// The inventory has only two fixed-shape tagged tuples. Encode each exactly
+// once, directly into stack space. Even a maximum u64 epoch and the
+// longest tag fit. Keep byte parity with codec::tagged in the tests below.
+fn inventory_hash<T: minicbor::Encode<()>>(fields: T) -> Id {
+    let mut bytes = [0u8; 256];
+    let mut rest = &mut bytes[..];
+    minicbor::encode(fields, &mut rest).expect("bounded inventory tuple");
+    let remaining = rest.len();
+    Id::digest(&bytes[..bytes.len() - remaining])
+}
+
 pub fn key_leaf(config: &Configuration, validator: Id, pool: bool, index: u32, key: Id) -> Id {
-    hash(
+    inventory_hash((
         if pool {
             "RLD-CONTROLLER-KEY"
         } else {
             "RLD-NATIVE-KEY"
         },
+        crate::PROTOCOL,
         config.currency,
-        &(
-            config.domain,
-            validator,
-            if pool {
-                config.pool_epoch
-            } else {
-                config.epoch
-            },
-            index,
-            key,
-        ),
-    )
+        config.domain,
+        validator,
+        if pool {
+            config.pool_epoch
+        } else {
+            config.epoch
+        },
+        index,
+        key,
+    ))
 }
 pub fn key_node(c: Id, a: Id, b: Id) -> Id {
-    hash("RLD-KEY-NODE", c, &(a, b))
+    inventory_hash(("RLD-KEY-NODE", crate::PROTOCOL, c, a, b))
 }
+
+#[test]
+fn inventory_tuple_encoding_matches_generic_codec() {
+    use crate::codec::hash;
+
+    let c = Id([1; 32]);
+    let d = Id([2; 32]);
+    let v = Id([3; 32]);
+    let k = Id([4; 32]);
+    assert_eq!(key_node(c, v, k), hash("RLD-KEY-NODE", c, &(v, k)));
+    for tag in ["RLD-NATIVE-KEY", "RLD-CONTROLLER-KEY"] {
+        for epoch in [0, 23, 24, 255, 256, u64::MAX] {
+            for i in [0, 23, 24, 255, 256, 65535, u32::MAX] {
+                assert_eq!(
+                    inventory_hash((tag, crate::PROTOCOL, c, d, v, epoch, i, k)),
+                    hash(tag, c, &(d, v, epoch, i, k))
+                );
+            }
+        }
+    }
+}
+
 pub fn verify_leaf(config: &Configuration, leaf: &KeyLeaf, pool: bool, index: u32) -> Result<()> {
     ensure!(
         index < crate::KEY_COUNT && leaf.path.len() == 16,
