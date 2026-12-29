@@ -1,0 +1,68 @@
+name: V5 PQ replay runtime
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-pq-runtime, main]
+    paths:
+      - 'tools/v5/runtime/**'
+      - '.github/workflows/v5-runtime.yml'
+      - 'crates/**'
+      - 'Cargo.*'
+      - 'spec/EXECUTABLE_PROFILE.json'
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      CARGO_BUILD_JOBS: '4'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Isolate V5 from the V4 workspace
+        run: |
+          set -euo pipefail
+          echo "LAB=$RUNNER_TEMP/replay" >> "$GITHUB_ENV"
+          python3 -I -B tools/v5/runtime/stage.py "$RUNNER_TEMP/replay"
+          git diff --exit-code
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ env.LAB }}/target
+          key: pq-v5-linux-1.98-${{ hashFiles('Cargo.lock', 'tools/pq-mainnet-research/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            pq-v5-linux-1.98-${{ hashFiles('Cargo.lock', 'tools/pq-mainnet-research/Cargo.lock') }}-
+      - name: Compile the research node, wallet and verifier
+        run: |
+          set -euo pipefail
+          cd "$LAB"
+          cargo fetch --locked
+          cargo build --release --locked --offline -p rld --bin rld --example settlement
+          cargo test --release --locked --offline -p rld-protocol --lib pq::tests
+      - name: Package public binaries without any accounts or ledger
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/v5"
+          cd "$RUNNER_TEMP/v5"
+          cp "$LAB/target/release/rld" "$LAB/target/release/examples/settlement" .
+          cp "$LAB/spec/EXECUTABLE_PROFILE.json" .
+          echo "$GITHUB_SHA" > revision.txt
+          ./rld profile | tee profile.json
+          sha256sum rld settlement EXECUTABLE_PROFILE.json revision.txt profile.json > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v5-replay-linux-${{ github.sha }}
+          path: ${{ runner.temp }}/v5
+          retention-days: 7
+          if-no-files-found: error
