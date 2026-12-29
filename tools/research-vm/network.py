@@ -35,10 +35,16 @@ STATUS = '/v1/status'
 ROUTES = re.compile(r'/v1/(?:status|initial|blocks\?after=0&limit=4|'
                     r'state-proof\?at=[123]&collection=outputs&key=[a-f0-9]{64})')
 HOST = '127.0.0.1'
-# Retry only a read of the pinned loopback services. Invalid bindings, TLS
-# certificates, malformed data and non-success HTTP responses stay fatal.
+
+
+class StatusBusy(ConnectionError):
+    """A pinned node could not admit a read-only status request."""
+
+
+# Only the node's explicit capacity response is transient. Never resend a
+# signed operation, change endpoints, or retry a failed identity check.
 TRANSIENT_READ = (ConnectionRefusedError, ConnectionResetError, TimeoutError,
-                  http.client.RemoteDisconnected)
+                  http.client.RemoteDisconnected, StatusBusy)
 
 
 def check_folder(folder):
@@ -85,12 +91,17 @@ def get(node, path, *, timeout=15):
         reply = conn.getresponse()
         limit = 65536 if path == STATUS else 16 * 1024 * 1024
         length = reply.getheader('Content-Length')
-        require(reply.status == 200 and reply.getheader('Content-Encoding') in (None, 'identity')
+        busy = path == STATUS and reply.status == 503
+        require((reply.status == 200 or busy) and reply.getheader('Content-Encoding') in (None, 'identity')
                 and (length is None or length.isdecimal() and int(length) <= limit),
                 f'Unexpected reply from {path}, HTTP {reply.status}')
         data = reply.read(limit + 1)
         require(0 < len(data) <= limit and (length is None or len(data) == int(length)),
                 'Missing, oversized or truncated reply')
+        if busy:
+            require(data == b'{"error":"public request capacity exhausted before admission","settled":false}',
+                    'Unrecognized HTTP 503 status response')
+            raise StatusBusy('Node status at capacity')
         return data
     finally:
         conn.close()
@@ -427,7 +438,14 @@ def main(argv=None):
             for role in ['validator', 'observer', *info['replicas']]:
                 require(info[role]['tls_certificate'] == str(folder / (role + '.pem')),
                         'Unexpected certificate location')
-            return status(info)
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    return status(info, deadline=deadline)
+                except StatusBusy:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.25)
         write_new(folder / 'stop', b'')
         deadline = time.monotonic() + 45
         while True:

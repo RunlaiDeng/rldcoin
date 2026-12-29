@@ -24,6 +24,8 @@ v4 每次通过认证的 Mint 产生 1 RLD，等于 10²⁴ 个原子单位。�
 
 在仓库根目录运行以下命令，将示例端口及外部文件路径换成测试现场的实际值。目标目录必须尚未创建。端点只供经过授权的无价值隔离域使用。
 
+使用 `rld-research-full-replay-1` 时，另行保留与签名创世绑定的公开库存 `admission.cbor`。单独启动验证器时，在下面的 `cargo run` 命令前加上 `RLD_PUBLIC_INVENTORY="/research/admission.cbor"`，路径换成该文件的绝对路径。验证器会重新计算库存根并从头核验签名历史。该模式没有压缩回执，不能用于主网验收。默认压缩证明流程无需此文件。
+
 ```sh
 python3 -B tools/settlement/capture.py --plan /research/plan.json \
   --validator-port 18081 --observer-port 18082 --output /research/run-1

@@ -37,15 +37,15 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.seen.append(self.path)
-        body = json.dumps(row()).encode()
-        self.send_response(200)
+        status, body = self.server.replies.pop(0) if self.server.replies else (200, json.dumps(row()).encode())
+        self.send_response(status)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
 
 @contextlib.contextmanager
-def tls_server(work):
+def tls_server(work, replies=()):
     with HTTPServer((net.HOST, 0), Fixture) as origin:
         node = net.endpoint(work, 'validator', origin.server_port, {'PATH': os.defpath})
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -53,6 +53,7 @@ def tls_server(work):
         ctx.load_cert_chain(node['tls_certificate'], work / 'validator.key')
         origin.socket = ctx.wrap_socket(origin.socket, server_side=True)
         origin.seen = []
+        origin.replies = list(replies)
         thread = threading.Thread(target=origin.serve_forever, args=(0.05,))
         thread.start()
         try:
@@ -67,6 +68,18 @@ class Network(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
+
+    def test_only_explicit_status_overload_is_transient(self):
+        busy = (503, b'{"error":"public request capacity exhausted before admission","settled":false}')
+        with tls_server(self.work, [busy, busy, (503, b'{}'), (401, busy[1])]) as (node, seen):
+            with self.assertRaises(net.StatusBusy):
+                net.get(node, net.STATUS)
+            self.assertIsInstance(net.StatusBusy(), net.TRANSIENT_READ)
+            for path in ('/v1/initial', net.STATUS, net.STATUS):
+                with self.assertRaises(net.Failure):
+                    net.get(node, path)
+            self.assertEqual(json.loads(net.get(node, net.STATUS)), row())
+            self.assertEqual(seen, [net.STATUS, '/v1/initial', net.STATUS, net.STATUS, net.STATUS])
 
     def test_tls_and_capture(self):
         with tls_server(self.work) as (node, seen):

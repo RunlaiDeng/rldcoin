@@ -132,3 +132,9 @@ directory, unpacks them and verifies the three final balances and checkpoint
 through the desktop adapter against the live observer. It never reads
 wallets, submits work or sends a payment. It does not exercise the GUI.
 A passing offline self-check has no authority to start a monetary network.
+
+If the desktop closes while a reward is pending, reopen the same wallet and
+use **核对余额**. A new session can verify its spendable outputs but does not
+restore the previous queue counter. Keep the original operation ID when
+reconciling a research run. An unavailable status page cannot establish
+whether a previous transaction settled.
