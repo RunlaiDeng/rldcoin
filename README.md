@@ -7,9 +7,12 @@ This revision changes the denomination, issuance budget and monetary fee limits.
 [settlement evidence workflow](tools/settlement/README.zh-CN.md) and
 [isolated Linux rehearsal](tools/research-vm/README.zh-CN.md) together.
 
-**V5 research** — [ML-DSA-65 inventory, CPU dispatch and proof measurements](tools/v5/README.zh-CN.md).
-The isolated V5 tools have no spending authority. The active v4 runtime still
-uses Ed25519. The 3.2.0 proof profile requires a fresh research domain.
+**Proof costs and V5 research.** The default V4 node skips empty Mint index work,
+coalesces outstanding index updates and can reuse independently verified receipts
+on the same host. V4 still uses Ed25519. The [isolated V5 runtime](tools/v5/runtime/README.zh-CN.md)
+uses ML-DSA-65 and hybrid TLS key exchange on a fresh, zero-allocation research ledger.
+It uses bounded replay and has no authority over V4 funds. See the [measurements and tools](tools/v5/README.zh-CN.md).
+The 3.2.0 proof profile requires a fresh research domain.
 Keep the matching earlier release for 3.0.6 evidence.
 
 The current native guest uses contiguous input, accelerated SHA-256 and a

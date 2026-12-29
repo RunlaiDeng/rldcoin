@@ -11,6 +11,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check_admission
+import check_contact
 import check_tls
 import stage
 
@@ -56,6 +57,7 @@ def run(root, binaries, validators):
                     raise RuntimeError("network startup failed")
                 time.sleep(0.5)
             tls = check_tls.probe(binary, work)
+            contact = check_contact.verify(work)
             status = json.loads(subprocess.check_output([*command, "status", "--work", work],
                                                         timeout=30))
             if (not status["synchronized"] or len(status["nodes"]) != validators + 1
@@ -70,7 +72,7 @@ def run(root, binaries, validators):
                 synchronized_nodes=len(status["nodes"]), height=0, issued_RLD="0",
                 inventory_keys=manifest["inventory_keys"], witness_bytes=manifest["witness_bytes"],
                 prepare_wall_seconds=elapsed, inventory_check_seconds=admission["elapsed_seconds"],
-                tls=tls, **interop)
+                tls=tls, **contact, **interop)
 
 
 if __name__ == "__main__":
