@@ -654,17 +654,30 @@ async fn execute(
     // A shared hit is only a candidate until the local verifier checks it.
     // Keep the slot reserved while proving so a second process can retry.
     let pool = shared::Slot::claim(&job)?;
-    if let Some(slot) = &pool
-        && let Some(candidate) = slot.read()?
-    {
-        let receipt = verify(job, candidate).await?;
-        crate::store::atomic_replace(&complete, &encode(&receipt))?;
-        return Ok(receipt);
-    }
     let mut nonce = [0u8; 32];
     OsRng.fill_bytes(&mut nonce);
     let stem = format!("{}-{}-attempt-{}", job.kind(), job.id, Id(nonce));
     let output = workspace.root.join(format!("{stem}.output.cbor"));
+    if let Some(slot) = &pool {
+        let hit = match slot.read() {
+            Ok(Some(candidate)) => verify(job.clone(), candidate).await.map(Some),
+            other => other,
+        };
+        match hit {
+            Ok(Some(receipt)) => {
+                // Preserve a partial write under the unique attempt name on crash.
+                private_create(&output, &encode(&receipt))?;
+                ensure!(!complete.exists(), "shared publication raced");
+                fs::rename(output, complete)?;
+                sync_dir(&workspace.root)?;
+                return Ok(receipt);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!("rejected shared receipt, proving locally: {error:#}");
+            }
+        }
+    }
     private_create(
         &workspace.root.join(format!("{stem}.cbor")),
         &encode(&(job.id, job.image, Id::digest(&job.journal))),
