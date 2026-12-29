@@ -1,0 +1,51 @@
+name: Measure candidate execution profile
+on:
+  push:
+    branches: [release/earth-readiness-v3]
+    paths: ['crates/protocol/src/**', 'methods/**', '.github/workflows/measure.yml']
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+          components: rustfmt, clippy
+      - name: Fetch both locks and stage the verified Linux toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path methods/guest/Cargo.toml
+          compiler="$RUNNER_TEMP/guest-rust.tar.gz"
+          curl --fail --show-error --silent --location --retry 2 \
+            --connect-timeout 15 --max-time 360 --max-filesize 490849318 \
+            --proto '=https' --proto-redir '=https' --output "$compiler" \
+            https://github.com/risc0/rust/releases/download/r0.1.88.0/rust-toolchain-x86_64-unknown-linux-gnu.tar.gz
+          test "$(wc -c < "$compiler")" -eq 490849318
+          printf '%s  %s\n' 222651797ba58f0bafd959191a48d23b35b3266d9e082fc49fb4d84733064fce "$compiler" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/guest-rust"
+          tar xzf "$compiler" -C "$RUNNER_TEMP/guest-rust"
+          echo "RLD_GUEST_TOOLCHAIN=$RUNNER_TEMP/guest-rust" >> "$GITHUB_ENV"
+      - name: Format report and protocol tests
+        run: |
+          cargo fmt -p rld-protocol -- --check
+          cargo test --locked --offline -p rld-protocol
+      - name: Compile two clean guest pairs and compare the SDK measurements
+        run: |
+          set -euo pipefail
+          cargo build --locked --offline -p rld-methods
+          python3 -I methods/guest_build.py "$RUNNER_TEMP/rebuilt"
+          python3 -B tools/measure-candidate.py "$RUNNER_TEMP/rebuilt"
