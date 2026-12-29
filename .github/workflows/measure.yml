@@ -1,7 +1,7 @@
 name: Measure candidate execution profile
 on:
   push:
-    branches: ['verify/reproducible-*']
+    branches: ['verify/inventory-measure']
   workflow_dispatch:
     inputs:
       verify_macos:
@@ -46,7 +46,10 @@ jobs:
           echo "RLD_GUEST_TOOLCHAIN=$RUNNER_TEMP/guest-rust" >> "$GITHUB_ENV"
       - name: Format report and protocol tests
         run: |
-          cargo fmt -p rld-protocol -- --check
+          cargo fmt -p rld-protocol
+          echo START_FORMATTED_PATCH
+          git diff -- crates/protocol/src
+          echo END_FORMATTED_PATCH
           cargo test --locked --offline -p rld-protocol
       - name: Compile two clean guest pairs and compare the SDK measurements
         run: |

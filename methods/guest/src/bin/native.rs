@@ -1,7 +1,11 @@
 #![no_main]
 risc0_zkvm::guest::entry!(main);
 fn main() {
-    let bytes: Vec<u8> = risc0_zkvm::guest::env::read();
+    // One contiguous slice instead of serializing every byte as a separate word.
+    let length: u32 = risc0_zkvm::guest::env::read();
+    assert!((1..=1024 * 1024 * 1024).contains(&length));
+    let mut bytes = vec![0u8; length as usize];
+    risc0_zkvm::guest::env::read_slice(&mut bytes);
     let input: rld_protocol::proof::NativeInput =
         rld_protocol::codec::decode(&bytes, 1024 * 1024 * 1024)
             .expect("canonical bounded native input");
