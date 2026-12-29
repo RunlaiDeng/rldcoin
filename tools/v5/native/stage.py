@@ -1,0 +1,159 @@
+"""Stage a local V5 segmented replay host without a guest, VM or external prover."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tomllib
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from runtime import stage as replay
+from runtime.stage import ROOT, replace, section
+
+
+def packages(raw):
+    records = tomllib.loads(raw)["package"]
+    counts = Counter(p["name"] for p in records)
+    graph = {p["name"] if counts[p["name"]] == 1 else p["name"] + " " + p["version"]: p
+             for p in records}
+    if len(graph) != len(records) or any(edge not in graph for pkg in records
+                                         for edge in pkg.get("dependencies", [])):
+        raise ValueError("ambiguous or incomplete lock graph")
+    return graph
+
+
+def prune(raw):
+    """Keep the locked closure of the node and CLI, preserving Cargo's version order."""
+    graph = packages(raw)
+    header, *blocks = raw.rstrip().split("\n\n")
+    blocks = dict(zip(graph, blocks, strict=True))
+    for dep in ("bincode", "risc0-zkvm"):
+        graph["rld-protocol"]["dependencies"].remove(dep)
+        blocks["rld-protocol"] = blocks["rld-protocol"].replace(f' "{dep}",\n', "")
+    keep, pending = set(), ["rld"]
+    while pending:
+        key = pending.pop()
+        if key not in keep:
+            keep.add(key)
+            pending.extend(graph[key].get("dependencies", []))
+    counts = Counter(graph[k]["name"] for k in keep)
+    # Cargo disambiguates a dependency label only while multiple versions remain.
+    result = [header]
+    for key, block in blocks.items():
+        if key in keep:
+            for dep in graph[key].get("dependencies", []):
+                name = graph[dep]["name"]
+                if dep != name and counts[name] == 1:
+                    block = block.replace(f' "{dep}",', f' "{name}",')
+            result.append(block)
+    return "\n\n".join(result) + "\n"
+
+
+def audit_lock(original, candidate):
+    def identity(p):
+        return p["name"], p["version"], p.get("source"), p.get("checksum")
+
+    reviewed = {identity(p) for p in packages(original).values()}
+    graph = packages(candidate)
+    for p in graph.values():
+        if identity(p) not in reviewed or p["name"].startswith("risc0") or p["name"] in (
+                "rld-prover", "rld-methods", "bincode"):
+            raise ValueError(f"unexpected dependency {p['name']}")
+    if {p["name"] for p in graph.values() if "source" not in p} != {"rld", "rld-protocol", "rld-node"}:
+        raise ValueError("unexpected workspace")
+    if "libcrux-ml-dsa" not in graph["rld-protocol"]["dependencies"]:
+        raise ValueError("missing ML-DSA")
+
+
+def host(out):
+    src = out / "crates/protocol/src"
+    proof = src / "proof.rs"
+    section(proof, "use bincode::Options;", "pub struct Verifier", "\n")
+    section(proof, "pub fn default_parameters()", "pub fn native_journal(", "")
+    # Both replay handlers already run require_profile(), including currency
+    # validation. No failure, profile or seal can select another verifier.
+    section(proof, '        #[cfg(not(target_os = "zkvm"))]\n        if self.currency.full_replay() {\n'
+                   '            return crate::replay::check_inventory', "    pub fn native(&self,",
+            '''        crate::replay::check_inventory(self.currency, config, &p.receipt)
+    }
+    pub fn receipt(&self, _image: Id, _journal: &[u8], _seal: &Blob) -> Result<()> {
+        anyhow::bail!("compact receipts are not supported by the replay-only host")
+    }
+''')
+    section(proof, '        #[cfg(not(target_os = "zkvm"))]', "    pub fn witness(",
+            '''        crate::replay::check_checkpoint(self.currency, p)
+    }
+''')
+    section(proof, "pub fn encode_receipt(", "#[derive(", "")
+    codec = src / "codec.rs"
+    replace(codec, '#[cfg(not(target_os = "zkvm"))]\nuse sha2', "use sha2")
+    section(codec, '        #[cfg(target_os = "zkvm")]', "    pub fn parse(",
+            "        Self(Sha256::digest(bytes).into())\n    }\n")
+
+    service = out / "crates/node/src/service.rs"
+    proofs = service.parent / "service/proofs.rs"
+    # Keep configuration defaults for existing local orchestration. Never
+    # launch a prover, even for an explicitly supplied executable path.
+    worker = proofs.read_text()
+    defaults = worker[worker.index("pub(super) fn default_bytes()"):worker.index("/// This workspace owns")]
+    replace(service, "mod proofs;", "mod proofs {\n" + defaults + "}")
+    replace(service, "pub use proofs::check_prover_profile;", '''pub async fn check_prover_profile(_: &Path) -> Result<()> {
+    anyhow::bail!("external proving disabled in the replay-only host")
+}''')
+    replace(service, "store::{private_create, read_bounded}", "store::read_bounded")
+    replace(service, "    fs,\n", "")
+    section(service, "    let proof_workspace = config", "    let currency = node.core.state.currency;",
+            '    ensure!(config.proof_executable.is_none(), "replay requires no proof executable");\n')
+    section(service, "        let proof_task =", "        tasks\n    })\n    .await", "")
+    proofs.unlink()
+    shutil.rmtree(proofs.with_suffix(""))
+    with (out / "crates/cli/src/v5_tests.rs").open("a") as suite:
+        suite.write("\n" + (HERE / "tests.rs").read_text())
+
+
+def stage(out, *, resolve=False):
+    out = out.resolve()
+    replay.stage(out, long_run=True)
+    profile = out / "spec/EXECUTABLE_PROFILE.json"
+    profile.unlink()
+    host(out)
+    manifest = out / "Cargo.toml"
+    replace(manifest, ', "crates/prover", "methods"', "")
+    replace(manifest, 'exclude = ["methods/guest"]\n', "")
+    section(manifest, 'risc0-zkvm = ', "[profile.release]", "\n")
+    replace(out / "crates/protocol/Cargo.toml", "risc0-zkvm.workspace = true\nbincode.workspace = true\n", "")
+    shutil.rmtree(out / "crates/prover")
+    shutil.rmtree(out / "methods")
+    (out / "methods").mkdir()
+    binding = out / "methods/binding.rs"
+    shutil.copyfile(ROOT / "methods/binding.rs", binding)
+    section(binding, '        root.join("methods/Cargo.toml"),', "    ];",
+            '        root.join("methods/binding.rs"),\n')
+    replace(binding, ', "methods/src", "methods/guest/src"', "")
+    shutil.copyfile(ROOT / "crates/node/build.rs", out / "crates/node/build.rs")
+
+    lock = out / "Cargo.lock"
+    candidate = prune(lock.read_text())
+    audit_lock(candidate, candidate)
+    lock.write_text(candidate)
+    if resolve:
+        # Cargo can drop additional optional edges once prover features are
+        # gone. Only an exact subset of the reviewed pins may be used.
+        subprocess.run(["cargo", "metadata", "--format-version", "1"], cwd=out,
+                       stdout=subprocess.DEVNULL, check=True)
+        audit_lock(candidate, lock.read_text())
+    original = json.loads((ROOT / "spec/EXECUTABLE_PROFILE.json").read_bytes())
+    original["source_files"] = [f for f in original["source_files"]
+                                if not f["path"].startswith("methods/") or f["path"] == "methods/binding.rs"]
+    return replay.bind(out, original, long_run=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--resolve", action="store_true", help="let Cargo trim optional edges before binding")
+    args = parser.parse_args()
+    print(stage(args.out, resolve=args.resolve))
