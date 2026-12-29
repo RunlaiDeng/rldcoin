@@ -84,6 +84,24 @@ d="$scratch/roster1"
 "$bin/rld-check" "$d/trusted/vk" "$d/trusted/claim" "$d/proof"
 ```
 
+## 单人完整库存的排序证明
+
+[固定公开样本](evidence/order-131073)包含 1 个身份标识、65,536 个原生池承诺和 65,536 个控制器池承诺。生成器对 256 个分片分别出证，聚合器执行 255 次双子证明合并，共 8 层递归。原始库存见证为 4,457,362 字节，排序后的输入为 4,194,368 字节。最终的 134,936 字节证明只覆盖排序关系，无法取代原始准入见证。
+
+[完整计时记录](evidence/v5-order-131073.json)来自[独立运行](https://github.com/RunlaiDeng/rldcoin/actions/runs/52629066946)，使用 4 个 Rayon 线程。生成验证参数用了 6.477 秒，准备预期声明用了 0.101 秒，生成及递归聚合用了 685.895 秒，消耗 2,584.926 CPU 秒。移除库存与输入后，验证进程一次运行用了 0.005 秒。该组计时不含测试密钥生成、库存树校验、排序或域组装。
+
+还在另一台机器上从公开夹具重建了单人和四人的验证参数、完整库存及声明。单人声明和参数逐字节一致，独立验证程序接受单人证明，使用四人参数和声明时拒绝。四人测试目前只完成输入、参数和声明检查。尚无四人最终递归证明。
+
+按上文生成本地可信参数后，可以跳过耗时的再次出证，直接复验仓库内的单人证明。
+
+```bash
+saved="$PWD/tools/v5/evidence/order-131073"
+(cd "$saved" && sha256sum -c SHA256SUMS)
+cmp "$scratch/roster1/trusted/vk" "$saved/vk"
+cmp "$scratch/roster1/trusted/claim" "$saved/claim"
+"$bin/rld-check" "$scratch/roster1/trusted/vk" "$scratch/roster1/trusted/claim" "$saved/proof"
+```
+
 ## 实测与复现
 
 [三对成本记录](evidence/v5-order-cost.json)使用同一台共享 Linux 主机，固定 6 个 Rayon 线程，每次启动独立进程。第 1、3 对先测首版，第 2 对先测新版。输入是同一份 4,100 项公开测试列表，含 4 个身份和 8 个各取 512 项的池。两版都在输入已排序后开始计时，都需要重新编译验证参数、准备预期声明、证明、聚合和独立复验。六次均通过。不同轮次会受主机负载影响。
