@@ -5,7 +5,20 @@ on:
 permissions:
   contents: read
 jobs:
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
   check:
+    needs: format
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -16,10 +29,7 @@ jobs:
         with:
           toolchain: 1.98.0
           components: rustfmt, clippy
-      - name: Check formatting without touching source
-        run: cargo fmt --all -- --check
       - name: Run integrated tests against the reviewed source binding
-        if: always()
         run: |
           cargo clippy --locked --all-targets --no-deps -- -D warnings
           cargo test --locked --no-fail-fast -- --test-threads=2
