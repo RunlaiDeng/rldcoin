@@ -105,6 +105,31 @@ pub struct Core {
     sent_rejections: Vec<Id>,
     pending_rejections: BTreeMap<Id, u64>,
 }
+pub(crate) fn utc_seconds() -> Result<u64> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs())
+}
+
+// Only the live admission and voting boundary consults UTC. Replaying a
+// certificate always executes the same deterministic signed data.
+fn check_mint_time(op: &Operation, now: u64) -> Result<()> {
+    if let Command::Mint(w) = &op.command {
+        ensure!(w.mint_time <= now, "Mint from the future");
+    }
+    Ok(())
+}
+
+fn check_vote_clock(payload: &Payload) -> Result<()> {
+    if let Payload::Native { batch, .. } = payload {
+        let now = utc_seconds()?;
+        for op in &batch.operations {
+            check_mint_time(op, now)?;
+        }
+    }
+    Ok(())
+}
+
 pub struct Node {
     pub core: Core,
     store: Store,
@@ -749,6 +774,7 @@ impl Node {
         {
             return Ok(());
         }
+        check_vote_clock(&payload)?;
         self.persist(Event::Candidate(payload.clone()))?;
         self.send(Dispatch {
             destination: self.core.state.domain,
@@ -1132,6 +1158,7 @@ impl Node {
             }
             return Ok(old.id());
         }
+        check_mint_time(&op, utc_seconds()?)?;
         self.persist(Event::Queued(op))?;
         Ok(id)
     }
@@ -1215,6 +1242,9 @@ impl Node {
         if matches!(message, Message::NewView(_)) {
             self.timers.remove(&(ns, seq));
         }
+        if let Message::Proposal(p) = &message {
+            check_vote_clock(&consensus::payload(p)?)?;
+        }
         let actions = self.persist(Event::Received(message))?;
         self.actions(ns, seq, actions)
     }
@@ -1233,6 +1263,8 @@ impl Node {
                         .find(|e| e.namespace == namespace && e.sequence == sequence)
                         .context("active engine")?
                         .clone();
+                    let proposal = e.proposal.as_ref().context("missing proposed body")?;
+                    check_vote_clock(&consensus::payload(proposal)?)?;
                     let vote = self.signer(&e.configuration)?.sign_vote(
                         &e,
                         e.view,
@@ -1421,7 +1453,11 @@ impl Node {
             p
         } else {
             let mut batch = Batch { operations: vec![] };
+            let now = utc_seconds()?;
             for op in &self.core.pending {
+                if check_mint_time(op, now).is_err() {
+                    continue;
+                }
                 let mut tentative = batch.clone();
                 tentative.operations.push(op.clone());
                 if encode(&tentative).len() + 256 * 1024 < rld_protocol::MAX_CAPSULE
@@ -1450,6 +1486,7 @@ impl Node {
                 header: Box::new(header),
             }
         };
+        check_vote_clock(&payload)?;
         self.core.validate_payload(&payload)?;
         let vote = self.signer(&e.configuration)?.sign_vote(
             &e,

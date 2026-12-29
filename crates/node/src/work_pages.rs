@@ -90,6 +90,34 @@ pub(crate) fn select(
     (page, next)
 }
 
+// An unopened slot does not terminate a page. Scan immutable slices of at
+// most MAX_PAGE and keep only the requested number of eligible references.
+pub(crate) fn eligible(
+    segments: &Table<Segment>,
+    after: Option<WorkCursor>,
+    limit: usize,
+    mut is_open: impl FnMut(&Segment) -> Result<bool>,
+) -> Result<(Vec<&Segment>, Option<WorkCursor>)> {
+    let mut cursor = after;
+    let mut selected = Vec::with_capacity(limit);
+    loop {
+        let (page, next) = select(segments, cursor, MAX_PAGE);
+        for item in page {
+            if is_open(item)? {
+                if selected.len() == limit {
+                    let more = selected.last().copied().map(WorkCursor::from_segment);
+                    return Ok((selected, more));
+                }
+                selected.push(item);
+            }
+        }
+        if next.is_none() {
+            return Ok((selected, None));
+        }
+        cursor = next;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +140,19 @@ mod tests {
 
     fn table(values: Vec<Segment>) -> Table<Segment> {
         Table::from_sorted(id(8001), "synthetic/work-pages", values).unwrap()
+    }
+
+    #[test]
+    fn eligible_pages_cross_unopened_ranges() {
+        let live = table((1..=900).map(|n| segment(n, 0, 10, 0)).collect());
+        let visible = |s: &Segment| Ok(s.grant == id(400) || s.grant == id(800));
+        let (page, cursor) = eligible(&live, None, 1, visible).unwrap();
+        assert_eq!(page[0].grant, id(400));
+        assert!(cursor.is_some());
+        let (page, cursor) = eligible(&live, cursor, 1, visible).unwrap();
+        assert_eq!(page[0].grant, id(800));
+        assert!(cursor.is_none());
+        assert!(eligible(&live, None, 1, |_| Ok(false)).unwrap().0.is_empty());
     }
 
     #[test]

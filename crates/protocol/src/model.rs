@@ -191,8 +191,8 @@ impl FeePolicy {
                 .try_add(self.minimum_service)?
                 .try_add(self.minimum_work_author)?;
             ensure!(
-                total.0 > 3 && total.0 < crate::REWARD,
-                "explicit monetary fees must leave change from a single reward"
+                total.0 > 3 && total.0 < crate::REWARD / 2,
+                "explicit monetary fees must allow two payments from a single reward"
             );
         }
         Ok(())

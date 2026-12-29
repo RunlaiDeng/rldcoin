@@ -58,6 +58,7 @@ impl Fixture {
             encoding: rld_protocol::ENCODING.into(),
             bootstrap_validators: vec![public],
             network: "research".into(),
+            issuance_start: 1_767_225_600,
         };
         currency.validate().unwrap();
         std::fs::write(
@@ -104,6 +105,7 @@ impl Fixture {
             config,
             Vec::<Cover>::new(),
             Vec::<(Grant, Segment)>::new(),
+            work::MintPace::default(),
         ))
     }
 

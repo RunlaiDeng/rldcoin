@@ -668,6 +668,7 @@ mod tests {
             incidents: Incidents::new(currency, domain),
             pool_next: 0,
             minted: Amount(rld_protocol::REWARD),
+            pace: Default::default(),
             retired: Amount(0),
             used_funding: Permanent::new(currency, &format!("{domain}/funding")),
             resolutions: empty!(Permanent, resolutions),
@@ -926,3 +927,7 @@ mod tests {
         assert_eq!(outputs[0].components[0].amount, Amount(97));
     }
 }
+
+#[cfg(test)]
+#[path = "payment_acceptance_research.rs"]
+mod payment_acceptance_research;

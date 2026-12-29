@@ -268,6 +268,9 @@ enum CurrencyCommand {
         proof_profile: PathBuf,
         #[arg(long, default_value = "research")]
         network: String,
+        /// First eligible Mint in Unix seconds. Mandatory and future for monetary drafts.
+        #[arg(long)]
+        issuance_start: Option<u64>,
         #[arg(long)]
         output: PathBuf,
     },
@@ -566,6 +569,9 @@ enum ControllerCommand {
 }
 #[derive(ClapArgs)]
 struct MineArgs {
+    /// Read a single password line and stop when the parent closes stdin
+    #[arg(long, requires = "password_stdin")]
+    stop_on_stdin_eof: bool,
     #[command(flatten)]
     config: MiningConfig,
     #[command(flatten)]
@@ -1239,6 +1245,7 @@ async fn main() -> Result<()> {
                 bootstrap_validator,
                 proof_profile,
                 network,
+                issuance_start,
                 output,
             } => {
                 let identity: DomainIdentity = json(&bootstrap_identity)?;
@@ -1247,6 +1254,12 @@ async fn main() -> Result<()> {
                     .map(|s| Id::parse(s))
                     .collect::<Result<Vec<_>>>()?;
                 validators.sort();
+                let now = utc_seconds()?;
+                let issuance_start = issuance_start.unwrap_or(now);
+                ensure!(
+                    network != "monetary" || issuance_start > now,
+                    "a monetary draft requires an explicit future --issuance-start"
+                );
                 let currency = Currency {
                     bootstrap: identity.id(),
                     roots: rld_protocol::ROOTS,
@@ -1261,6 +1274,7 @@ async fn main() -> Result<()> {
                     encoding: rld_protocol::ENCODING.into(),
                     bootstrap_validators: validators,
                     network,
+                    issuance_start,
                 };
                 currency.validate()?;
                 ensure!(
@@ -1328,6 +1342,10 @@ async fn main() -> Result<()> {
                     fee_policy: if let Some(path) = fee_policy {
                         json(&path)?
                     } else {
+                        ensure!(
+                            currency.network == "research",
+                            "monetary genesis requires a costed --fee-policy"
+                        );
                         let owner = Owner {
                             threshold: 1,
                             keys: vec![identity.key],
@@ -1342,6 +1360,7 @@ async fn main() -> Result<()> {
                         }
                     },
                 };
+                config.fee_policy.validate_for(&currency)?;
                 for (i, inventory) in inventories.iter().enumerate() {
                     let id = inventory.validator;
                     config.validators[i].native_root =
@@ -2097,8 +2116,15 @@ fn retryable_mining_transport(error: &reqwest::Error) -> bool {
 const MAX_MINING_BACKOFF: Duration = Duration::from_secs(60);
 const MAX_MINING_RETRY_AFTER_SECS: u64 = 60 * 60;
 
+fn utc_seconds() -> Result<u64> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs())
+}
+
 enum MiningPoll {
     Snapshot {
+        pace: work::MintPace,
         tasks: Vec<(Grant, Segment)>,
         page: Option<Option<WorkCursor>>,
         domain: Id,
@@ -2114,6 +2140,8 @@ struct MiningWorkRequest {
 
 #[derive(Default)]
 struct MiningPager {
+    pace: work::MintPace,
+    started: bool,
     enabled: bool,
     after: Option<WorkCursor>,
     domain: Option<Id>,
@@ -2277,11 +2305,12 @@ async fn poll_mining_work(
         }
         Err(error) => return Err(error),
     };
-    let (advertised, config, covers, tasks): (
+    let (advertised, config, covers, tasks, pace): (
         Currency,
         Configuration,
         Vec<Cover>,
         Vec<(Grant, Segment)>,
+        work::MintPace,
     ) = decode(&bytes, rld_protocol::MAX_CAPSULE)?;
     ensure!(
         advertised == *currency && config.currency == currency.id(),
@@ -2289,7 +2318,9 @@ async fn poll_mining_work(
     );
     validate_work_page(&tasks, page, page_request)?;
     validate_mining_frontiers(currency, &config, &covers, &tasks)?;
+    pace.validate()?;
     Ok(MiningPoll::Snapshot {
+        pace,
         tasks,
         page,
         domain: config.domain,
@@ -2315,10 +2346,12 @@ async fn wait_mining_work(
         let (notice, retry_after) =
             match poll_mining_work(client, work_url, currency, request).await? {
                 MiningPoll::Snapshot {
+                    pace,
                     tasks,
                     page,
                     domain,
                 } => {
+                    pager.pace = pace;
                     let switched_domain = page.is_some()
                         && request.after.is_some()
                         && pager.domain.is_some_and(|old| old != domain);
@@ -2350,9 +2383,14 @@ async fn wait_mining_work(
                             pager.after = None;
                             continue;
                         }
-                        ("No active issuance frontiers; waiting for work.", None)
+                        if utc_seconds()? < currency.issuance_start {
+                            ("Waiting for scheduled issuance.", None)
+                        } else {
+                            ("No active issuance frontiers; waiting for work.", None)
+                        }
                     } else {
-                        if last_notice.is_some() {
+                        if last_notice.is_some() || !pager.started {
+                            pager.started = true;
                             eprintln!("Issuance frontiers available; resuming local search.");
                         }
                         return Ok(tasks);
@@ -2530,9 +2568,37 @@ fn mine_check(config: &MiningConfig) -> Result<()> {
     Ok(())
 }
 
+// The desktop app keeps this pipe alive. Never send the password in
+// argv, never persist it, and never keep working after the parent exits.
+fn monitored_wallet(key: &KeyFile) -> Result<Vault> {
+    use std::io::BufRead;
+    let mut bytes = Zeroizing::new(Vec::new());
+    {
+        let mut input = io::stdin().lock().take(4097);
+        input.read_until(b'\n', &mut bytes)?;
+        ensure!(bytes.pop() == Some(b'\n'), "expected one password line");
+    }
+    ensure!(!bytes.is_empty() && !bytes.contains(&13), "password format");
+    let vault = Vault::open(&key.key, &key.key_head, &bytes)?;
+    drop(bytes);
+    std::thread::Builder::new()
+        .name("rld-parent-watch".into())
+        .spawn(|| {
+            let mut stop = [0u8; 1];
+            let _ = io::stdin().read_exact(&mut stop);
+            // A public-work miner never publishes local signer state.
+            std::process::exit(0);
+        })?;
+    Ok(vault)
+}
+
 async fn mine(args: MineArgs) -> Result<()> {
     let (client, currency) = checked_mining_config(&args.config)?;
-    let vault = Arc::new(Mutex::new(open_key(&args.key)?));
+    let vault = Arc::new(Mutex::new(if args.stop_on_stdin_eof {
+        monitored_wallet(&args.key)?
+    } else {
+        open_key(&args.key)?
+    }));
     let public = vault
         .lock()
         .map_err(|_| anyhow::anyhow!("wallet unavailable"))?
@@ -2558,15 +2624,29 @@ async fn mine(args: MineArgs) -> Result<()> {
             &mut pager,
         )
         .await?;
+        let now = utc_seconds()?;
+        tasks.retain(|(grant, segment)| {
+            work::opens_at(currency.issuance_start, grant.root, segment.cursor)
+                .is_ok_and(|at| at <= now)
+        });
+        if tasks.is_empty() || pager.pace.last > now {
+            pager.started = false;
+            eprintln!("Waiting for scheduled issuance.");
+            tokio::time::sleep(refresh).await;
+            continue;
+        }
         let mut workers = MiningWorkers::new();
         for assignment in mining_worker_assignments(&mut tasks, args.config.threads, &mut after) {
             let (grant, segment) = assignment.clone();
             let payout = payout.clone();
             let c = currency.id();
             let duration = refresh;
+            let pace = pager.pace.clone();
             workers.spawn(move || -> Result<Option<Work>> {
                 let until = Instant::now() + duration;
                 let mut work = Work {
+                    mint_time: now,
+                    challenge: pace.challenge,
                     grant: grant.id,
                     slot: segment.cursor,
                     home: grant.home,
@@ -2581,7 +2661,7 @@ async fn mine(args: MineArgs) -> Result<()> {
                 };
                 while Instant::now() < until {
                     let z = work::mint_bytes(c, &work);
-                    if work::meets(work::evaluate(c, &z)?, 1) {
+                    if work::meets(work::evaluate(c, &z)?, pace.effective_weight(work.mint_time)) {
                         return Ok(Some(work));
                     }
                     work.nonce = random();

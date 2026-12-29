@@ -165,6 +165,7 @@ impl PublicDescriptor {
             encoding: rld_protocol::ENCODING.into(),
             bootstrap_validators: vec![Id([2; 32])],
             network: "research".into(),
+            issuance_start: 1_767_225_600,
         };
         let fixture = Self { path, currency };
         fixture.write();

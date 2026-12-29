@@ -12,6 +12,8 @@ fn fixture_operation() -> Operation {
         home,
         nonce: Id([4; 32]),
         command: CommandProtocol::Mint(Work {
+            mint_time: 1_800_000_000,
+            challenge: Id::ZERO,
             grant: Id([5; 32]),
             slot: 1,
             home,
@@ -282,6 +284,7 @@ fn fixture_frontier() -> (Currency, Configuration, Grant, Segment) {
         encoding: rld_protocol::ENCODING.into(),
         bootstrap_validators: vec![public],
         network: "research".into(),
+        issuance_start: 1_767_225_600,
     };
     currency.validate().unwrap();
     let owner = Owner {
@@ -346,7 +349,13 @@ async fn poll_with_frontiers(
         tls_pin: None,
     };
     let covers = vec![fixture_cover(config)];
-    let payload = encode(&(currency, config, covers, tasks.to_vec()));
+    let payload = encode(&(
+        currency,
+        config,
+        covers,
+        tasks.to_vec(),
+        work::MintPace::default(),
+    ));
     let mock = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut stream = BufReader::new(stream);
@@ -693,7 +702,7 @@ async fn fresh_work_discovery_pages_and_wraps_after_a_disappearing_tail() {
         } else {
             vec![fixture_cover(&config)]
         };
-        encode(&(&currency, &config, covers, tasks))
+        encode(&(&currency, &config, covers, tasks, work::MintPace::default()))
     };
     let cases = vec![
         (None, None, bytes(vec![first.clone(), second.clone()]), None),
@@ -865,4 +874,19 @@ async fn outstanding_slow_worker_does_not_hold_up_an_already_finished_worker() {
     );
     assert_eq!(workers.next().await.unwrap(), Some(None));
     assert_eq!(workers.next().await.unwrap(), None);
+}
+
+#[test]
+fn monetary_fees_cover_two_positive_payments_and_deny_the_fixture_default() {
+    let (mut c, cfg, _, _) = fixture_frontier();
+    let mut fees = cfg.fee_policy;
+    fees.validate_for(&c).unwrap();
+    c.network = "monetary".into();
+    assert!(fees.validate_for(&c).is_err());
+    fees.minimum_service = Amount(rld_protocol::REWARD / 2 - 3);
+    fees.validate_for(&c).unwrap();
+    fees.minimum_service.0 += 1;
+    assert!(fees.validate_for(&c).is_err());
+    fees.minimum_service = Amount(rld_protocol::CAP);
+    assert!(fees.validate_for(&c).is_err());
 }

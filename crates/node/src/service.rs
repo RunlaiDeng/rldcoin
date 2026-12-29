@@ -333,7 +333,12 @@ async fn work(
     let limit = work_pages::validate_limit(page.limit)?;
     job(s, move |s| {
         let state = &s.node.core.state;
-        let (segments, next) = work_pages::select(&state.segments, after, limit);
+        let currency = &s.node.core.initial.currency;
+        let now = crate::runtime::utc_seconds()?;
+        let (segments, next) = work_pages::eligible(&state.segments, after, limit, |seg| {
+            let grant = state.grants.get(seg.grant).context("missing grant")?;
+            Ok(rld_protocol::work::opens_at(currency.issuance_start, grant.root, seg.cursor)? <= now)
+        })?;
         let tasks: Vec<_> = segments
             .into_iter()
             .map(|segment| {
@@ -351,14 +356,14 @@ async fn work(
             .into_iter()
             .map(|id| state.covers.get(id)?.context("mining cover missing"))
             .collect::<Result<Vec<_>>>()?;
-        // The old CBOR tuple remains unchanged. A single response is always
-        // computed from the same state while holding the node's ordinary guard.
+        // Return pace and frontiers from the same snapshot.
         let bytes = rld_protocol::codec::encode_bounded(
             &(
                 &s.node.core.initial.currency,
                 &state.configuration,
                 covers,
                 tasks,
+                &state.pace,
             ),
             rld_protocol::MAX_CAPSULE,
         )?;
