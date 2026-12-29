@@ -503,6 +503,23 @@ enum WalletCommand {
         #[arg(long)]
         public_key: String,
     },
+    /// Prepare an unsigned research-domain payment at a trusted certified checkpoint.
+    RemoteDraft {
+        #[command(flatten)]
+        api: Api,
+        #[arg(long)]
+        currency: PathBuf,
+        #[arg(long)]
+        domain: String,
+        #[arg(long)]
+        height: u64,
+        #[arg(long)]
+        checkpoint: String,
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     RemoteBalance {
         #[command(flatten)]
         api: Api,
@@ -1843,30 +1860,43 @@ async fn main() -> Result<()> {
                 let node = open_node(&store)?;
                 print_balance(&node.core.state, Id::parse(&public_key)?)?;
             }
+            WalletCommand::RemoteDraft {
+                api,
+                currency,
+                domain,
+                height,
+                checkpoint,
+                request,
+                output,
+            } => {
+                let currency = read_currency(&currency)?;
+                ensure!(currency.network == "research", "research currency required");
+                let expected = (Id::parse(&domain)?, height, Id::parse(&checkpoint)?);
+                ensure!(
+                    expected.0 != Id::ZERO && height > 0 && expected.2 != Id::ZERO,
+                    "explicit domain and certified checkpoint required"
+                );
+                let request: builder::Request = json(&request)?;
+                ensure!(
+                    matches!(&request, builder::Request::LocalPayment { .. }),
+                    "only local payments are supported"
+                );
+                let (state, head) = certified_view(&api, &currency).await?;
+                ensure!(
+                    (state.domain, state.sequence, head) == expected,
+                    "unexpected payment checkpoint"
+                );
+                let op = builder::build(&state, random(), request)?;
+                save(&output, &op)?;
+                println!("{}", op.id());
+            }
             WalletCommand::RemoteBalance {
                 api,
                 currency,
                 public_key,
             } => {
                 let currency = read_currency(&currency)?;
-                let state: rld_protocol::state::State =
-                    decode(&get(&api, "/v1/state").await?, rld_protocol::MAX_CAPSULE)?;
-                let p: Certified = decode(
-                    &get(&api, "/v1/certified").await?,
-                    rld_protocol::MAX_CAPSULE,
-                )?;
-                proof::Verifier {
-                    currency: &currency,
-                }
-                .native(&p)?;
-                ensure!(
-                    state.currency == currency.id()
-                        && state.domain == p.header.domain
-                        && state.sequence == p.header.sequence
-                        && state.root()? == p.header.new_root,
-                    "state is not the certified current checkpoint"
-                );
-                state.invariants()?;
+                let (state, _) = certified_view(&api, &currency).await?;
                 print_balance(&state, Id::parse(&public_key)?)?;
             }
         },
@@ -2022,6 +2052,22 @@ async fn main() -> Result<()> {
         Command::Decode { kind, input } => codec_command(&kind, &input, None)?,
     }
     Ok(())
+}
+
+async fn certified_view(api: &Api, currency: &Currency) -> Result<(rld_protocol::state::State, Id)> {
+    let state: rld_protocol::state::State =
+        decode(&get(api, "/v1/state").await?, rld_protocol::MAX_CAPSULE)?;
+    let p: Certified = decode(&get(api, "/v1/certified").await?, rld_protocol::MAX_CAPSULE)?;
+    proof::Verifier { currency }.native(&p)?;
+    ensure!(
+        state.currency == currency.id()
+            && state.domain == p.header.domain
+            && state.sequence == p.header.sequence
+            && state.root()? == p.header.new_root,
+        "state is not the certified current checkpoint"
+    );
+    state.invariants()?;
+    Ok((state, p.header.id()))
 }
 
 fn print_balance(state: &rld_protocol::state::State, key: Id) -> Result<()> {

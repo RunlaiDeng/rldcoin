@@ -1070,6 +1070,32 @@ impl Node {
         self.core = next;
         Ok(actions)
     }
+    pub(crate) fn can_follow_mining(&self) -> bool {
+        self.signers.is_empty() && !self.halted
+    }
+
+    // Check the work and payout against our replayed state without journaling
+    // an operation into a queue that cannot propose blocks.
+    pub(crate) fn validate_relay_mint(&self, op: &Operation) -> Result<()> {
+        ensure!(
+            self.can_follow_mining() && matches!(&op.command, Command::Mint(_)),
+            "only unsigned-node mint forwarding is supported"
+        );
+        check_mint_time(op, utc_seconds()?)?;
+        ensure!(
+            self.core.state.applied.get(op.id())?.is_none(),
+            "mint already applied"
+        );
+        self.core.state.execute_batch(
+            &self.core.initial.currency,
+            self.core.head,
+            &Batch {
+                operations: vec![op.clone()],
+            },
+        )?;
+        Ok(())
+    }
+
     pub fn submit(&mut self, op: Operation) -> Result<Id> {
         let id = op.id();
         if let Some(old) = self.core.state.applied.get(id)? {
