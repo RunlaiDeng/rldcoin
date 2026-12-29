@@ -17,6 +17,8 @@ import signal
 import stat
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 
 def require(ok, message):
     if not ok:
@@ -79,7 +81,7 @@ async def invoke(args, env, command, name=None, lock=None):
         argv.append(name)
     proc = await asyncio.create_subprocess_exec(
         *argv, env=env, start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
-        pass_fds=(lock,) if lock is not None else (),
+        pass_fds=getattr(args, "device_fds", ()) + ((lock,) if lock is not None else ()),
         stdout=asyncio.subprocess.PIPE if name else asyncio.subprocess.DEVNULL, limit=16384)
     label = name or command
     try:
@@ -120,11 +122,19 @@ async def run(args):
     args.receipts.mkdir(mode=0o700, exist_ok=True)
     private(args.receipts)
     require(not args.plan.samefile(args.receipts), "use a separate receipts directory")
+    from device import reserve
+    with reserve(args, claim, private) as (environment, device_fds):
+        args.device_fds = device_fds
+        await schedule(args, remaining, parent, environment)
+
+
+async def schedule(args, remaining, parent, environment):
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     scratch = str(args.receipts.absolute())
     env = dict(PATH=os.defpath, HOME=scratch, TMPDIR=scratch, LANG="C",
                RLD_V5_R0VM=str(args.engine), RAYON_NUM_THREADS=str(args.threads))
+    env.update(environment)
     await invoke(args, env, "host")
     ready = deque(name for name, count in remaining.items() if not count)
     # Multiple independent schedulers may cooperate on the same local plan.
@@ -181,6 +191,9 @@ if __name__ == "__main__":
         parser.add_argument(f"--{option}", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--cuda-device", help="full GPU UUID, one scheduler per device")
+    parser.add_argument("--cuda-engine-sha256", help="reviewed CUDA r0vm binary digest")
+    parser.add_argument("--min-free-vram-mib", type=int, default=8192)
     parser.add_argument("--timeout", type=int, default=3600, help="Wall seconds per runner command")
     os.umask(0o077)
     try:

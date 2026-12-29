@@ -81,7 +81,7 @@ def build_tree(out):
                   "    write_native(&mut builder, &bytes)?;\n")
     admission.apply(out, replace)
     (out / "tools/v5").mkdir()
-    for name in ("cost_gate.py", "meter.py", "worker.py"):
+    for name in ("cost_gate.py", "meter.py", "worker.py", "paired_execution.py"):
         shutil.copyfile(ROOT / "tools/v5" / name, out / "tools/v5" / name)
     # No imported Ed25519 authority and no replay fallback in this profile.
     lock = HERE / "succinct-guest.lock"

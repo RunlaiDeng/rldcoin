@@ -1,10 +1,20 @@
 name: V5 ML-DSA real guest pair
 on:
   workflow_dispatch:
+    inputs:
+      measure:
+        description: Run paired complete executions after independent compilation
+        type: choice
+        options: ['none', '1', '4']
+        default: 'none'
   push:
     branches: [verify/v5-integrated-pq]
     paths:
-      - 'tools/v5/runtime/**'
+      - 'tools/v5/runtime/*.py'
+      - 'tools/v5/runtime/*.rs'
+      - 'tools/v5/runtime/*.lock'
+      - 'tools/v5/paired_execution.py'
+      - 'tools/v5/cost_gate.py'
       - '.github/workflows/v5-succinct.yml'
 permissions:
   contents: read
@@ -104,5 +114,28 @@ jobs:
         with:
           name: pq-succinct-reviewed-pair
           path: ${{ runner.temp }}/checked
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Compare full guest executions without claiming a proof
+        if: github.event_name == 'workflow_dispatch' && (inputs.measure == '1' || inputs.measure == '4')
+        env:
+          VALIDATORS: ${{ inputs.measure }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$LAB"
+          temp=$(mktemp -d)
+          trap 'rm -rf -- "$temp"' EXIT
+          python3 -I -B tools/research-vm/genesis.py prepare --work "$temp/chain" \
+            --validators "$VALIDATORS" --bin-dir "$RUNNER_TEMP/checked" >"$temp/inputs.json"
+          python3 -I -B tools/v5/paired_execution.py --work "$temp/chain" \
+            --bin-dir "$RUNNER_TEMP/checked" --threads 4 --segment-po2 19 \
+            --scratch-parent "$temp" > "$RUNNER_TEMP/execution-only.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'workflow_dispatch' && (inputs.measure == '1' || inputs.measure == '4')
+        with:
+          name: execution-only
+          path: ${{ runner.temp }}/execution-only.json
           retention-days: 7
           if-no-files-found: error
