@@ -54,6 +54,61 @@ typed `rld_node::service::Config`; an empty peer list provides no physical route
 The optional proof executable is the absolute path to the built `rld-prover`.
 No global Earth directory is required. Actual contacts are required for delivery.
 
+## Mining through an independent full node
+
+An ordinary participant can run a local observer without validator custody,
+a validator peer registration, or a proof worker. Initialize with the same
+authenticated currency and genesis as the intended network. Create a separate
+transport key. In the node configuration set a loopback listener, an empty
+`peers` list and a null `proof_executable`. Add this optional field using
+operator-approved values. The example contains placeholders.
+
+```json
+{
+  "mining_upstream": {
+    "domain": "<expected 64-hex domain>",
+    "endpoint": "https://proposer.example:18443",
+    "certificate_pem": "/path/to/trusted-proposer.pem",
+    "certificate_sha256": "<64-hex SHA-256 of the DER leaf certificate>"
+  }
+}
+```
+
+Use a matching version on both ends. The observer follows the designated
+endpoint over pinned TLS 1.3, independently replays committed blocks and
+checks the current execution receipt when available. It offers work only
+while the current head matches a recent upstream observation and the upstream
+reports it can propose. A missing, stale or changed head pauses new work.
+A proposer change may require updating the approved endpoint and restarting.
+This is a single configured route with no discovery or automatic failover.
+Preserve the original observer for historical receipt collection.
+
+The observer forwards one hop of signed Mint data after local validation.
+An acknowledgement must match the same operation ID. It never forwards
+other payments, voting keys or wallet secrets through this route. Send
+payments to the authorized proposal endpoint. The observer is never a voter.
+Status fields `mining_proposer`, `mining_upstream_configured` and
+`mining_upstream_synced` describe work routing. They cannot establish
+a quorum, payout or certified balance. Nodes without a local proposer or a
+synchronized route respond to work requests with HTTP 503.
+
+Start the node with its transport key and no signer arguments. Start or stop
+CPU work separately. For example, with a local listener at 127.0.0.1:18443
+and a newly created payout wallet, use the authenticated domain and currency.
+
+```sh
+rld mine --node http://127.0.0.1:18443 --currency currency.json \
+  --expected-domain "$DOMAIN_ID" --key miner.wallet --key-head miner.head --threads 1
+```
+
+The optional `--stop-after-submit` flag prints the Mint ID before sending
+and exits after one submission attempt, even if its reply is uncertain.
+The [Linux rehearsal](../tools/research-vm/README.zh-CN.md) uses this flag,
+separate ephemeral transport keys and a local TLS observer. Its
+`wallet remote-draft` command only constructs unsigned research-domain local
+payments at an explicit domain, height and checkpoint. It verifies the receipt
+and current state before constructing the draft. Keep signing separate.
+
 ## Ordinary mining
 
 For a source-built client, `rld --version` identifies the package version,

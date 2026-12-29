@@ -4,7 +4,8 @@
 This revision modifies the October paper’s fixed work target. Read the
 [release schedule and fee amendment](docs/operations/EARTH_V3.zh-CN.md),
 [desktop research client](desktop/README.md), [operating budgets](docs/operations/ECONOMICS.zh-CN.md)
-and [settlement evidence workflow](tools/settlement/README.zh-CN.md) together.
+[settlement evidence workflow](tools/settlement/README.zh-CN.md) and
+[isolated Linux rehearsal](tools/research-vm/README.zh-CN.md) together.
 
 A clean Rust implementation of **Rldcoin: Interstellar Peer-to-Peer Payments**.
 The canonical mechanism paper is [spec/WHITEPAPER.md](spec/WHITEPAPER.md), bound by

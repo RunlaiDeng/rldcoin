@@ -145,7 +145,9 @@ impl Follower {
                 return Ok(available);
             }
         }
-        let bytes = self.fetch("/v1/certified", rld_protocol::MAX_CAPSULE).await?;
+        let bytes = self
+            .fetch("/v1/certified", rld_protocol::MAX_CAPSULE)
+            .await?;
         let cert: Certified = decode(&bytes, rld_protocol::MAX_CAPSULE)?;
         ensure!(cert.header.id() == tip.checkpoint, "receipt head mismatch");
         let shared = shared.clone();
