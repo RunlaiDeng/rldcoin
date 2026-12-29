@@ -108,7 +108,46 @@ fn sign(seed: &[u8], bytes: &[u8]) -> Result<Signature> {
     rld_protocol::pq::sign(seed.try_into()?, bytes, *rnd)
 }
 """)
+    # Authorize each distinct policy once per operation, never per input.
+    # Compare the entire policy, including its threshold and ordered keys.
+    state = src / "state.rs"
+    replace(state, "        let mut result = Vec::new();\n        for id in ids {",
+            """        let mut result = Vec::new();
+        let bytes = op.signing_bytes();
+        let mut checked = Vec::new();
+        for id in ids {""")
+    replace(state, "            crypto::authorize(&o.owner, &op.authorizations, &op.signing_bytes())?;",
+            """            if !checked.contains(&o.owner) {
+                crypto::authorize(&o.owner, &op.authorizations, &bytes)?;
+                checked.push(o.owner.clone());
+            }""")
+    replace(state, "            result.push(o.components.clone());\n        }\n        Ok(result)",
+            """            result.push(o.components.clone());
+        }
+        if matches!(&op.command, Command::LocalTransfer { .. }) {
+            ensure!(
+                checked.len() == op.authorizations.len()
+                    && op.authorizations.windows(2).all(|w|
+                        w[0].owner.id(self.currency) < w[1].owner.id(self.currency)),
+                "exactly one ordered authorization per owner"
+            );
+        }
+        Ok(result)""")
+    # Each fresh wallet has its own vault, path, lock and password pipe.
+    # Join all generators before doing the original global inventory check.
+    setup = vm / "genesis.py"
+    replace(setup, "        seen = set(pub.values())\n        for name in names:",
+            """        from concurrent.futures import ThreadPoolExecutor
+        seen = set(pub.values())
+        def generate(name):""")
+    replace(setup, "            inventory = load(self.work / (name + '.json'))",
+            """        with ThreadPoolExecutor(max_workers=len(names)) as pool:
+            list(pool.map(generate, names))
+        for name in names:
+            inventory = load(self.work / (name + '.json'))""")
     replay = src / "replay.rs"
+    replace(replay, "            Command::Mint(_) => {}",
+            '            Command::Mint(_) => ensure!(op.authorizations.is_empty(), "extra Mint authorization"),')
     for file in (replay, vm / "genesis.py"):
         replace(file, "rld-research-full-replay-1", BACKEND)
     replace(vm / "genesis.py", "require(type(full_replay) is bool, 'Expected a boolean full_replay marker')",
@@ -123,6 +162,13 @@ fn sign(seed: &[u8], bytes: &[u8]) -> Result<Signature> {
         raise ValueError("review prefix verifier")
     replay.write_text(code[:code.index(tail)] + "    verify_steps(c, t)\n}\n\n" +
                       (HERE / "prefix.rs").read_text())
+    tests = cli.with_name("builder.rs")
+    section(tests, "        // A compact, zero-value offline state fixture.",
+            "        let owner = Owner {",
+            "        let public = rld_protocol::pq::public(&[7; 32]);\n")
+    replace(tests, "let currency = Id([31; 32]);", "let currency = fixture_currency().id();")
+    replace(tests, "    fn draft_fixture()", '    include!("v5_tests.rs");\n    fn draft_fixture()')
+    shutil.copyfile(HERE / "payment_tests.rs", cli.with_name("v5_tests.rs"))
     return bind(out, original)
 
 

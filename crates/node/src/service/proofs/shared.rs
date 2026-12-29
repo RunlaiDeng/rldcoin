@@ -135,7 +135,10 @@ mod tests {
             anyhow::bail!("Mint index sample required")
         };
         let claim = index::execute(&w)?;
-        ensure!(claim.count == 0 && w.currency.network == "research", "sample");
+        ensure!(
+            claim.count == 0 && w.currency.network == "research",
+            "sample"
+        );
         ensure!(crate::matches_executable(&w.currency)?, "wrong profile");
         let mut job = Job {
             id: Id::digest(&bytes),

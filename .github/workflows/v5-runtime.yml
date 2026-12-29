@@ -13,7 +13,6 @@ permissions:
   contents: read
 jobs:
   linux:
-    if: github.ref_name != 'verify/v5-proof-cost'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -51,6 +50,7 @@ jobs:
           cargo fetch --locked
           cargo build --release --locked --offline -p rld --bin rld --example settlement
           cargo test --release --locked --offline -p rld-protocol --lib pq::tests
+          cargo test --release --locked --offline -p rld --bin rld builder::tests::v5_
       - name: Package public binaries without any accounts or ledger
         run: |
           set -euo pipefail
@@ -94,8 +94,7 @@ jobs:
       - name: Run production scheduling and receipt tests
         run: |
           set -euo pipefail
-          cargo test --locked -p rld-node --lib mint_target_tests
-          cargo test --locked -p rld-node --lib service::proofs::shared
+          cargo test --locked -p rld-node --lib -- --test-threads=2
           cargo test --locked -p rld-node --lib --no-run --message-format=json > "$RUNNER_TEMP/tests.jsonl"
           src=$(jq -r 'select(.executable != null) | .executable' "$RUNNER_TEMP/tests.jsonl")
           test -x "$src"
