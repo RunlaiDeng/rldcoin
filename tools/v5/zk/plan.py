@@ -77,7 +77,7 @@ class Plan:
                 stream.write(data)
         self.jobs.append(dict(name=name, children=[child.name for child in children]))
 
-    def raw(self, name, identity, role, start, data):
+    def raw(self, name, identity, role, start, data, *, indexed=False):
         count, extra = divmod(len(data), PUBLIC_BYTES)
         check(not extra and count <= SHARD, "bad raw input length")
         region = scope(identity, role, start, count)
@@ -93,7 +93,12 @@ class Plan:
             root, _ = fold([leaf(prefix, start + i, kid) for i, kid in enumerate(ids)])
             run = b"".join(unique([sorted(ids)], count))
         part = Part(name, identity, role, start, root, run)
-        self.emit(name, b"\x01" + self.head + region + data, part.journal(self.head))
+        payload = (b"\x04" if indexed else b"\x01") + self.head + region + data
+        if indexed:
+            order = sorted(range(count), key=lambda i: key_id(
+                data[i * PUBLIC_BYTES:(i + 1) * PUBLIC_BYTES]))
+            payload += struct.pack(f">{count}H", *order)
+        self.emit(name, payload, part.journal(self.head))
         return part
 
     def merge(self, name, children):
@@ -150,7 +155,7 @@ class Plan:
 
 
 def generate(image, out, mode, pools=None, validators=1):
-    check(mode in ("tiny", "shard", "full"), "unknown mode")
+    check(mode in ("tiny", "shard", "indexed", "full"), "unknown mode")
     check((mode == "full" and pools is not None) or
           (mode != "full" and pools is None and validators == 1), "invalid fixture options")
     plan = Plan(out, image)
@@ -164,7 +169,7 @@ def generate(image, out, mode, pools=None, validators=1):
             plan.merge("pair", [left, right])
         else:
             data = b"".join(public_at(128 + i) for i in range(SHARD))
-            plan.raw("shard", identity, "native", 0, data)
+            plan.raw("shard", identity, "native", 0, data, indexed=mode == "indexed")
     # An interrupted or rejected build has no complete plan.
     with (out / "plan.json").open("x", encoding="ascii") as stream:
         json.dump(plan.jobs, stream, indent=2)
@@ -175,7 +180,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True, help="Approved guest image ID, 64 hex digits")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--mode", choices=("tiny", "shard", "full"), required=True)
+    parser.add_argument("--mode", choices=("tiny", "shard", "indexed", "full"), required=True)
     parser.add_argument("--pools", type=Path, help="Public fixture.py directory, full mode only")
     parser.add_argument("--validators", choices=(1, 4, 7), type=int, default=1)
     args = parser.parse_args()

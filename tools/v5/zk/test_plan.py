@@ -65,6 +65,19 @@ class PlanTests(unittest.TestCase):
         self.assertNotEqual(trusted, roster_journal(IMAGE, replace(CONTEXT, pool_epoch=2), roster))
         self.assertNotEqual(trusted, roster_journal(IMAGE[::-1], CONTEXT, roster))
 
+    def test_hint_is_only_an_order_and_preserves_the_public_journal(self):
+        model = Plan(self.out, IMAGE)
+        keys = [public_at(100 + i) for i in range(16)]
+        for name, hint in [("a", False), ("b", True)]:
+            model.raw(name, IMAGE, "native", 0, b"".join(keys), indexed=hint)
+        self.assertEqual((self.out / "a.journal").read_bytes(), (self.out / "b.journal").read_bytes())
+        data = (self.out / "b.input").read_bytes()
+        self.assertEqual(data[0], 4)
+        self.assertEqual(data[1:-32], (self.out / "a.input").read_bytes()[1:])
+        order = struct.unpack(">16H", data[-32:])
+        ids = [h(b"RLD-RESEARCH-PQ-KEY-ID-V1\x01" + k) for k in keys]
+        self.assertEqual([ids[i] for i in order], sorted(ids))
+
     def test_bad_ranges(self):
         for start, count in [(1, 2), (-1, 1), (65536, 1), (0, 3), (0, 0), (0, 131072)]:
             with self.subTest(start=start, count=count), self.assertRaises(ValueError):

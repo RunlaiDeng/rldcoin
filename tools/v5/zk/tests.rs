@@ -178,3 +178,27 @@ fn roster_rejects_duplicates_between_pools_validators_and_identities() {
     input.copy_within(BODY + 1..BODY + 1 + PUB, BODY + 1 + ROW);
     assert!(checked(&input, &pool_claims(&input)).unwrap_err().to_string().contains("identity order"));
 }
+
+#[test]
+fn ordering_hint_must_be_an_exact_permutation_with_strictly_increasing_ids() {
+    let mut input = shard(0, 0, &[1, 2, 3, 4]);
+    let direct = checked(&input, &[]).unwrap();
+    input[0] = 4;
+    assert!(checked(&input, &[]).is_err());
+    let mut order = [0_u16, 1, 2, 3];
+    order.sort_by_key(|&i| key_id(&[i as u8 + 1; PUB]));
+    for i in order {
+        input.extend_from_slice(&i.to_be_bytes());
+    }
+    assert_eq!(checked(&input, &[]).unwrap(), direct);
+    let start = input.len() - 8;
+    input[start..].rotate_left(2);
+    assert!(checked(&input, &[]).is_err());
+    input[start..].rotate_right(2);
+    input.copy_within(start..start + 2, start + 2);
+    assert!(checked(&input, &[]).is_err());
+    input[start..start + 2].copy_from_slice(&4_u16.to_be_bytes());
+    assert!(checked(&input, &[]).is_err());
+    input.pop();
+    assert!(checked(&input, &[]).is_err());
+}

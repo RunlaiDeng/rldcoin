@@ -96,9 +96,11 @@ pub fn check_journal(mut bytes: &[u8], image: Hash) -> Result<()> {
     Ok(())
 }
 
-fn raw(h: &[u8], s: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+fn raw(h: &[u8], s: &[u8], data: &[u8], indexed: bool) -> Result<Vec<u8>> {
     let (start, n) = scope_fields(s)?;
-    ensure!(n <= 4096 && data.len() == n * PUB, "raw shard length");
+    let stride = PUB + if indexed { 2 } else { 0 };
+    ensure!(n <= 4096 && data.len() == n * stride, "raw shard length");
+    let (data, order) = data.split_at(n * PUB);
     let role = s[32];
     let epoch = if role == 0 { &h[96..104] } else { &h[104..112] };
     let profile = hash(PROFILE);
@@ -111,7 +113,19 @@ fn raw(h: &[u8], s: &[u8], data: &[u8]) -> Result<Vec<u8>> {
                                     &s[..33], epoch, &pos, &id]));
         ids.push(id);
     }
-    ids.sort_unstable();
+    if indexed {
+        // The hint is untrusted. Exactly n in-bounds indices and strictly
+        // increasing output imply distinct indices, hence full coverage.
+        let mut sorted = Vec::with_capacity(n);
+        for bytes in order.chunks_exact(2) {
+            let i = u16::from_be_bytes([bytes[0], bytes[1]]) as usize;
+            ensure!(i < n, "index outside shard");
+            sorted.push(ids[i]);
+        }
+        ids = sorted;
+    } else {
+        ids.sort_unstable();
+    }
     ensure!(ids.windows(2).all(|w| w[0] < w[1]), "duplicate shard key");
     Ok(journal(h, s, &fold(leaves), ids.as_flattened()))
 }
@@ -154,7 +168,7 @@ where
     check_header(h)?;
     let image: Hash = h[..32].try_into()?;
     match mode {
-        1 => raw(h, take(&mut input, SCOPE)?, input),
+        1 | 4 => raw(h, take(&mut input, SCOPE)?, input, mode == 4),
         2 => {
             let s = take(&mut input, SCOPE)?;
             let (start, n) = scope_fields(s)?;
