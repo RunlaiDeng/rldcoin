@@ -31,6 +31,28 @@ class PrivateWorkspace(unittest.TestCase):
     def args(self, stage):
         return [stage, '--bin-dir', self.bin.as_posix(), '--work', self.work.as_posix()]
 
+    def test_optional_segment_setting_preserves_input_and_output(self):
+        for value in (None, 18, 19, 20):
+            report = {}
+            limits = argparse.Namespace(segment_po2=value)
+            cmd = genesis.native_command('prover', 'source', 'receipt', limits, report)
+            self.assertEqual(cmd[:4], ['prover', 'native', '--input', 'source'])
+            self.assertEqual(cmd[-2:], ['--output', 'receipt'])
+            self.assertEqual(cmd[4:-2], [] if value is None else ['--segment-po2', str(value)])
+            self.assertEqual(report['segment_po2'], value)
+        for value in (True, 17, 21, '19'):
+            with self.assertRaises(genesis.Failure):
+                genesis.native_command('p', 'i', 'o', argparse.Namespace(segment_po2=value), {})
+
+    def test_measurement_does_not_follow_linked_directories(self):
+        outside = self.root / 'other'
+        outside.mkdir()
+        (outside / 'outside.bincode').write_bytes(b'a')
+        (self.bin / 'linked').symlink_to(outside, target_is_directory=True)
+        (self.bin / 'nested').mkdir()
+        (self.bin / 'nested' / 'inside.bincode').write_bytes(b'b')
+        self.assertEqual(genesis.usage(os.getpgrp(), self.bin)[2], 1)
+
     def test_never_overwrite_or_use_checkout(self):
         self.work.mkdir()
         marker = self.work / 'password'

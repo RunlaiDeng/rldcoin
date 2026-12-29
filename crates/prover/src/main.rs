@@ -24,19 +24,43 @@ enum Command {
     Profile,
     /// Emit the build inventory, measured guest artifacts and runtime profile.
     Binding,
-    Native {
-        #[arg(long)]
-        input: PathBuf,
-        #[arg(long)]
-        output: PathBuf,
-    },
-    Controller {
-        #[arg(long)]
-        input: PathBuf,
-        #[arg(long)]
-        output: PathBuf,
-    },
+    Native(ProofFiles),
+    Controller(ProofFiles),
 }
+
+#[derive(clap::Args)]
+struct ProofFiles {
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    output: PathBuf,
+    /// Optional log2 guest cycles per segment. Omit to keep the SDK default.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(18..=20))]
+    segment_po2: Option<u32>,
+}
+
+#[test]
+fn segment_setting_is_bounded_and_optional() {
+    for command in ["native", "controller"] {
+        let base = ["rld-prover", command, "--input", "in", "--output", "out"];
+        let parse = |extra: &[&str]| {
+            let argv = base.into_iter().chain(extra.iter().copied());
+            let args = Args::try_parse_from(argv).ok()?;
+            match args.command {
+                Command::Native(files) | Command::Controller(files) => Some(files.segment_po2),
+                _ => None,
+            }
+        };
+        assert_eq!(parse(&[]), Some(None));
+        for n in 18u32..=20 {
+            assert_eq!(parse(&["--segment-po2", &n.to_string()]), Some(Some(n)));
+        }
+        for invalid in ["0", "17", "21", "1.0"] {
+            assert_eq!(parse(&["--segment-po2", invalid]), None);
+        }
+    }
+}
+
 fn load(path: &Path) -> Result<Vec<u8>> {
     let f = fs::File::open(path)?;
     ensure!(f.metadata()?.len() <= 1024 * 1024 * 1024, "witness limit");
@@ -165,11 +189,15 @@ fn prove(
     journal: Vec<u8>,
     witness: serde_json::Value,
     output: &Path,
+    segment_po2: Option<u32>,
 ) -> Result<()> {
     ensure!(!output.exists(), "fresh proof output required");
     let mut receipts = vec![];
     assumptions(&witness, &mut receipts, &mut BTreeSet::new())?;
     let mut builder = ExecutorEnv::builder();
+    if let Some(limit) = segment_po2 {
+        builder.segment_limit_po2(limit);
+    }
     builder.write(&bytes)?;
     for receipt in receipts {
         builder.add_assumption(receipt);
@@ -209,8 +237,8 @@ fn main() -> Result<()> {
             binding["proof_profile"] = serde_json::to_value(expected)?;
             println!("{}", serde_json::to_string_pretty(&binding)?);
         }
-        Command::Native { input, output } => {
-            let bytes = load(&input)?;
+        Command::Native(files) => {
+            let bytes = load(&files.input)?;
             let witness: NativeInput = decode(&bytes, 1024 * 1024 * 1024)?;
             let (p, journal) = match &witness {
                 NativeInput::Execution(w) => (
@@ -262,11 +290,12 @@ fn main() -> Result<()> {
                 expected.native_image,
                 journal,
                 json,
-                &output,
+                &files.output,
+                files.segment_po2,
             )?;
         }
-        Command::Controller { input, output } => {
-            let bytes = load(&input)?;
+        Command::Controller(files) => {
+            let bytes = load(&files.input)?;
             let witness: ControllerWitness = decode(&bytes, 1024 * 1024 * 1024)?;
             ensure!(
                 witness.currency.proof == expected,
@@ -280,7 +309,8 @@ fn main() -> Result<()> {
                 expected.controller_image,
                 journal,
                 json,
-                &output,
+                &files.output,
+                files.segment_po2,
             )?;
         }
     }

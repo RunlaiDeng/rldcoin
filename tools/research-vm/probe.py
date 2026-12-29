@@ -51,7 +51,7 @@ def probe(lab, limits):
             witness = encode_empty(lab, record, temp)
             report.update(witness_bytes=witness.stat().st_size, witness_sha256=genesis.digest(witness))
             output = temp / 'empty-index.cbor'
-            cmd = [lab.prover, 'native', '--input', witness, '--output', output]
+            cmd = genesis.native_command(lab.prover, witness, output, limits, report)
             env = dict(lab.env, HOME=scratch, TMPDIR=scratch)
             result = genesis.measure(cmd, env, temp, limits, report)
             # rld-prover verifies both image and exact expected journal before
@@ -84,6 +84,7 @@ def main(argv=None):
     for name in ('rss', 'temp', 'address'):
         parser.add_argument('--max-' + name + '-mib', type=genesis.nonnegative, default=0,
                             help='0 disables. RSS and temp are sampled, address per process')
+    genesis.segment_option(parser)
     args = parser.parse_args(argv)
     genesis.require(sys.platform.startswith('linux'), 'Linux host required')
     work = genesis.scratch_directory(args.work)

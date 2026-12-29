@@ -239,8 +239,7 @@ class Lab:
                     env['RUST_LOG'] = os.environ['RUST_LOG']
                     report['private_log'] = attempt + '.log'
                 output = temp / 'receipt.cbor'
-                cmd = [self.prover, 'native', '--input', self.work / 'admission.cbor',
-                       '--output', output]
+                cmd = native_command(self.prover, self.work / 'admission.cbor', output, limits, report)
                 details = measure(cmd, env, temp, limits, report)
                 require(details['unconditional_verified'] is True
                         and details['image'] == self.pin['proof_profile']['native_image']
@@ -285,6 +284,20 @@ class Lab:
         return result
 
 
+def segment_option(parser):
+    parser.add_argument('--segment-po2', type=int, choices=(18, 19, 20),
+                        help='Optional SDK log2 cycles per proving segment. Defaults to the SDK setting.')
+
+
+def native_command(prover, witness, output, limits, report):
+    exponent = getattr(limits, 'segment_po2', None)
+    require(exponent is None or (type(exponent) is int and 18 <= exponent <= 20),
+            'Choose a supported segment size')
+    report['segment_po2'] = exponent
+    args = [] if exponent is None else ['--segment-po2', str(exponent)]
+    return [prover, 'native', '--input', witness, *args, '--output', output]
+
+
 def usage(pid, temp):
     """Approximate process group RSS and allocated temporary bytes on Linux."""
     rss = 0
@@ -295,11 +308,19 @@ def usage(pid, temp):
                     rss += int((entry / 'statm').read_text().split()[1]) * os.sysconf('SC_PAGE_SIZE')
             except (FileNotFoundError, ProcessLookupError):
                 pass
-    size = 0
-    for entry in temp.rglob('*'):
-        with contextlib.suppress(FileNotFoundError):
-            size += entry.lstat().st_blocks * 512
-    return rss, size
+    size = count = 0
+    directories = [temp]
+    while directories:
+        with contextlib.suppress(FileNotFoundError), os.scandir(directories.pop()) as entries:
+            for entry in entries:
+                with contextlib.suppress(FileNotFoundError):
+                    info = entry.stat(follow_symlinks=False)
+                    size += info.st_blocks * 512
+                    if stat.S_ISDIR(info.st_mode):
+                        directories.append(entry.path)
+                    elif stat.S_ISREG(info.st_mode) and entry.name.endswith('.bincode'):
+                        count += 1
+    return rss, size, count
 
 
 def measure(cmd, env, temp, limits, report):
@@ -313,7 +334,7 @@ def measure(cmd, env, temp, limits, report):
     report.update(timeout_seconds=limits.timeout, max_rss_mib=limits.max_rss_mib,
                   max_temp_mib=limits.max_temp_mib, max_address_mib=limits.max_address_mib,
                   free_before_bytes=shutil.disk_usage(temp).free,
-                  peak_rss_kib=0, peak_temp_bytes=0)
+                  peak_rss_kib=0, peak_temp_bytes=0, peak_bincode_files=0)
     log_path = Path(env['HOME']) / report['private_log'] if 'private_log' in report else temp / 'errors'
     start = time.monotonic()
     next_update = start + limits.progress_seconds
@@ -323,7 +344,8 @@ def measure(cmd, env, temp, limits, report):
                                  preexec_fn=restrict_process)
         try:
             while child.poll() is None:
-                rss, size = usage(child.pid, temp)
+                rss, size, count = usage(child.pid, temp)
+                report['peak_bincode_files'] = max(report['peak_bincode_files'], count)
                 if 'private_log' in report:
                     size += os.fstat(log.fileno()).st_blocks * 512
                 report['peak_rss_kib'] = max(report['peak_rss_kib'], rss // 1024)
@@ -331,7 +353,7 @@ def measure(cmd, env, temp, limits, report):
                 now = time.monotonic()
                 if limits.progress_seconds and now >= next_update:
                     print(json.dumps(dict(status='PROVING', elapsed_seconds=round(now - start, 2),
-                                          rss_kib=rss // 1024, temp_bytes=size,
+                                          rss_kib=rss // 1024, temp_bytes=size, bincode_files=count,
                                           disk_free_bytes=shutil.disk_usage(temp).free)),
                           file=sys.stderr, flush=True)
                     next_update = now + limits.progress_seconds
@@ -390,7 +412,9 @@ def main(argv=None):
     for name in ('rss', 'temp', 'address'):
         parser.add_argument('--max-' + name + '-mib', type=nonnegative, default=0,
                             help='Proof limit, 0 disables. RSS and temp are sampled, address per process')
+    segment_option(parser)
     args = parser.parse_args(argv)
+    require(args.stage == 'prove' or args.segment_po2 is None, '--segment-po2 applies only to prove')
     require(sys.platform.startswith('linux'), 'Linux host required')
     require(args.stage == 'prepare' or args.validators is None, '--validators applies only to prepare')
     require(args.stage == 'prove' or args.scratch_parent is None,

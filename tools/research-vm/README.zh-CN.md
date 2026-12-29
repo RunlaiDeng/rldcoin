@@ -60,6 +60,8 @@ python3 -I -B "$VM/genesis.py" init --work "$WORK" --bin-dir "$BIN"
 | `ADMISSION_VERIFIED` | 完整库存通过准入证明。证明器核对程序与执行结果，原生 CLI 重新组装并验证创世材料。 |
 | `INITIALIZED` | 验证人和观察节点各自初始化，创世头一致，高度、初始发行和队列皆为零。 |
 
+在支持 `--segment-po2` 的构建中，`probe.py` 和 `genesis.py prove` 可选用 18、19 或 20，控制证明库每个分段的计算规模。省略时使用原始默认设置。使用前用 `"$BIN/rld-prover" native --help` 确认该选项存在。先以同一输入尝试 `--segment-po2 19`，实际比较内存、磁盘和总耗时。更小的分段可能需要更多临时文件，`peak_bincode_files` 仅表示采样时看到的文件数量。该选项不改变共识、镜像、证明类型或回执核验。参见 [RISC Zero 3.0 本地证明说明](https://dev.risczero.com/api/3.0/generating-proofs/local-proving)。
+
 出现错误时停止后续步骤。核对 `proof-*.json` 或 `probe-*.json` 中的状态、峰值与终止原因。失败后保留输入，下一次生成证明从头开始。请勿使用空回执、开发证明或改动参数来完成验收。
 
 ## 挖矿、到账、转账与结算
