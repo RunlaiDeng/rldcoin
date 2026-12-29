@@ -119,7 +119,7 @@ class Plan:
         self.emit(name, payload, part.journal(self.head), children)
         return part
 
-    def full(self, pools, n):
+    def full(self, pools, n, *, indexed=False):
         check(type(n) is int and n in (1, 4, 7), "validator count")
         sources = []
         for i in range(n):
@@ -138,7 +138,7 @@ class Plan:
             for role in POOLS:
                 label = f"v{v}_{role}"
                 parts = [self.raw(f"{label}_{i:02}", identity, role, i * SHARD,
-                                  read_exact(folder / f"{role}-{i:02}", RAW))
+                                  read_exact(folder / f"{role}-{i:02}", RAW), indexed=indexed)
                          for i in range(SHARDS)]
                 pool = self.merge(label, parts)
                 inputs.extend(pool.root)
@@ -155,12 +155,13 @@ class Plan:
 
 
 def generate(image, out, mode, pools=None, validators=1):
-    check(mode in ("tiny", "shard", "indexed", "full"), "unknown mode")
-    check((mode == "full" and pools is not None) or
-          (mode != "full" and pools is None and validators == 1), "invalid fixture options")
+    check(mode in ("tiny", "shard", "indexed", "full", "full-indexed"), "unknown mode")
+    full = mode in ("full", "full-indexed")
+    check((full and pools is not None) or
+          (not full and pools is None and validators == 1), "invalid fixture options")
     plan = Plan(out, image)
-    if mode == "full":
-        plan.full(pools, validators)
+    if full:
+        plan.full(pools, validators, indexed=mode == "full-indexed")
     else:
         identity = key_id(public_at(0))
         if mode == "tiny":
@@ -180,8 +181,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True, help="Approved guest image ID, 64 hex digits")
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--mode", choices=("tiny", "shard", "indexed", "full"), required=True)
-    parser.add_argument("--pools", type=Path, help="Public fixture.py directory, full mode only")
+    parser.add_argument("--mode", choices=("tiny", "shard", "indexed", "full", "full-indexed"), required=True)
+    parser.add_argument("--pools", type=Path, help="Public fixture.py directory, full and full-indexed only")
     parser.add_argument("--validators", choices=(1, 4, 7), type=int, default=1)
     args = parser.parse_args()
     if not re.fullmatch("[0-9a-fA-F]{64}", args.image):

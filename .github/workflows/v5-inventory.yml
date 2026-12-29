@@ -1,6 +1,13 @@
 name: V5 recursive inventory experiment
 on:
   workflow_dispatch:
+    inputs:
+      workload:
+        description: 'Choose an inventory experiment'
+        type: choice
+        options: [recursive, all-shards]
+        default: recursive
+        required: true
   push:
     branches: [verify/v5-recursive-inventory]
 permissions:
@@ -92,7 +99,19 @@ jobs:
           path: ${{ runner.temp }}/evidence
           retention-days: 7
           if-no-files-found: error
+      - name: Execute all 32 indexed shards of one validator
+        if: github.event_name == 'push' || inputs.workload == 'all-shards'
+        run: |
+          set -euo pipefail
+          image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$OUT/profile.json")
+          python3 -B tools/v5/fixture.py "$RUNNER_TEMP/pools" --validators 1
+          plan="$RUNNER_TEMP/all-shards"
+          python3 -B tools/v5/zk/plan.py --image "$image" --mode full-indexed --out "$plan" --pools "$RUNNER_TEMP/pools"
+          /usr/bin/time -v -o "$OUT/all-shards.time" "$V5" measure "$plan" > "$OUT/all-shards.jsonl"
+          cp "$plan/roster.journal" "$OUT/all-shards.journal"
+          python3 -I -B tools/v5/zk/count.py "$OUT/all-shards.jsonl" | tee "$OUT/all-shards-summary.json"
       - name: Check Python and Rust against matching one and four validator inventories
+        if: inputs.workload == 'recursive'
         run: |
           set -euo pipefail
           image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$OUT/profile.json")
@@ -106,6 +125,7 @@ jobs:
             cp "$plan/roster.journal" "$OUT/full-$count.journal"
           done
       - name: Prove two leaves and recursively resolve both assumptions
+        if: inputs.workload == 'recursive'
         run: |
           set -euo pipefail
           /usr/bin/time -v -o "$OUT/prove.time" timeout 1200 python3 -I -B tools/v5/zk/schedule.py \

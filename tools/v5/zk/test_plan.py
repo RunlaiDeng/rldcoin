@@ -133,6 +133,14 @@ class PlanTests(unittest.TestCase):
             journal = (target / "roster.journal").read_bytes()
             self.assertEqual(len(journal), 160)
             self.assertEqual(journal[-32:].hex(), ref)
+            if n == 1:
+                hinted = self.out.with_name("indexed-roster")
+                generate(IMAGE, hinted, "full-indexed", pools, n)
+                self.assertEqual((hinted / "plan.json").read_bytes(), (target / "plan.json").read_bytes())
+                for job in jobs:
+                    filename = job["name"] + ".journal"
+                    self.assertEqual((hinted / filename).read_bytes(), (target / filename).read_bytes())
+                self.assertEqual((hinted / "v0_native_00.input").read_bytes()[0], 4)
 
 
 if __name__ == "__main__":
