@@ -98,6 +98,19 @@ class MeterChecks(unittest.TestCase):
         with self.assertRaises(vm.Failure):
             meter.validate(dict(row, proof_generated=True), workload)
 
+    def test_failed_sample_retains_only_public_counters(self):
+        workload = sample()['workload']
+        self.assertIsNone(meter.interrupted_sample(self.target, workload))
+        path = self.target / 'proof-attempt.json'
+        vm.save(path, dict(status='TIMEOUT', elapsed_seconds=300.1, peak_rss_kib=456,
+                           private_log='sensitive', receipt_sha256='a'*64))
+        row = meter.interrupted_sample(self.target, workload)
+        self.assertEqual(row, dict(stage='prove', witness_sha256='b'*64, admission_verified=False,
+                                   status='TIMEOUT', elapsed_seconds=300.1, peak_rss_kib=456))
+        path.unlink()
+        vm.save(path, dict(status='ADMISSION_VERIFIED'))
+        self.assertIsNone(meter.interrupted_sample(self.target, workload))
+
     def test_checked_in_runtime_pin(self):
         pin = json.loads(vm.PROFILE.read_bytes())
         self.assertEqual(pin['proof_profile']['backend'], meter.BACKEND)

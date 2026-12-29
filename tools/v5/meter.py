@@ -64,6 +64,21 @@ def stage(source, target):
     return record
 
 
+def interrupted_sample(directory, workload):
+    """Retain only resource counters from an interrupted child, never an accepted run."""
+    prefix = 'proof-' if workload['stage'] == 'prove' else 'cycles-'
+    files = list(directory.glob(prefix + '*.json'))
+    if len(files) != 1:
+        return None
+    row = vm.load(files[0])
+    if row.get('status') not in ('TIMEOUT', 'RSS_LIMIT', 'TEMP_LIMIT', 'FAILED'):
+        return None
+    fields = ('status', 'elapsed_seconds', 'peak_rss_kib', 'peak_temp_bytes',
+              'peak_bincode_files', 'exit_code', 'termination_signal')
+    return dict(stage=workload['stage'], witness_sha256=workload['witness_sha256'],
+                admission_verified=False, **{k: row[k] for k in fields if k in row})
+
+
 def trial(lab, args, workload):
     require(lab.pin['proof_profile']['backend'] == BACKEND, 'Unexpected proof backend')
     lab.env['RAYON_NUM_THREADS'] = str(args.threads)
@@ -166,7 +181,13 @@ def benchmark(args):
                 require(all(workload[k] == v for k, v in fingerprint.items()), 'Changed inputs')
                 lab = vm.Lab(binaries, local)
                 require(lab.pin == pin, 'Executable pin changed')
-                report['runs'].append(trial(lab, args, workload))
+                try:
+                    report['runs'].append(trial(lab, args, workload))
+                except (vm.Failure, subprocess.SubprocessError):
+                    sample = interrupted_sample(local, workload)
+                    if sample is not None:
+                        print(json.dumps(sample, allow_nan=False), file=sys.stderr, flush=True)
+                    raise
                 require(sha(binaries / 'rld') == workload['cli_sha256']
                         and sha(binaries / 'rld-prover') == report['prover_sha256'], 'Binaries changed')
     finally:
