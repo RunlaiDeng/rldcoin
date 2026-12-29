@@ -337,7 +337,10 @@ async fn work(
         let now = crate::runtime::utc_seconds()?;
         let (segments, next) = work_pages::eligible(&state.segments, after, limit, |seg| {
             let grant = state.grants.get(seg.grant).context("missing grant")?;
-            Ok(rld_protocol::work::opens_at(currency.issuance_start, grant.root, seg.cursor)? <= now)
+            Ok(
+                rld_protocol::work::opens_at(currency.issuance_start, grant.root, seg.cursor)?
+                    <= now,
+            )
         })?;
         let tasks: Vec<_> = segments
             .into_iter()

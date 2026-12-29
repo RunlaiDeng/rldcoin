@@ -1,5 +1,11 @@
 # Rldcoin
 
+**Earth v3 research candidate.** No monetary genesis or mining service is live.
+This revision modifies the October paper’s fixed work target. Read the
+[release schedule and fee amendment](docs/operations/EARTH_V3.zh-CN.md),
+[desktop research client](desktop/README.md), [operating budgets](docs/operations/ECONOMICS.zh-CN.md)
+and [settlement evidence workflow](tools/settlement/README.zh-CN.md) together.
+
 A clean Rust implementation of **Rldcoin: Interstellar Peer-to-Peer Payments**.
 The canonical mechanism paper is [spec/WHITEPAPER.md](spec/WHITEPAPER.md), bound by
 [its publication receipt](spec/WHITEPAPER_RELEASE_2026-10-20_PREFIX.json). The paper's SHA-256 is
@@ -64,7 +70,8 @@ as an independent guest compilation.
 
 ### Versioned program binding
 
-The active [v2 profile](spec/EXECUTABLE_PROFILE.json) is for the revised source.
+The active [v3 candidate](spec/EXECUTABLE_PROFILE.json) has a new source and program binding.
+The [December 26 v2 record](spec/history/EXECUTABLE_PROFILE_2026-12-26.json) belongs to the previous revision.
 The [October 2026 profile](spec/history/EXECUTABLE_PROFILE_2026-10-20.json)
 is preserved byte for byte for historical checks. Old currency descriptors,
 wallet contexts and stores must remain with their matching historical release.
@@ -102,9 +109,9 @@ shows how to check miner configuration offline before opening a wallet. It
 checks local input consistency, not the remote node or release qualification.
 
 A source build, a successful compile and a package version are not released,
-qualified mining products. The repository has no installer or published release
-package for Windows, macOS or Linux; system compatibility, independent
-release signatures and real mining remain separate acceptance gates.
+qualified mining products. The desktop build workflow produces unsigned offline research packages.
+There is no released mainnet installer. Qualification requires independent
+release signatures, installation trials and real settlement evidence.
 
 ## Offline regression tests
 

@@ -1,0 +1,300 @@
+{
+  "format": "rld-parallel-books-v1",
+  "mode": "example",
+  "domain": "SampleDomain",
+  "opening_atoms": {
+    "SampleA": "2000",
+    "SampleB": "2000",
+    "SampleC": "2000"
+  },
+  "cycles": [
+    {
+      "start": "2026-01-01",
+      "end": "2026-02-01",
+      "orders": [
+        {
+          "id": "order10",
+          "date": "2026-01-01",
+          "buyer": "SampleA",
+          "seller": "SampleB",
+          "service": "relay",
+          "unit": "MB",
+          "quantity": 10,
+          "quote_atoms": "10",
+          "refund_atoms": "0",
+          "subsidy_atoms": "0",
+          "fee_atoms": "3",
+          "cost_atoms": {
+            "proof": "1",
+            "verification": "1",
+            "bandwidth": "1",
+            "custody": "1",
+            "labor": "1",
+            "capital": "1",
+            "expected_loss": "1"
+          },
+          "baseline_atoms": "12",
+          "extra_offline_margin_atoms": "0",
+          "reuse": {},
+          "evidence": "EXAMPLE_ONLY"
+        },
+        {
+          "id": "order11",
+          "date": "2026-01-02",
+          "buyer": "SampleB",
+          "seller": "SampleC",
+          "service": "compute",
+          "unit": "second",
+          "quantity": 10,
+          "quote_atoms": "10",
+          "refund_atoms": "0",
+          "subsidy_atoms": "0",
+          "fee_atoms": "3",
+          "cost_atoms": {
+            "proof": "1",
+            "verification": "1",
+            "bandwidth": "1",
+            "custody": "1",
+            "labor": "1",
+            "capital": "1",
+            "expected_loss": "1"
+          },
+          "baseline_atoms": "12",
+          "extra_offline_margin_atoms": "0",
+          "reuse": {
+            "order10": "60"
+          },
+          "evidence": "EXAMPLE_ONLY"
+        },
+        {
+          "id": "order12",
+          "date": "2026-01-03",
+          "buyer": "SampleC",
+          "seller": "SampleA",
+          "service": "data",
+          "unit": "sample",
+          "quantity": 10,
+          "quote_atoms": "10",
+          "refund_atoms": "0",
+          "subsidy_atoms": "0",
+          "fee_atoms": "3",
+          "cost_atoms": {
+            "proof": "1",
+            "verification": "1",
+            "bandwidth": "1",
+            "custody": "1",
+            "labor": "1",
+            "capital": "1",
+            "expected_loss": "1"
+          },
+          "baseline_atoms": "12",
+          "extra_offline_margin_atoms": "0",
+          "reuse": {
+            "order11": "60"
+          },
+          "evidence": "EXAMPLE_ONLY"
+        }
+      ],
+      "refused": [
+        {
+          "reason": "capacity",
+          "count": 1,
+          "total_atoms": "40"
+        }
+      ],
+      "evidence": "EXAMPLE_ONLY"
+    },
+    {
+      "start": "2026-02-01",
+      "end": "2026-03-01",
+      "orders": [
+        {
+          "id": "order20",
+          "date": "2026-02-01",
+          "buyer": "SampleA",
+          "seller": "SampleB",
+          "service": "relay",
+          "unit": "MB",
+          "quantity": 10,
+          "quote_atoms": "10",
+          "refund_atoms": "0",
+          "subsidy_atoms": "0",
+          "fee_atoms": "3",
+          "cost_atoms": {
+            "proof": "1",
+            "verification": "1",
+            "bandwidth": "1",
+            "custody": "1",
+            "labor": "1",
+            "capital": "1",
+            "expected_loss": "1"
+          },
+          "baseline_atoms": "12",
+          "extra_offline_margin_atoms": "0",
+          "reuse": {},
+          "evidence": "EXAMPLE_ONLY"
+        },
+        {
+          "id": "order21",
+          "date": "2026-02-02",
+          "buyer": "SampleB",
+          "seller": "SampleC",
+          "service": "compute",
+          "unit": "second",
+          "quantity": 10,
+          "quote_atoms": "10",
+          "refund_atoms": "0",
+          "subsidy_atoms": "0",
+          "fee_atoms": "3",
+          "cost_atoms": {
+            "proof": "1",
+            "verification": "1",
+            "bandwidth": "1",
+            "custody": "1",
+            "labor": "1",
+            "capital": "1",
+            "expected_loss": "1"
+          },
+          "baseline_atoms": "12",
+          "extra_offline_margin_atoms": "0",
+          "reuse": {
+            "order20": "60"
+          },
+          "evidence": "EXAMPLE_ONLY"
+        },
+        {
+          "id": "order22",
+          "date": "2026-02-03",
+          "buyer": "SampleC",
+          "seller": "SampleA",
+          "service": "data",
+          "unit": "sample",
+          "quantity": 10,
+          "quote_atoms": "10",
+          "refund_atoms": "0",
+          "subsidy_atoms": "0",
+          "fee_atoms": "3",
+          "cost_atoms": {
+            "proof": "1",
+            "verification": "1",
+            "bandwidth": "1",
+            "custody": "1",
+            "labor": "1",
+            "capital": "1",
+            "expected_loss": "1"
+          },
+          "baseline_atoms": "12",
+          "extra_offline_margin_atoms": "0",
+          "reuse": {
+            "order21": "60"
+          },
+          "evidence": "EXAMPLE_ONLY"
+        }
+      ],
+      "refused": [
+        {
+          "reason": "capacity",
+          "count": 1,
+          "total_atoms": "40"
+        }
+      ],
+      "evidence": "EXAMPLE_ONLY"
+    },
+    {
+      "start": "2026-03-01",
+      "end": "2026-04-01",
+      "orders": [
+        {
+          "id": "order30",
+          "date": "2026-03-01",
+          "buyer": "SampleA",
+          "seller": "SampleB",
+          "service": "relay",
+          "unit": "MB",
+          "quantity": 10,
+          "quote_atoms": "10",
+          "refund_atoms": "0",
+          "subsidy_atoms": "0",
+          "fee_atoms": "3",
+          "cost_atoms": {
+            "proof": "1",
+            "verification": "1",
+            "bandwidth": "1",
+            "custody": "1",
+            "labor": "1",
+            "capital": "1",
+            "expected_loss": "1"
+          },
+          "baseline_atoms": "12",
+          "extra_offline_margin_atoms": "0",
+          "reuse": {},
+          "evidence": "EXAMPLE_ONLY"
+        },
+        {
+          "id": "order31",
+          "date": "2026-03-02",
+          "buyer": "SampleB",
+          "seller": "SampleC",
+          "service": "compute",
+          "unit": "second",
+          "quantity": 10,
+          "quote_atoms": "10",
+          "refund_atoms": "0",
+          "subsidy_atoms": "0",
+          "fee_atoms": "3",
+          "cost_atoms": {
+            "proof": "1",
+            "verification": "1",
+            "bandwidth": "1",
+            "custody": "1",
+            "labor": "1",
+            "capital": "1",
+            "expected_loss": "1"
+          },
+          "baseline_atoms": "12",
+          "extra_offline_margin_atoms": "0",
+          "reuse": {
+            "order30": "60"
+          },
+          "evidence": "EXAMPLE_ONLY"
+        },
+        {
+          "id": "order32",
+          "date": "2026-03-03",
+          "buyer": "SampleC",
+          "seller": "SampleA",
+          "service": "data",
+          "unit": "sample",
+          "quantity": 10,
+          "quote_atoms": "10",
+          "refund_atoms": "0",
+          "subsidy_atoms": "0",
+          "fee_atoms": "3",
+          "cost_atoms": {
+            "proof": "1",
+            "verification": "1",
+            "bandwidth": "1",
+            "custody": "1",
+            "labor": "1",
+            "capital": "1",
+            "expected_loss": "1"
+          },
+          "baseline_atoms": "12",
+          "extra_offline_margin_atoms": "0",
+          "reuse": {
+            "order31": "60"
+          },
+          "evidence": "EXAMPLE_ONLY"
+        }
+      ],
+      "refused": [
+        {
+          "reason": "capacity",
+          "count": 1,
+          "total_atoms": "40"
+        }
+      ],
+      "evidence": "EXAMPLE_ONLY"
+    }
+  ]
+}

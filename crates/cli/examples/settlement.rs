@@ -288,7 +288,10 @@ fn verify(args: Args) -> Result<()> {
     plan.validate()?;
     let (a, journal_a) = replay(&plan, &args.capture.join("validator"))?;
     let (b, journal_b) = replay(&plan, &args.capture.join("observer"))?;
-    ensure!(a == b && journal_a != journal_b, "inconsistent observations");
+    ensure!(
+        a == b && journal_a != journal_b,
+        "inconsistent observations"
+    );
     println!(
         "{}",
         serde_json::json!({

@@ -24,6 +24,9 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+#[cfg(windows)]
+mod windows;
+
 const MAX_VAULT: usize = 256 * 1024 * 1024;
 record!(Binding {currency:Id  =>  0,domain:Id  =>  1,identity:Id  =>  2,epoch:u64  =>  3,pool_epoch:u64  =>  4,purpose:String  =>  5});
 record!(Envelope {format:String  =>  0,binding:Binding  =>  1,salt:Blob  =>  2,nonce:Blob  =>  3,generation:u64  =>  4,ciphertext:Blob  =>  5});
@@ -249,6 +252,14 @@ impl Vault {
             transport_sequence: 0,
             approvals: vec![],
         };
+        #[cfg(windows)]
+        {
+            // Only an ordinary fresh wallet uses this Windows publication
+            // method. Validator, recovery and mutable custody paths must not.
+            let bytes = Self::initial_envelope(path, head, password, &secret)?;
+            windows::create(path, head, &bytes, &encode(&Id::digest(&bytes)))?;
+        }
+        #[cfg(not(windows))]
         Self::create(path, head, password, secret)?;
         Ok(identity)
     }
@@ -301,11 +312,19 @@ impl Vault {
         Self::create(path, head, password, secret)?;
         Ok(inventory)
     }
-    fn create(path: &Path, head: &Path, password: &[u8], secret: Secret) -> Result<()> {
+    fn initial_envelope(
+        path: &Path,
+        head: &Path,
+        password: &[u8],
+        secret: &Secret,
+    ) -> Result<Vec<u8>> {
         check_creation_paths(path, head)?;
         let salt = Blob(random().0.to_vec());
         let key = key(password, &salt.0)?;
-        let bytes = encrypted(&secret, salt, &key, 0)?;
+        encrypted(secret, salt, &key, 0)
+    }
+    fn create(path: &Path, head: &Path, password: &[u8], secret: Secret) -> Result<()> {
+        let bytes = Self::initial_envelope(path, head, password, &secret)?;
         private_create(path, &bytes)?;
         sync_dir(path.parent().context("key parent")?)?;
         private_create(head, &encode(&Id::digest(&bytes)))?;

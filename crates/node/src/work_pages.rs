@@ -152,7 +152,12 @@ mod tests {
         let (page, cursor) = eligible(&live, cursor, 1, visible).unwrap();
         assert_eq!(page[0].grant, id(800));
         assert!(cursor.is_none());
-        assert!(eligible(&live, None, 1, |_| Ok(false)).unwrap().0.is_empty());
+        assert!(
+            eligible(&live, None, 1, |_| Ok(false))
+                .unwrap()
+                .0
+                .is_empty()
+        );
     }
 
     #[test]

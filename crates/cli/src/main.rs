@@ -602,12 +602,19 @@ fn json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
-    private_create(path, &bytes)?;
-    rld_node::store::sync_dir(
-        path.parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new(".")),
-    )
+    #[cfg(windows)]
+    {
+        rld_node::store::windows::publish_new(path, &bytes)
+    }
+    #[cfg(not(windows))]
+    {
+        private_create(path, &bytes)?;
+        rld_node::store::sync_dir(
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )
+    }
 }
 fn password(stdin: bool, label: &Path) -> Result<Zeroizing<Vec<u8>>> {
     let bytes = if stdin {
@@ -973,6 +980,7 @@ async fn main() -> Result<()> {
                         crypto::validate_inventory(&next, inv.validator, true, &inv.controller)?;
                 }
                 next.validate()?;
+                next.fee_policy.validate_for(&node.core.initial.currency)?;
                 save(
                     &output,
                     &HandoffDraft {
@@ -991,6 +999,7 @@ async fn main() -> Result<()> {
             } => {
                 let draft: HandoffDraft = json(&draft)?;
                 draft.currency.validate()?;
+                draft.next.fee_policy.validate_for(&draft.currency)?;
                 let config = if new { &draft.next } else { &draft.previous };
                 let mut vault = open_key(&key)?;
                 ensure!(
@@ -1399,6 +1408,7 @@ async fn main() -> Result<()> {
                     .map(|p| json::<PublicInventory>(p))
                     .collect::<Result<Vec<_>>>()?;
                 inventories.sort_by_key(|i| i.validator);
+                configuration.fee_policy.validate_for(&currency)?;
                 let input = NativeInput::Admission(Box::new(AdmissionWitness {
                     currency,
                     configuration,
@@ -2389,9 +2399,8 @@ async fn wait_mining_work(
                             ("No active issuance frontiers; waiting for work.", None)
                         }
                     } else {
-                        if last_notice.is_some() || !pager.started {
-                            pager.started = true;
-                            eprintln!("Issuance frontiers available; resuming local search.");
+                        if last_notice.is_some() {
+                            pager.started = false;
                         }
                         return Ok(tasks);
                     }
@@ -2635,13 +2644,20 @@ async fn mine(args: MineArgs) -> Result<()> {
             tokio::time::sleep(refresh).await;
             continue;
         }
+        if !pager.started {
+            pager.started = true;
+            eprintln!("Issuance frontiers available; resuming local search.");
+        }
         let mut workers = MiningWorkers::new();
+        let count = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let started = Instant::now();
         for assignment in mining_worker_assignments(&mut tasks, args.config.threads, &mut after) {
             let (grant, segment) = assignment.clone();
             let payout = payout.clone();
             let c = currency.id();
             let duration = refresh;
             let pace = pager.pace.clone();
+            let count = count.clone();
             workers.spawn(move || -> Result<Option<Work>> {
                 let until = Instant::now() + duration;
                 let mut work = Work {
@@ -2661,7 +2677,9 @@ async fn mine(args: MineArgs) -> Result<()> {
                 };
                 while Instant::now() < until {
                     let z = work::mint_bytes(c, &work);
-                    if work::meets(work::evaluate(c, &z)?, pace.effective_weight(work.mint_time)) {
+                    let result = work::evaluate(c, &z)?;
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if work::meets(result, pace.effective_weight(work.mint_time)) {
                         return Ok(Some(work));
                     }
                     work.nonce = random();
@@ -2695,6 +2713,9 @@ async fn mine(args: MineArgs) -> Result<()> {
                 }
             }
         }
+        let elapsed = started.elapsed().as_secs_f64().max(0.001);
+        let rate = count.load(std::sync::atomic::Ordering::Relaxed) as f64 / elapsed;
+        eprintln!("Work rate: {rate:.2} attempts/s");
     }
 }
 

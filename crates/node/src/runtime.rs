@@ -1225,6 +1225,10 @@ impl Node {
             ensure!(old.batch == c.batch, "changed historical batch");
             return Ok(());
         }
+        let now = utc_seconds()?;
+        for op in &c.batch.operations {
+            check_mint_time(op, now)?;
+        }
         self.persist(Event::NativeCommitted(c))?;
         self.reconcile_custody()?;
 
@@ -1785,6 +1789,38 @@ impl Node {
 mod terminal_replay_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn live_clock_allows_open_time_but_not_future_work() {
+        let id = Id([1; 32]);
+        let op = Operation {
+            currency: id,
+            home: id,
+            nonce: id,
+            authorizations: vec![],
+            covers: vec![],
+            command: Command::Mint(Work {
+                grant: id,
+                slot: 0,
+                home: id,
+                anchor: id,
+                payout: Owner {
+                    threshold: 1,
+                    keys: vec![id],
+                },
+                cover: id,
+                nonce: id,
+                signature: Signature {
+                    key: id,
+                    bytes: Blob(vec![]),
+                },
+                challenge: Id::ZERO,
+                mint_time: 1_800_000_000,
+            }),
+        };
+        assert!(check_mint_time(&op, 1_799_999_999).is_err());
+        assert!(check_mint_time(&op, 1_800_000_000).is_ok());
+    }
 
     // Exercise only the projection of a committed command into the terminal
     // index. No fixture is passed to the executor or treated as a valid QC.

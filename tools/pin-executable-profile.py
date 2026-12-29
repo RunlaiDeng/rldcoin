@@ -9,6 +9,8 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / "spec/EXECUTABLE_PROFILE.json"
 HISTORY = ROOT / "spec/history/EXECUTABLE_PROFILE_2026-10-20.json"
+V2 = ROOT / "spec/history/EXECUTABLE_PROFILE_2026-12-26.json"
+V2_SHA = "4569c92d5033984611526bd527895d7487ef8514401fc42083c198a34ede56b8"
 HISTORY_SHA = "ecb5203df68518bec3048b46aef34986a50c40acfb8c3aec91c1ad903914f4fa"
 KERNEL_SHA = "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921"
 
@@ -46,6 +48,7 @@ def observe(prover, second):
 
     history = HISTORY.read_bytes()
     require(hashlib.sha256(history).hexdigest() == HISTORY_SHA, "historical profile changed")
+    require(hashlib.sha256(V2.read_bytes()).hexdigest() == V2_SHA, "historical v2 changed")
     binding = run("binding")
     require(binding["format"] == "RLD-EXECUTABLE-PROFILE-2", "unknown binding format")
     source, files = inventory()
@@ -93,7 +96,7 @@ def main():
     try:
         binding = observe(args.prover, args.second)
         if args.candidate:
-            require(args.candidate.resolve() not in (PIN, HISTORY), "cannot overwrite profiles")
+            require(args.candidate.resolve() not in (PIN, HISTORY, V2), "cannot overwrite profiles")
             with args.candidate.open("x", encoding="utf-8") as output:
                 json.dump(binding, output, indent=2)
                 output.write("\n")

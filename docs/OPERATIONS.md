@@ -20,14 +20,17 @@ passwords, custody state, node state or generated proofs belong outside Git.
 3. `rld domain identity` binds the domain identity key and a fresh nonce. Its
    digest is the domain ID. These identity files contain public data only.
 4. `rld currency draft` binds the bootstrap identity, exact bootstrap validator
-   identities and compiled proof profile. `--network research` is the default;
+   identities, compiled proof profile and UTC issuance origin. Set
+   `--issuance-start UNIX_SECONDS` to the agreed time. Research drafts default
+   to the current second. Monetary drafts require an explicit future instant.
+   Confirm identical clocks before any new launch. The default network is research and
    choosing another purpose does not authorize a monetary launch.
 5. Each validator uses `rld key validator` with its own identity vault and exact
    currency/domain/epoch binding. Native/controller seeds remain encrypted in
    that validator's vault. Distribute only the public inventory.
 6. `rld domain draft` constructs public roots, limits, fee policy and initial
-   anchor. Each operator reviews the exact descriptor. Pass `--fee-policy` when drafting
-   if the generated one-atom default is unsuitable; changing it requires
+   anchor. Each operator reviews the exact descriptor. Supply a costed `--fee-policy` for any
+   monetary draft. The one-atom defaults are for research only. Any change requires
    recomputing the initial anchor before admission/attestation;
    defaults are not evidence of economic sustainability.
 7. `rld domain admission` produces the private public-inventory proving witness.
@@ -104,7 +107,12 @@ the miner does not automatically resend that signed submission.
 Competing or stale frontiers can lose. CPU eligibility does not promise profit,
 a fair per-person share or ASIC resistance. Mining does not require an RLD fee.
 
-The ordinary `GET /v1/work` tuple is unchanged. For a bounded page, request
+The v3 `GET /v1/work` tuple is (currency, configuration, covers, tasks,
+MintPace). Each page includes a consistent challenge and difficulty window.
+The server omits unopened slots. The client checks the timestamps against
+its own clock. A desktop parent may supply `--password-stdin --stop-on-stdin-eof`
+to send one password line and terminate mining on pipe closure. The default
+CLI password input still reads to EOF. See the [v3 rules](operations/EARTH_V3.zh-CN.md). For a bounded page, request
 `?limit=1` through `?limit=256`; a node with `rld-work-page: 1` sends its
 optional `rld-work-next` value to use verbatim as the next `after` parameter.
 Each page is a fresh node view, not a certified snapshot shared across requests.

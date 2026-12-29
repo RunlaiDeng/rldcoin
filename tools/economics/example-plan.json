@@ -1,0 +1,27 @@
+{
+  "format": "rld-cost-plan-v1",
+  "mode": "example",
+  "domain": "SampleDomain",
+  "cost_unit": "illustrative_micro_unit",
+  "period_days": 30,
+  "base_payments": 100000,
+  "low_payments": 10000,
+  "units_per_rld": "2000000",
+  "floor_units_per_rld": "1000000",
+  "costs": {
+    "service": {"fixed": "1000000", "per_payment": "5"},
+    "archive_cash": {"fixed": "100000", "per_payment": "1"},
+    "archive": {"fixed": "60000", "per_payment": "4"},
+    "work_author": {"fixed": "0", "per_payment": "2"}
+  },
+  "startup": {"periods": 3, "setup_units": "700000", "committed_cash_units": "4000000"},
+  "legacy_reserve": {"locked_atoms": "0", "obligations_units": "0"},
+  "max_fee_atoms": "200000000000000000000",
+  "owners": {
+    "service_owner": {"threshold": 1, "keys": ["1111111111111111111111111111111111111111111111111111111111111111"]},
+    "archive_owner": {"threshold": 1, "keys": ["2222222222222222222222222222222222222222222222222222222222222222"]},
+    "archive_custodians": {"threshold": 1, "keys": ["3333333333333333333333333333333333333333333333333333333333333333"]}
+  },
+  "cost_evidence": "EXAMPLE_ONLY",
+  "authority_evidence": "EXAMPLE_ONLY"
+}

@@ -14,6 +14,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(windows)]
+pub mod windows;
+
 pub const MAX_RECORD: usize = 1024 * 1024 * 1024;
 record!(Tip {generation:u64  =>  0,head:Id  =>  1});
 record!(Frame {generation:u64  =>  0,previous:Id  =>  1,payload:Blob  =>  2});
