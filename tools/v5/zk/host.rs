@@ -31,6 +31,7 @@ enum Command {
     Profile,
     Host { plan: PathBuf },
     Measure { plan: PathBuf },
+    Job { plan: PathBuf, receipts: PathBuf, name: String },
     Prove { plan: PathBuf, receipts: PathBuf },
     Verify { plan: PathBuf, receipts: PathBuf },
     VerifyRoot { trusted_journal: PathBuf, receipt: PathBuf },
@@ -124,8 +125,19 @@ fn engine() -> Result<ExternalProver> {
 }
 
 fn run(dir: &Path, mode: &Command, image: [u8; 32]) -> Result<()> {
-    let jobs = plan(dir)?;
+    let mut jobs = plan(dir)?;
     let mut journals = BTreeMap::<String, Vec<u8>>::new();
+    // A worker needs only the selected input, its expected journal and the
+    // direct child journals and receipts. Never trust a worker's success flag.
+    if let Command::Job { name, .. } = mode {
+        jobs.retain(|job| &job.name == name);
+        let selected = jobs.first().context("unknown job")?;
+        for child in &selected.children {
+            let journal = read(&dir.join(format!("{child}.journal")), 256)?;
+            relation::check_journal(&journal, image)?;
+            journals.insert(child.clone(), journal);
+        }
+    }
     for job in jobs {
         let start = Instant::now();
         let input = read(&dir.join(format!("{}.input", job.name)), relation::MAX_INPUT)?;
@@ -162,9 +174,10 @@ fn run(dir: &Path, mode: &Command, image: [u8; 32]) -> Result<()> {
                     .map(|s| 1u64 << s.po2).sum::<u64>());
             }
             Command::Measure { .. } => {}
-            Command::Prove { receipts, .. } | Command::Verify { receipts, .. } => {
+            Command::Job { receipts, .. } | Command::Prove { receipts, .. }
+            | Command::Verify { receipts, .. } => {
                 let file = path(receipts, &job.name);
-                let fresh = matches!(mode, Command::Prove { .. }) && !file.try_exists()?;
+                let fresh = !matches!(mode, Command::Verify { .. }) && !file.try_exists()?;
                 if fresh {
                     builder.write(&u32::try_from(input.len())?)?;
                     builder.write_slice(&input);
@@ -220,7 +233,7 @@ fn main() -> Result<()> {
                 "image":hex::encode(image),"journal_sha256":Id::digest(&journal)}));
             Ok(())
         }
-        Command::Prove { receipts, plan } => {
+        Command::Job { receipts, plan, .. } | Command::Prove { receipts, plan } => {
             fs::create_dir_all(receipts)?;
             run(plan, &args.command, image)
         }

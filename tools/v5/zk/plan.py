@@ -16,12 +16,24 @@ from auth import PUBLIC_BYTES, key_id, validate_public
 from bench import CONTEXT
 from fixture import public_at
 from inventory import (KEYS, POOLS, RAW, SHARD, SHARDS, check, digest, entries,
-                       evaluate, fixed_id, fold, leaf, read_exact, unique)
+                       evaluate, fixed_id, fold, leaf, read_exact, uint64, unique)
 
 
-def header(image):
-    return (fixed_id(image) + CONTEXT.currency + CONTEXT.domain
-            + struct.pack(">QQ", CONTEXT.epoch, CONTEXT.pool_epoch))
+def header(image, context=CONTEXT):
+    return (fixed_id(image) + fixed_id(context.currency) + fixed_id(context.domain)
+            + uint64(context.epoch) + uint64(context.pool_epoch))
+
+
+def roster_journal(image, context, roster):
+    """Verifier input from an independently selected program, domain and ordered roster."""
+    check(len(roster) in (1, 4, 7), "validator count")
+    rows = bytearray()
+    previous = b""
+    for identity, native, controller in roster:
+        check(fixed_id(identity) > previous, "validator order")
+        rows.extend(identity + fixed_id(native) + fixed_id(controller))
+        previous = identity
+    return b"RLD-V5-ROSTER-1" + header(image, context) + bytes([len(roster)]) + digest(rows)
 
 
 def scope(identity, role, start, count):
@@ -51,8 +63,9 @@ class Part:
 
 
 class Plan:
-    def __init__(self, out, image):
-        self.head = header(image)
+    def __init__(self, out, image, context=CONTEXT):
+        self.context = context
+        self.head = header(image, context)
         self.out = out
         self.jobs = []
         out.mkdir(mode=0o700)
@@ -68,7 +81,7 @@ class Plan:
         count, extra = divmod(len(data), PUBLIC_BYTES)
         check(not extra and count <= SHARD, "bad raw input length")
         region = scope(identity, role, start, count)
-        prefix = CONTEXT.prefix(identity, role)
+        prefix = self.context.prefix(identity, role)
         if count == SHARD:
             root, run, _ = evaluate(data, prefix, start // SHARD)
         else:

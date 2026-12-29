@@ -23,6 +23,7 @@ jobs:
           python3 -B -m unittest discover -s tools/v5
           python3 -B tools/v5/fixture.py "$RUNNER_TEMP/pools" --validators 4
           python3 -B tools/v5/fixture_check.py "$RUNNER_TEMP/pools"
+          RLD_V5_FIXTURE="$RUNNER_TEMP/pools" python3 -B -m unittest discover -s tools/v5/zk
   host:
     runs-on: ubuntu-latest
     steps:

@@ -8,7 +8,7 @@ import struct
 import tempfile
 import unittest
 
-from plan import Plan, generate, public_at, scope
+from plan import CONTEXT, Plan, generate, public_at, roster_journal, scope
 
 
 IMAGE = bytes(range(32))
@@ -51,6 +51,19 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((self.out / "pair.journal").read_bytes(),
                          b"RLD-V5-RANGE-1" + body + h(b"RLD-V5-NODE" + b"".join(leaves))
                          + h(b"".join(sorted(ids))))
+
+    def test_verifier_requires_independent_ordered_roster(self):
+        roster = [(bytes([i]) * 32, h(b"native" + bytes([i])), h(b"controller" + bytes([i])))
+                  for i in range(1, 5)]
+        trusted = roster_journal(IMAGE, CONTEXT, roster)
+        self.assertEqual(len(trusted), 160)
+        self.assertEqual(trusted[-32:], h(b"".join(b"".join(row) for row in roster)))
+        for other in (roster[:2], roster[::-1], [roster[0]] * 4,
+                      [(IMAGE, IMAGE, bytes(32))]):
+            with self.assertRaises(ValueError):
+                roster_journal(IMAGE, CONTEXT, other)
+        self.assertNotEqual(trusted, roster_journal(IMAGE, replace(CONTEXT, pool_epoch=2), roster))
+        self.assertNotEqual(trusted, roster_journal(IMAGE[::-1], CONTEXT, roster))
 
     def test_bad_ranges(self):
         for start, count in [(1, 2), (-1, 1), (65536, 1), (0, 3), (0, 0), (0, 131072)]:

@@ -19,6 +19,7 @@ def stage(out):
                         ignore=shutil.ignore_patterns("target", "__pycache__", ".git"))
     protocol = out / "crates/protocol/src"
     shutil.copyfile(HERE / "relation.rs", protocol / "v5_inventory.rs")
+    shutil.copyfile(HERE / "tests.rs", protocol / "v5_tests.rs")
     with (protocol / "lib.rs").open("a") as f:
         f.write("\npub mod v5_inventory;\n")
     shutil.copyfile(HERE / "guest.rs", out / "methods/guest/src/bin/native.rs")

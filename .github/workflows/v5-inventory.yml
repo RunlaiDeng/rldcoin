@@ -69,9 +69,24 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/lab"
           cargo build --locked --offline -p rld-prover --example v5
+          cargo test --locked --offline -p rld-protocol --lib v5_inventory::
           "$V5" profile | tee "$OUT/profile.json"
           cp "$V5" "$OUT/v5"
+          sha256sum "$V5" "$RLD_V5_R0VM" > "$OUT/executables.sha256"
           cp target/debug/build/rld-methods-*/out/binding.json "$OUT/"
+      - name: Check Python and Rust against matching one and four validator inventories
+        run: |
+          set -euo pipefail
+          image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$OUT/profile.json")
+          python3 -B tools/v5/fixture.py "$RUNNER_TEMP/pools" --validators 4
+          for count in 1 4; do
+            plan="$RUNNER_TEMP/full-$count"
+            python3 -B tools/v5/zk/plan.py --image "$image" --mode full --pools "$RUNNER_TEMP/pools" --validators "$count" --out "$plan"
+            /usr/bin/time -v -o "$OUT/full-$count.time" "$V5" host "$plan" > "$OUT/full-$count.jsonl"
+            test "$(wc -l < "$OUT/full-$count.jsonl")" -eq $((34 * count + 1))
+            tail -1 "$OUT/full-$count.jsonl"
+            cp "$plan/roster.journal" "$OUT/full-$count.journal"
+          done
       - name: Check the host relation and execute a 4096-key shard
         run: |
           set -euo pipefail
@@ -85,7 +100,9 @@ jobs:
       - name: Prove two leaves and recursively resolve both assumptions
         run: |
           set -euo pipefail
-          /usr/bin/time -v -o "$OUT/prove.time" timeout 1200 "$V5" prove "$RUNNER_TEMP/tiny" "$OUT/receipts" | tee "$OUT/prove.jsonl"
+          /usr/bin/time -v -o "$OUT/prove.time" timeout 1200 python3 -I -B tools/v5/zk/schedule.py \
+            --runner "$V5" --engine "$RLD_V5_R0VM" --workers 2 --threads 2 --timeout 600 \
+            --plan "$RUNNER_TEMP/tiny" --receipts "$OUT/receipts" | tee "$OUT/prove.jsonl"
           "$V5" verify "$RUNNER_TEMP/tiny" "$OUT/receipts" | tee "$OUT/verify.jsonl"
           "$V5" verify-root "$OUT/pair.journal" "$OUT/receipts/pair.receipt" | tee "$OUT/root.json"
           if "$V5" verify-root "$OUT/left.journal" "$OUT/receipts/pair.receipt"; then exit 1; fi
@@ -93,6 +110,12 @@ jobs:
           printf x >> "$RUNNER_TEMP/edited"
           if "$V5" verify-root "$OUT/pair.journal" "$RUNNER_TEMP/edited"; then exit 1; fi
           "$V5" prove "$RUNNER_TEMP/tiny" "$OUT/receipts" | tee "$OUT/reuse.jsonl"
+          test "$(grep -c '"status":"VERIFIED"' "$OUT/reuse.jsonl")" -eq 3
+          if RISC0_DEV_MODE=1 "$V5" verify "$RUNNER_TEMP/tiny" "$OUT/receipts"; then exit 1; fi
+          if "$V5" job "$RUNNER_TEMP/tiny" "$OUT/receipts" unknown; then exit 1; fi
+          mkdir -m 700 "$RUNNER_TEMP/remote"
+          cp "$RUNNER_TEMP/tiny/"{plan.json,*.journal,pair.input} "$RUNNER_TEMP/remote/"
+          "$V5" job "$RUNNER_TEMP/remote" "$OUT/receipts" pair
           git diff --exit-code HEAD -- Cargo.lock methods crates spec
       - name: Preserve measurements and public test receipts
         if: always()

@@ -202,3 +202,7 @@ where
         _ => bail!("unknown inventory job"),
     }
 }
+
+#[cfg(test)]
+#[path = "v5_tests.rs"]
+mod tests;
