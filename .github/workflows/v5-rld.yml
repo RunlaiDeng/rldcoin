@@ -1,0 +1,38 @@
+name: V5 standalone inventory proofs
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths:
+      - 'tools/v5/recursive/**'
+      - '.github/workflows/v5-rld.yml'
+permissions:
+  contents: read
+jobs:
+  recursive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      RAYON_NUM_THREADS: '4'
+    defaults:
+      run:
+        working-directory: tools/v5/recursive
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+          components: rustfmt
+      - run: |
+          cargo generate-lockfile
+          cargo fetch --locked
+          cargo tree --locked --offline | tee "$RUNNER_TEMP/tree"
+          ! grep -Ei 'risc0|risc-zero|r0vm' "$RUNNER_TEMP/tree"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: locked-graph
+          path: tools/v5/recursive/Cargo.lock
+          if-no-files-found: error
+      - run: cargo test --locked --offline --release

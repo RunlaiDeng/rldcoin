@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "rld-inventory"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+plonky2 = { package = "qp-plonky2", version = "=2.0.0" }
