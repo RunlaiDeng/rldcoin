@@ -38,7 +38,7 @@ jobs:
         run: |
           cargo fmt --all
           cargo build --locked --release --offline --workspace
-          cargo test --locked --release --offline --workspace
+          cargo test --locked --release --offline --workspace -- --test-threads=1
       - name: Exercise recursive proof with real FRI and independent verification
         run: |
           python3 -I -B smoke.py target/release/rld-inventory target/release/rld-check

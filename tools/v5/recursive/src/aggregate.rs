@@ -13,7 +13,7 @@ pub(super) struct Pair {
 impl Pair {
     pub fn build(child: &Key, size: usize, extra: usize) -> Self {
         assert_eq!(child.common.num_public_inputs, WIDTH);
-        let mut b = builder(JOIN, size*2 + extra);
+        let mut b = builder(JOIN, size * 2 + extra);
         // The child verifier is constant in the parent circuit. No target
         // controlled by a worker can select a child key or change its FRI data.
         let vk = b.constant_verifier_data::<C>(&child.verifier_only);
@@ -32,18 +32,22 @@ impl Pair {
         b.connect(right[9], width);
         let next = b.add(left[8], width);
         b.connect(next, right[8]);
-        strict(&mut b, &left[18..26], &right[10..18]);
+        strict(&mut b, &left[15..20], &right[10..15]);
         // Extra sorted entries are checked once at the top. They are not
         // necessarily identities. All types of keys share a single ordering.
-        let tail = allocate_ids(&mut b, extra, &right[18..26]);
-        let last = tail.last().map_or(&right[18..26], |id| id.as_slice());
+        let tail = allocate_ids(&mut b, extra, &right[15..20]);
+        let last = tail.last().map_or(&right[15..20], |id| id.as_slice());
         let mut header = left[..9].to_vec();
-        header.push(b.constant(fe(2*size + extra)));
-        let mut body = left[26..].to_vec();
-        body.extend_from_slice(&right[26..]);
+        header.push(b.constant(fe(2 * size + extra)));
+        let mut body = left[20..].to_vec();
+        body.extend_from_slice(&right[20..]);
         body.extend_from_slice(tail.as_flattened());
-        publish(&mut b, JOIN, &header, &left[10..18], last, &body);
-        Self { data: b.build::<C>(), children, tail }
+        publish(&mut b, JOIN, &header, &left[10..15], last, &body);
+        Self {
+            data: b.build::<C>(),
+            children,
+            tail,
+        }
     }
 
     pub fn combine(&self, left: &Proof, right: &Proof, extra: &[Id<F>]) -> Result<Proof> {
