@@ -5,7 +5,6 @@ independent rebuild must agree before the staged node can be compiled.
 """
 import argparse
 import hashlib
-import json
 from pathlib import Path
 import shutil
 import sys
@@ -81,9 +80,10 @@ def build_tree(out):
                   "    write_native(&mut builder, &bytes)?;\n")
     # No imported Ed25519 authority and no replay fallback in this profile.
     lock = HERE / "succinct-guest.lock"
-    if lock.exists():
-        shutil.copyfile(lock, out / "methods/guest/Cargo.lock")
-        audit_lock(out)
+    if hashlib.sha256(lock.read_bytes()).hexdigest() != "21114408a00de8987c946a1140e4fd6f386fcb37fa0fb2d8562d3cfdcf834b2a":
+        raise ValueError("review changed guest lock")
+    shutil.copyfile(lock, out / "methods/guest/Cargo.lock")
+    audit_lock(out)
 
 
 if __name__ == "__main__":

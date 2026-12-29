@@ -2,7 +2,7 @@ name: V5 PQ replay runtime
 on:
   workflow_dispatch:
   push:
-    branches: [verify/v5-pq-runtime, verify/v5-proof-cost, main]
+    branches: [verify/v5-pq-runtime, verify/v5-proof-cost, verify/v5-integrated-pq, main]
     paths:
       - 'tools/v5/runtime/**'
       - '.github/workflows/v5-runtime.yml'
@@ -32,7 +32,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "LAB=$RUNNER_TEMP/replay" >> "$GITHUB_ENV"
-          python3 -I -B tools/v5/runtime/stage.py "$RUNNER_TEMP/replay"
+          python3 -I -B tools/v5/runtime/stage.py --long-run "$RUNNER_TEMP/replay"
           git diff --exit-code
       - uses: actions/cache@v4
         with:
@@ -50,6 +50,7 @@ jobs:
           cargo fetch --locked
           cargo build --release --locked --offline -p rld --bin rld --example settlement
           cargo test --release --locked --offline -p rld-protocol --lib pq::tests
+          cargo test --release --locked --offline -p rld-protocol --lib longrun_tests
           cargo test --release --locked --offline -p rld --bin rld builder::tests::v5_
       - name: Package public binaries without any accounts or ledger
         run: |

@@ -33,7 +33,7 @@ jobs:
           cargo fetch --locked --manifest-path methods/guest/Cargo.toml
           cd "$RUNNER_TEMP/succinct"
           cargo fetch --locked
-          cargo fetch --offline --manifest-path methods/guest/Cargo.toml
+          cargo fetch --locked --manifest-path methods/guest/Cargo.toml
           python3 -I -B "$GITHUB_WORKSPACE/tools/v5/runtime/succinct.py" . --audit-lock
           cp methods/guest/Cargo.lock "$RUNNER_TEMP/succinct-guest.lock"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

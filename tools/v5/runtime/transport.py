@@ -1,16 +1,24 @@
 """Build the isolated host with a single TLS 1.3 hybrid key exchange.
 
-The current service already verifies the certificate chain, hostname and DER
-pin. Keep these checks in peer_client for the CLI and all Rust peers. Hybrid
-key agreement does not change the classical certificate signature scheme.
+Preserve hostname, chain and DER pin validation. Restrict peer authentication
+to ML-DSA-65 and key exchange to X25519MLKEM768.
 """
 from pathlib import Path
+import shutil
 
 
 _PROVIDER = """fn hybrid_provider() -> rustls::crypto::CryptoProvider {
     use rustls::crypto::aws_lc_rs;
     let mut provider = aws_lc_rs::default_provider();
     provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+    let supported = provider.signature_verification_algorithms.mapping;
+    let index = supported.iter()
+        .position(|entry| entry.0 == rustls::SignatureScheme::ML_DSA_65)
+        .expect("AWS-LC ML-DSA-65 verification required");
+    provider.signature_verification_algorithms = rustls::crypto::WebPkiSupportedAlgorithms {
+        all: supported[index].1,
+        mapping: &supported[index..=index],
+    };
     provider
 }
 
@@ -55,6 +63,18 @@ def apply(root: Path):
     main = _once(main, "Explicit node URL (unencrypted HTTP only on a literal loopback address)",
                  "Pinned HTTPS node URL (TLS 1.3, X25519MLKEM768)")
     main = _once(main, "optional TLS certificate", "required TLS certificate")
+    service = _once(service, "        let tls = rustls::ServerConfig::builder_with_provider(Arc::new(",
+                    """        let signing = hybrid_provider().key_provider.load_private_key(key.clone_key())?;
+        ensure!(
+            signing.choose_scheme(&[rustls::SignatureScheme::ML_DSA_65]).is_some(),
+            "V5 requires an ML-DSA-65 server identity"
+        );
+        let tls = rustls::ServerConfig::builder_with_provider(Arc::new(""")
+    vm = root / "tools/research-vm"
+    shutil.copyfile(Path(__file__).with_name("certs.py"), vm / "v5_certs.py")
+    net = vm / "network.py"
+    net.write_text(_between(net.read_text(), "def endpoint(folder, role, port, env):",
+                            "def get(node, path, *, timeout=15):", "from v5_certs import endpoint\n\n\n"))
     manifest.write_text(features)
     node.write_text(service)
     cli.write_text(main)

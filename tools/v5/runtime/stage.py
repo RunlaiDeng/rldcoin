@@ -34,11 +34,16 @@ def section(path, start, stop, replacement):
     path.write_text(text[:lo] + replacement + text[hi:])
 
 
-def bind(out, original):
+def bind(out, original, long_run=False):
+    backend = BACKEND
     # Each host recomputes the inventory with binding.rs during compilation.
     # The four legacy-shaped fields are namespaced replay IDs, not guest IDs.
     extra = ["crates/node/Cargo.toml", "crates/node/src/custody.rs",
              "crates/node/src/service.rs", "crates/cli/src/main.rs"]
+    if long_run:
+        import longrun
+        extra.append("crates/node/src/runtime.rs")
+        backend = longrun.BACKEND
     replace(out / "methods/binding.rs", '        root.join("Cargo.toml"),',
             '        root.join("Cargo.toml"),\n' +
             "\n".join(f'        root.join("{name}"),' for name in extra))
@@ -52,16 +57,16 @@ def bind(out, original):
             digest.update(len(part).to_bytes(8, "big"))
             digest.update(part)
         files.append({"path": name, "sha256": sha256(data).hexdigest()})
-    profile = {"backend": BACKEND}
+    profile = {"backend": backend}
     for field in ("native_image", "controller_image", "control_root", "verifier_parameters"):
-        profile[field] = sha256(BACKEND.encode() + b"/" + field.encode() + digest.digest()).hexdigest()
+        profile[field] = sha256(backend.encode() + b"/" + field.encode() + digest.digest()).hexdigest()
     result = dict(format=VERSION, source_digest=digest.hexdigest(), source_files=files,
                   proof_profile=profile, succinct=False, signature_scheme=SCHEME)
     (out / "spec/EXECUTABLE_PROFILE.json").write_text(json.dumps(result, indent=2) + "\n")
     return result["source_digest"]
 
 
-def stage(out):
+def stage(out, *, long_run=False):
     out = out.resolve()
     if out.is_relative_to(ROOT):
         raise ValueError("use a fresh build directory outside the checkout")
@@ -169,10 +174,15 @@ fn sign(seed: &[u8], bytes: &[u8]) -> Result<Signature> {
     replace(tests, "let currency = Id([31; 32]);", "let currency = fixture_currency().id();")
     replace(tests, "    fn draft_fixture()", '    include!("v5_tests.rs");\n    fn draft_fixture()')
     shutil.copyfile(HERE / "payment_tests.rs", cli.with_name("v5_tests.rs"))
-    return bind(out, original)
+    if long_run:
+        import longrun
+        longrun.apply(out)
+    return bind(out, original, long_run)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    print(stage(parser.parse_args().out))
+    parser.add_argument("--long-run", action="store_true")
+    args = parser.parse_args()
+    print(stage(args.out, long_run=args.long_run))
