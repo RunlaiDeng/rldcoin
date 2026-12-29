@@ -8,9 +8,10 @@ import tkinter as tk
 import unittest
 from unittest.mock import Mock, patch
 import app
-from client import Bundle, CLI_NAME, MissingProfile, Unavailable, Wallet, passphrase
+from client import (ATOMS, Bundle, CLI_NAME, Checkpoint, MissingProfile, Unavailable, Wallet,
+                    local_wallets, mint_output, passphrase)
 from payload import pack_payload, unpack_payload
-from test_client import STUB, CURRENCY, DOMAIN
+from test_client import STUB, CURRENCY, DOMAIN, PUB
 
 
 class PayloadTests(unittest.TestCase):
@@ -40,6 +41,9 @@ class Widget(dict):
     def get(self):
         return self.value
 
+    def set(self, value):
+        self.value = value
+
     def delete(self, *args):
         self.value = ''
 
@@ -66,7 +70,8 @@ class ControllerTests(unittest.TestCase):
         self.bundle = Bundle((sys.executable, str(mock_cli)), CURRENCY, ('--node', 'https://test.invalid'), 'https://test.invalid', DOMAIN)
         self.wallet = Wallet(base / 'wallet')
         ui = self.ui = app.Desktop.__new__(app.Desktop)
-        for field in ('root', 'wallet_label', 'amount', 'network', 'heading', 'detail', 'count',
+        for field in ('root', 'wallet_label', 'account', 'another', 'badge', 'amount',
+                      'network', 'heading', 'detail', 'count',
                       'button', 'backup', 'repeat', 'refresh', 'workers', 'summary', 'notice', 'speed'):
             setattr(ui, field, Widget())
         ui.workers.value = '1'
@@ -75,7 +80,7 @@ class ControllerTests(unittest.TestCase):
         ui.stop = ui.public = ui.bundle = ui.checkpoint = ui.wallet = None
         ui.events = app.queue.Queue()
         ui.state = 'checking'
-        ui.queued = 0
+        ui.reset_submissions()
 
     def tearDown(self):
         if self.ui.stop:
@@ -100,6 +105,72 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.ui.state, 'setup_error')
         self.assertEqual(self.ui.detail['text'], '本地钱包文件不完整')
         self.assertEqual(self.ui.button['state'], 'disabled')
+
+    def test_primary_and_additional_wallet_never_share_a_displayed_balance(self):
+        ui = self.ui
+        self.wallet.create(self.bundle.cli, passphrase('test phrase'))
+        ui.handle('setup', (self.bundle, self.wallet, True))
+        self.assertIn('无货币价值', ui.badge['text'])
+        ui.identify(PUB)
+        ui.handle('balance', (PUB, Checkpoint(4, ATOMS, DOMAIN)))
+        ui.handle('unknown', DOMAIN)
+        ui.inputs[0].value = 'do not carry over'
+        ui.add_wallet()
+        self.assertFalse(ui.has_wallet)
+        self.assertFalse(ui.pending)
+        self.assertEqual(ui.inputs[0].get(), '')
+        self.assertIsNone(ui.public)
+        self.assertIsNone(ui.checkpoint)
+        self.assertIn('—', ui.amount['text'])
+        self.assertFalse(ui.wallet.exists())
+        ui.inputs[0].value = ui.inputs[1].value = 'test phrase'
+        with patch.object(ui, 'explain'):
+            ui.primary()
+            self.until(lambda: ui.has_wallet)
+        self.assertIsNone(ui.stop)
+        self.assertEqual(len(local_wallets(self.wallet)), 2)
+        self.assertNotEqual(ui.wallet, self.wallet)
+        ui.account.set('默认钱包')
+        ui.select_wallet()
+        self.assertEqual(ui.wallet, self.wallet)
+        self.assertTrue(ui.has_wallet)
+
+    def test_queued_reward_checked_only_via_matching_verified_output(self):
+        from dataclasses import replace
+        from threading import Event
+        ui = self.ui
+        self.wallet.create(self.bundle.cli, passphrase('test phrase'))
+        package = replace(self.bundle, network='monetary', genesis='1'*64, anchor='2'*64,
+                          genesis_path=Path('never-read'))
+        ui.handle('setup', (package, self.wallet, True))
+        self.assertIn('主网', ui.badge['text'])
+        self.assertIsNone(ui.stop)
+        ui.stop = Event()
+        ui.handle('connecting', PUB)
+        ui.handle('working', None)
+        self.assertEqual(ui.account['state'], 'disabled')
+        ui.handle('queued', DOMAIN)
+        self.assertIsNone(ui.latest_credit)
+        ui.handle('balance', (PUB, Checkpoint(4, ATOMS, DOMAIN)))
+        self.assertIsNone(ui.latest_credit)
+        self.assertIn('暂未核实奖励', ui.count['text'])
+        credit = Checkpoint(5, ATOMS, DOMAIN, '3'*64, frozenset({mint_output(CURRENCY, DOMAIN)}))
+        with patch.object(Bundle, 'balance', return_value=credit) as confirmed:
+            ui.next_check = 0
+            ui.poll()
+            self.until(lambda: not ui.refreshing)
+            confirmed.assert_called_once()
+            self.assertEqual(ui.latest_credit, (DOMAIN, 5))
+            self.assertFalse(ui.pending)
+            self.assertIn('已核实奖励', ui.count['text'])
+            ui.handle('unknown', PUB)
+            ui.next_check = 0
+            ui.primary()
+            ui.poll()
+            self.assertTrue(ui.stop.is_set())
+            confirmed.assert_called_once()
+        ui.handle('finished', None)
+        self.assertEqual(ui.account['state'], 'readonly')
 
     def test_reopen_check_snapshot_and_clear_unused_input(self):
         ui = self.ui

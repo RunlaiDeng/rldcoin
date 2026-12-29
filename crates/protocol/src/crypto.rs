@@ -203,6 +203,20 @@ pub fn validate_inventory(
     pool: bool,
     keys: &[Id],
 ) -> Result<Id> {
+    let root = inventory_root(config, validator, pool, keys)?;
+    let mut unique = keys.to_vec();
+    unique.sort_unstable();
+    ensure!(sorted_unique(&unique), "duplicate pool keys");
+    Ok(root)
+}
+
+// Admission validates uniqueness once across every pool and identity.
+pub(crate) fn inventory_root(
+    config: &Configuration,
+    validator: Id,
+    pool: bool,
+    keys: &[Id],
+) -> Result<Id> {
     ensure!(
         keys.len() == crate::KEY_COUNT as usize,
         "public inventory size"
@@ -211,19 +225,17 @@ pub fn validate_inventory(
     for k in keys {
         validate_public_key(*k)?;
     }
-    let mut unique = keys.to_vec();
-    unique.sort();
-    ensure!(sorted_unique(&unique), "duplicate pool keys");
     let mut level: Vec<Id> = keys
         .iter()
         .enumerate()
         .map(|(i, k)| key_leaf(config, validator, pool, i as u32, *k))
         .collect();
     while level.len() > 1 {
-        level = level
-            .chunks(2)
-            .map(|p| key_node(config.currency, p[0], p[1]))
-            .collect();
+        let pairs = level.len() / 2;
+        for i in 0..pairs {
+            level[i] = key_node(config.currency, level[i * 2], level[i * 2 + 1]);
+        }
+        level.truncate(pairs);
     }
     Ok(level[0])
 }

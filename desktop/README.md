@@ -1,61 +1,32 @@
-# Rldcoin desktop research client
+# Rldcoin v4 desktop CPU miner
 
-The Chinese desktop UI controls the native Rust CLI. It has no browser wallet,
-remote control, startup mining, updater or automatic mining on reconnect after a
-user stop. It only accepts a packaged **research** profile. An offline candidate
-has its wallet, mining and balance controls disabled. A public monetary launch,
-signed installers, network availability and real payouts are not established.
+**主网尚未启动。** CI 提供的离线包只能预览界面。正式主网包需要已签署并通过原生核验的创世、独立核验的发行清单和固定 HTTPS 节点。软件不内置虚构的主网地址，不会把研究网络当作主网。下载前请通过独立渠道核对发行签名、网络标识和安装包摘要。
 
-The v4 package requires 4,096 roots with 1,000,000 slots each, zero initial
-allocation, 10²⁴ atoms per RLD and 1 RLD per certified Mint. The maximum
-is 4,096,000,000 RLD. Redeploy with a fresh v4 research descriptor and
-wallet. Earlier research currencies and balances are separate.
+## 普通用户
 
-## User flow with a reviewed research package
+1. 打开经过核验的客户端。窗口右上角分别显示离线预览、无货币价值的测试版或通过本地创世核验的主网包。此时没有联网，也没有开始挖矿。创世核验未通过时，钱包与挖矿按钮保持禁用。
+2. 第一次使用时设置独立的长密码，确认后选择 **创建钱包**。按 **备份说明**，停止挖矿后分别保存加密钱包 `miner.wallet` 和匹配的最新 `latest.head`，密码单独保管。不要把密码或文件发给运营者。已有本机钱包可在左侧列表切换，**新建钱包** 不会覆盖旧钱包。跨网络、跨币种不能共用钱包。
+3. 选择线程数并输入钱包密码，点击 **开始挖矿**。默认一个 CPU 线程，每个线程至少需 64 MiB 内存，另有进程开销。增加线程会提高发热与耗电。界面显示实际尝试速率、任务等待、节点离线重试和入队状态。没有收益承诺。
+4. **停止挖矿**、关闭窗口或退出都会停止工作。再次启动需要重新输入密码并主动点击。软件不设置开机自启，不接受远程控制。
+5. **核对余额** 可单独查询已认证的域内快照。钱包尚未识别时需密码。收到任务入队或回执未知的通知后，挖矿期间自动核对最近 64 笔未确认提交。仅当已验证的状态包含这笔挖矿操作产生的第一个未花费输出，地址、域与 1 RLD 金额均匹配，才标记最近已核实的奖励。已花费、隔离、会话重启后无法关联的奖励可能不在该提示中。余额单独以认证快照为准，连接失败时不显示估算余额。已请求的查询可能在停止后才返回。
 
-1. Check the package provenance with its issuer. Start the app. It verifies its
-   embedded CLI and public files, then runs an offline `mine-check`. No node
-   connection, wallet creation or mining starts during these checks.
-2. Set and confirm a dedicated local password. Select **创建钱包**. Record the
-   separately retained encrypted `miner.wallet` and matching `latest.head` at
-   the location shown under **备份说明**. Keep the password separate. Do not
-   send wallet files or passwords to the operator. A partial wallet stops setup.
-3. Select the CPU worker count. The default is one. Each worker needs at least
-   64 MiB plus process overhead. Enter the password and select **开始挖矿**.
-   The app checks the selected resources, verifies the local identity and starts
-   the CLI. The work rate is the CLI's measured attempts per second for a
-   completed round and resets to zero when waiting or stopped. CPU work
-   consumes power and can heat a device. No income is promised.
-4. **停止挖矿** closes the lifetime pipe. Closing the window also stops the
-   process. Starting again requires a new explicit action and password.
-5. **核对余额** requests a certified snapshot via `wallet remote-balance`.
-   A locked session first needs the local password to identify its public key.
-   The display shows the exact spendable amount for the configured domain,
-   its ID prefix and verified height. It refuses other domains, even for the
-   same currency. A snapshot is a completed read, not a persistent connection. Queued
-   submissions never add money. A successful query does not identify which
-   submission settled or prove the checkpoint is the newest one. Errors show
-   an unknown balance. A backwards height or a conflicting amount at the same
-   height is rejected within the current session.
+4,096 个根各有 1,000,000 个唯一槽。初始分配为零，每次认证 Mint 发放 1 RLD，总量上限为 4,096,000,000 RLD。入队和收到节点回执均不会增加可用余额。单次查询无法保证取得全网最新检查点。
 
-Wallet storage is scoped to the currency ID inside `Rldcoin/research/` under
-the current user's local app data on Windows, Application Support on macOS or
-XDG data on Linux. Windows requires a fixed local volume for LOCALAPPDATA.
-Use an account with a private home directory. The app
-does not import, export, migrate or repair keys. It passes passwords through
-the child's standard input, suppresses raw logs, clears entries and overwrites
-its mutable input buffers. Python and Tk cannot guarantee erasure of transient
-string copies. The frozen application needs a private, executable temporary
-directory for the bundled CLI. The desktop client has no authority to set a
-network's genesis, issue a slot or alter settlement rules.
+Wallets are scoped to `Rldcoin/<network>/<currency-id>/` under local app data
+on Windows, Application Support on macOS, or XDG data on Linux. The default
+wallet keeps the existing research path. Additional wallets have separate
+`wallet-xxxxxxxx` subdirectories. Windows requires a local fixed volume for
+LOCALAPPDATA. Use a private account and a private, executable temporary directory.
+The app does not import, migrate, export or repair keys. Partial wallet files
+stop setup. Passwords travel only through the child's standard input. The app
+clears entries and overwrites mutable buffers. Python and Tk cannot guarantee
+erasure of transient strings.
 
 ## Build and checks
 
-Run from the repository root. Use Python 3.13 with Tk, the Rust toolchain in
-`rust-toolchain.toml`, and the matching source-bound executable profile.
-For Chinese text on Linux use a system font such as Noto Sans CJK SC.
-The first command uses only isolated fixtures. On headless Linux, use
-`xvfb-run -a` for the native window and package checks.
+Run from the repository root with Python 3.13, Tk and the pinned Rust toolchain.
+For Linux, install a Chinese font such as Noto Sans CJK SC. Use `xvfb-run -a`
+for native window and packaging tests on headless Linux.
 
 ```sh
 python -B -m unittest discover -v -s desktop
@@ -65,51 +36,99 @@ python -m pip install pyinstaller==6.16.0
 python -B desktop/build_desktop.py
 ```
 
-Use `target/release/rld.exe` for the standalone wallet test on Windows. It
-creates a temporary test wallet, reopens it, drafts a temporary research
-descriptor, checks it offline and rejects incorrect input. The test also starts
-the waiting CLI against a temporary loopback HTTP server that only returns 503.
-No work is supplied. It verifies frontend stop, password non-echo, direct EOF
-and an abrupt parent exit before removing the temporary directory. Run
-`python -B desktop/app.py` to see the locked development preview.
+Use `target/release/rld.exe` for the Windows wallet test. The test creates a
+disposable research wallet, checks the descriptor offline and verifies the
+stop path, EOF, parent exit and handling of a loopback node returning HTTP 503.
+It supplies no work. The [desktop workflow](../.github/workflows/desktop.yml)
+produces **offline** candidates only. It opens each recovered package and
+checks Tk and the native CLI. No CI package contains a live network profile.
+The adapter tests use fixtures and do not establish a real reward.
 
-The [desktop workflow](../.github/workflows/desktop.yml) targets Linux,
-Windows and macOS. Each job builds the native CLI, runs the adapter, GUI
-and disposable-wallet tests, then checks that the packaged executable can
-open Tk and call the bundled CLI's help. It uploads an offline ZIP and
-checksum under the workflow run only. Neither artifact authenticates its
-publisher. Distribution signing, notarization, independent installation
-and production acceptance remain separate.
+## Prepare an authenticated Earth profile
 
-## Packaging a research profile
-
-Only a maintainer preparing a reviewed test campaign supplies a profile at
-build time. Obtain the public inputs through an independently authenticated
-channel and review the intended network, issuance start, bootstrap identity,
-program binding, domain ID, node address and certificate. Use a dedicated folder outside
-the repository with exactly three public files.
-
-| Name | Content |
-| --- | --- |
-| `currency.json` | The CLI-compatible currency descriptor with `network` set to `research`. |
-| `node.pem` | The intended HTTPS node's public certificate. |
-| `research.json` | A JSON object containing `node` (HTTPS origin), `currency` (currency ID), `domain` (expected domain ID), and `tls_pin` (DER certificate SHA-256). Both IDs and the pin use 64 lowercase hexadecimal digits. |
+Obtain the public files, expected IDs, source digest and TLS certificate pin
+from the independently reviewed launch record. The release operator does this
+once. End users do not paste endpoints, grant credentials or run build commands.
+Do not point these commands at a node's private working directory. Use only
+the listed public files. `--output` must identify a new directory.
 
 ```sh
-python -B desktop/build_desktop.py --research-dir /path/to/reviewed-public-profile
+python -B desktop/prepare_profile.py \
+  --network monetary --cli "$BIN/rld" \
+  --currency "$PUBLIC/currency.json" --genesis "$PUBLIC/genesis.json" \
+  --expected-currency "$CURRENCY_ID" --expected-domain "$DOMAIN_ID" \
+  --expected-genesis "$GENESIS_ID" --node "$HTTPS_NODE" \
+  --tls-certificate "$PUBLIC/node.pem" --tls-pin "$TLS_PIN" \
+  --output "$PROFILE"
 ```
 
-The build runs `mine-check` before packaging and again from the packaged
-self-check. Both `mine-check` and `mine` receive the configured
-`--expected-domain`. A balance query checks the authenticated domain
-reported by `wallet remote-balance`. Files are bound to the application at build time. A sibling CLI,
-a user-supplied environment variable or a pasted URL cannot select the node.
-The local digest checks require a trusted outer package and do not replace an
-independently verified publisher signature. Changing the research profile
-requires a newly reviewed build. No mainnet fallback exists.
+For research use `--network research`. Only the separate full-replay research
+profile also requires `--inventory "$PUBLIC/admission.cbor"`. This must be
+the canonical public inventory witness, with no private keys. Its digest is
+sealed and the CLI rechecks the inventory. Inherited `RLD_PUBLIC_INVENTORY`
+settings cannot select that file. Monetary packages reject this backend and
+the inventory sidecar.
 
-For end-to-end acceptance, separately verify a real research node's task,
-queue response, certified inclusion for the wallet, balance after restart,
-payment and subsequent spend on each target OS. Record failure, unavailable
-proof and stop behavior. The offline tests and packaged self-check provide
-no evidence of live rewards.
+Review the generated profile independently before signing the release record.
+The tool outputs an unsigned digest for comparison. Do not trust that digest
+on its own. The profile folder contains exactly these public inputs.
+
+| File | Contents |
+| --- | --- |
+| `currency.json` | CLI currency descriptor, with the v4 denomination and intended network. |
+| `genesis.json` | The approved signed Earth genesis with its admission evidence. |
+| `node.pem` | Public TLS certificate chain in PEM, leaf first. Never include private keys. |
+| `mainnet.json` or `research.json` | Manifest described below. |
+| `admission.cbor` | Full-replay research only. |
+
+The manifest format is `rld-earth-mainnet-v4` or `rld-earth-research-v4`.
+It contains `format`, `node` (HTTPS origin), `tls_pin` (SHA-256 of the leaf DER),
+`currency`, `domain` (the bootstrap domain), `genesis` (genesis checkpoint
+ID), `initial_anchor`, `source_digest`, `currency_sha256`, `genesis_sha256` and
+only for full replay `inventory_sha256`. IDs and hashes are 64 lowercase hex
+digits. Legacy three-file research profiles with the original four manifest
+keys `node`, `currency`, `domain`, `tls_pin` remain research-only and carry no
+genesis check.
+
+## Package an independently reviewed profile
+
+For a monetary build supply the SHA-256 of the exact `mainnet.json` bytes from
+the authenticated release record. A changed or missing pin stops the build.
+Do not take both the digest and profile from a single unauthenticated download.
+
+```sh
+python -B desktop/build_desktop.py --cli "$BIN/rld" \
+  --mainnet-dir "$PROFILE" --mainnet-manifest-sha256 "$REVIEWED_MANIFEST_SHA256"
+```
+
+For a research candidate use `--research-dir "$PROFILE"` alone with the matching
+CLI. Profile and CLI bytes are sealed together. Package checks cannot replace
+publisher authentication. The built archive is **unsigned**. Sign and verify
+the OS distributions and publish the authenticated hashes through the official
+release process before distributing to users.
+
+`mine-check` locally verifies the host, domain, monetary rules, signed genesis,
+admission evidence, initial anchor and zero allocation on pinned builds.
+`mine` repeats the check before opening the wallet. It checks the expected
+domain and initial anchor on every work page, even after validator handoff.
+TLS uses the reviewed certificate and pin. Work advertisements cannot certify
+a payment. The CLI verifies native state and the checkpoint receipt before
+reporting a remote balance. The desktop rejects a different origin, a rollback
+or conflicting checkpoints within the same wallet session. It keeps no
+persistent transaction history. A package update requires a newly authenticated
+build. No automatic updates or network fallback are provided.
+
+Before public release, run the [isolated rehearsal](../tools/research-vm/README.zh-CN.md),
+then check mining, payout, spending and restart on each intended platform.
+On Linux, after `payments.py` succeeds and before stopping the local nodes,
+run the desktop readback using the same rehearsal workspace and executables.
+
+```sh
+python3 -I -B desktop/check_rehearsal.py --work "$WORK" --bin-dir "$BIN"
+```
+
+This packages the public research profile and executable in a temporary
+directory, unpacks them and verifies the three final balances and checkpoint
+through the desktop adapter against the live observer. It never reads
+wallets, submits work or sends a payment. It does not exercise the GUI.
+A passing offline self-check has no authority to start a monetary network.

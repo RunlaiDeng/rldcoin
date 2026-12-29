@@ -30,6 +30,10 @@ impl Verifier<'_> {
             p.configuration == config.id() && config.currency == self.currency.id(),
             "inventory admission binding"
         );
+        #[cfg(not(target_os = "zkvm"))]
+        if self.currency.full_replay() {
+            return crate::replay::check_inventory(self.currency, config, &p.receipt);
+        }
         self.receipt(
             self.currency.proof.native_image,
             &admission_journal(config),
@@ -37,6 +41,10 @@ impl Verifier<'_> {
         )
     }
     pub fn receipt(&self, image: Id, journal: &[u8], seal: &Blob) -> Result<()> {
+        ensure!(
+            self.currency.proof.backend == "risc0-zkvm-3.0.6-succinct",
+            "succinct proof backend required"
+        );
         let (root, params) = default_parameters();
         ensure!(
             self.currency.proof.control_root == root
@@ -77,6 +85,10 @@ impl Verifier<'_> {
                 && p.header.profile == "RLD-NATIVE-RELATION-1",
             "native binding"
         );
+        #[cfg(not(target_os = "zkvm"))]
+        if self.currency.full_replay() {
+            return crate::replay::check_checkpoint(self.currency, p);
+        }
         self.receipt(
             self.currency.proof.native_image,
             &native_journal(&p.header),
@@ -342,8 +354,8 @@ pub fn execute_admission(w: &AdmissionWitness) -> Result<Vec<u8>> {
                 .all(|a| a[0].validator < a[1].validator),
         "admission inventory binding"
     );
-    let mut all: std::collections::BTreeSet<_> =
-        config.validators.iter().map(|v| v.identity).collect();
+    let mut all = Vec::with_capacity(config.validators.len() * (1 + 2 * crate::KEY_COUNT as usize));
+    all.extend(config.validators.iter().map(|v| v.identity));
     for inv in &w.inventories {
         let v = config
             .validators
@@ -351,15 +363,19 @@ pub fn execute_admission(w: &AdmissionWitness) -> Result<Vec<u8>> {
             .find(|v| v.identity == inv.validator)
             .ok_or_else(|| anyhow::anyhow!("inventory validator"))?;
         ensure!(
-            crypto::validate_inventory(config, v.identity, false, &inv.native)? == v.native_root
-                && crypto::validate_inventory(config, v.identity, true, &inv.controller)?
+            crypto::inventory_root(config, v.identity, false, &inv.native)? == v.native_root
+                && crypto::inventory_root(config, v.identity, true, &inv.controller)?
                     == v.controller_root,
             "inventory root"
         );
-        for key in inv.native.iter().chain(&inv.controller) {
-            ensure!(all.insert(*key), "shared public signing key");
-        }
+        all.extend_from_slice(&inv.native);
+        all.extend_from_slice(&inv.controller);
     }
+    all.sort_unstable();
+    ensure!(
+        crate::codec::sorted_unique(&all),
+        "shared public signing key"
+    );
     Ok(admission_journal(config))
 }
 pub fn validate_controller(c: &Controller) -> Result<()> {

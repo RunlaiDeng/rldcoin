@@ -29,6 +29,7 @@ MIB = 1024 * 1024
 ATOMS = 10**24
 ROOTS, SLOTS = 4096, 1_000_000
 CAP_RLD = ROOTS * SLOTS
+FULL_REPLAY_BACKEND = 'rld-research-full-replay-1'
 
 
 class Failure(Exception):
@@ -119,6 +120,22 @@ class Lab:
         # Never inherit a remote proving service, developer mode or API key.
         self.env = {'PATH': os.defpath, 'HOME': str(work), 'LANG': 'C',
                     'RISC0_PROVER': 'local'}
+        self.full_replay = False
+
+    def select_backend(self, full_replay):
+        require(type(full_replay) is bool, 'Expected a boolean full_replay marker')
+        self.full_replay = full_replay
+        if full_replay:
+            self.env['RLD_PUBLIC_INVENTORY'] = str(self.work.resolve() / 'admission.cbor')
+        else:
+            self.env.pop('RLD_PUBLIC_INVENTORY', None)
+
+    def currency_profile(self):
+        # The host must still match the original executable pin in both modes.
+        profile = self.pin['proof_profile'].copy()
+        if self.full_replay:
+            profile['backend'] = FULL_REPLAY_BACKEND
+        return profile
 
     def cli(self, *args, password=None):
         proc = subprocess.run([self.rld, *args], cwd=self.work, env=self.env,
@@ -137,12 +154,13 @@ class Lab:
             require(binding.returncode == 0 and json.loads(binding.stdout) == self.pin,
                     'Prover binding differs from the checked-in build')
 
-    def prepare(self, total):
+    def prepare(self, total, full_replay=False):
         names = validator_names(total)
+        self.select_backend(full_replay)
         self.check_profile()
         password = secrets.token_urlsafe(48).encode('ascii')
         write_new(self.work / 'password', password)
-        save(self.work / 'profile.json', self.pin['proof_profile'])
+        save(self.work / 'profile.json', self.currency_profile())
         pub = {}
         for role in ['owner', *names]:
             result = self.cli('key', 'create', *key_args(role), password=password)
@@ -178,6 +196,8 @@ class Lab:
                         validators=total, validator_keys=keys, inventory_keys=len(seen) - len(pub),
                         source_digest=self.pin['source_digest'],
                         witness_bytes=(self.work / 'admission.cbor').stat().st_size)
+        if self.full_replay:
+            manifest['full_replay'] = True
         self.validate_currency(manifest)
         for role in pub:
             sig = role + '.sig.json'
@@ -198,16 +218,20 @@ class Lab:
                 and currency.get('cap') == str(CAP_RLD * ATOMS)
                 and currency.get('atoms') == currency.get('reward') == str(ATOMS),
                 'Expected the v4 supply and one RLD per certified Mint')
+        require(record.get('full_replay', False) is self.full_replay
+                and currency['proof'] == self.currency_profile() == load(self.work / 'profile.json'),
+                'Manifest, currency and program profile must use the same research backend')
         inspected = json.loads(self.cli('currency', 'inspect', '--input', 'currency.json'))
         keys = [identifier(key) for key in record['validator_keys']]
         require(inspected['network'] == 'research' and inspected['initial_allocation_RLD'] == '0'
                 and inspected['cap_RLD'] == str(CAP_RLD)
+                and inspected['reward_RLD'] == '1' and inspected['unique_slots'] == ROOTS * SLOTS
+                and inspected['proof'] == currency['proof']
                 and inspected['currency'] == cfg['currency'] == identifier(record['currency'])
                 and cfg['domain'] == currency['bootstrap'] == identifier(record['domain'])
                 and len(keys) == len(set(keys)) == record['validators']
                 and currency['bootstrap_validators'] == sorted(keys)
                 and sorted(keys) == [v['identity'] for v in cfg['validators']]
-                and currency['proof'] == self.pin['proof_profile']
                 and record['source_digest'] == self.pin['source_digest'],
                 'Research domain, issuance policy, participants or profile differs')
 
@@ -216,8 +240,9 @@ class Lab:
         names = validator_names(record['validators'])
         require(record['sha256'] == {file: digest(self.work / file) for file in sealed_files(names)},
                 'Prepared inputs changed')
+        self.select_backend(record.get('full_replay', False))
         self.validate_currency(record)
-        self.check_profile(proving)
+        self.check_profile(proving and not self.full_replay)
         return record
 
     def assemble(self, record, receipt, genesis):
@@ -234,6 +259,8 @@ class Lab:
         require(not os.path.lexists(receipt), 'Receipt already present')
         parent = scratch_directory(limits.scratch_parent or self.work)
         record = self.resume(proving=True)
+        require(not self.full_replay or getattr(limits, 'segment_po2', None) is None,
+                '--segment-po2 only applies to succinct proofs')
         attempt = 'proof-' + secrets.token_hex(8)
         report = dict(status='FAILED', initialized=False, network='research',
                       currency=record['currency'], domain=record['domain'],
@@ -247,15 +274,32 @@ class Lab:
                     env['RUST_LOG'] = os.environ['RUST_LOG']
                     report['private_log'] = attempt + '.log'
                 output = temp / 'receipt.cbor'
-                cmd = native_command(self.prover, self.work / 'admission.cbor', output, limits, report)
+                witness = self.work / 'admission.cbor'
+                if self.full_replay:
+                    report.update(full_replay=True, backend=FULL_REPLAY_BACKEND)
+                    cmd = [self.rld, 'domain', 'replay-admission', '--input', witness,
+                           '--output', output]
+                else:
+                    cmd = native_command(self.prover, witness, output, limits, report)
                 details = measure(cmd, env, temp, limits, report)
-                require(details['unconditional_verified'] is True
-                        and details['image'] == self.pin['proof_profile']['native_image']
-                        and details['receipt_bytes'] > 0, 'Prover did not attest the expected image')
+                if self.full_replay:
+                    size = details.get('receipt_bytes')
+                    require(details.get('backend') == FULL_REPLAY_BACKEND
+                            and details.get('inventory_sha256') == report['admission_sha256'] == digest(witness)
+                            and type(size) is int and 0 < size <= MIB,
+                            'Full replay inventory verification did not match the prepared witness')
+                    # receipt_bytes counts the payload of a definite CBOR byte string.
+                    header = 1 if size < 24 else 2 if size < 256 else 3 if size < 65536 else 5
+                    require(private_file(output).stat().st_size == size + header,
+                            'Unexpected detached inventory commitment size')
+                else:
+                    require(details['unconditional_verified'] is True
+                            and details['image'] == self.pin['proof_profile']['native_image']
+                            and details['receipt_bytes'] > 0, 'Prover did not attest the expected image')
                 self.assemble(record, output, temp / 'checked-genesis.json')
                 report['receipt_sha256'] = publish_receipt(output, receipt)
                 report['receipt_bytes'] = details['receipt_bytes']
-            report['status'] = 'ADMISSION_VERIFIED'
+            report['status'] = 'FULL_INVENTORY_VERIFIED' if self.full_replay else 'ADMISSION_VERIFIED'
             return report
         finally:
             report['free_after_cleanup_bytes'] = shutil.disk_usage(parent).free
@@ -288,6 +332,8 @@ class Lab:
             for name in destinations[:-1]:
                 (stage / name).rename(self.work / name)
         result.update(status='INITIALIZED', height=0, genesis=heads.pop(), validators=record['validators'])
+        if self.full_replay:
+            result.update(full_replay=True, backend=FULL_REPLAY_BACKEND)
         save(self.work / 'initialized.json', result)
         return result
 
@@ -412,6 +458,8 @@ def main(argv=None):
     parser.add_argument('--bin-dir', type=Path, required=True, help='Trusted local Linux binaries')
     parser.add_argument('--work', type=Path, required=True, help='Private local directory outside Git')
     parser.add_argument('--validators', type=int, choices=[1, 4], help='prepare only, default 4')
+    parser.add_argument('--full-replay', action='store_true',
+                        help='prepare only. Use native full inventory and ledger replay on a distinct research currency.')
     parser.add_argument('--timeout', type=positive, default=3600, help='Proof timeout in seconds')
     parser.add_argument('--scratch-parent', type=Path,
                         help='Existing private 0700 directory for transient local prover files')
@@ -425,6 +473,7 @@ def main(argv=None):
     require(args.stage == 'prove' or args.segment_po2 is None, '--segment-po2 applies only to prove')
     require(sys.platform.startswith('linux'), 'Linux host required')
     require(args.stage == 'prepare' or args.validators is None, '--validators applies only to prepare')
+    require(args.stage == 'prepare' or not args.full_replay, '--full-replay applies only to prepare')
     require(args.stage == 'prove' or args.scratch_parent is None,
             '--scratch-parent applies only to prove')
     binaries = args.bin_dir.resolve(strict=True)
@@ -443,7 +492,7 @@ def main(argv=None):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.stage == 'prepare':
-            return lab.prepare(args.validators or 4)
+            return lab.prepare(args.validators or 4, args.full_replay)
         if args.stage == 'prove':
             return lab.prove(args)
         return lab.initialize()

@@ -5,6 +5,18 @@ rebuild. The commands describe future operation of an explicitly approved fresh
 network. Read `rld <command> --help` for exact options. Files containing keys,
 passwords, custody state, node state or generated proofs belong outside Git.
 
+For isolated exercises, follow the [research VM workflow](../tools/research-vm/README.zh-CN.md).
+Only the explicit full-replay mode needs the detached public inventory on
+every node, wallet and settlement verifier. Keep the same currency, signed
+genesis and inventory throughout that rehearsal. Never switch a live ledger
+between verifiers. Record succinct-prover capacity separately.
+
+For a desktop release, [prepare and review the public profile](../desktop/README.md)
+using the agreed genesis, network and domain IDs and the exact TLS certificate.
+After independently checking the manifest digest, embed the profile and matching
+CLI during packaging. Verify first-run wallet creation, start and stop, and a
+certified payout on the intended network before distributing that build.
+
 ## Descriptor and key order
 
 1. Build both guest programs and the local prover. Save `rld-prover profile`

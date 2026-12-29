@@ -10,6 +10,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -134,13 +135,60 @@ class Safety(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name)
-        self.lab = Mock(work=self.work, rld=self.work / 'rld')
+        self.lab = Mock(work=self.work, rld=self.work / 'rld', full_replay=False, env={})
 
     def test_no_ci_or_unbounded_search(self):
-        for env, limit in [({'CI': 'true'}, 30), ({}, 0), ({}, 3601)]:
+        for env, limit in [({'CI': 'true'}, 30), ({}, 0), ({}, 86401)]:
             with patch.dict(os.environ, env, clear=True), self.assertRaises(Failure):
                 p.main(['--work', str(self.work), '--bin-dir', str(self.work),
                         '--mine-seconds', str(limit)])
+
+    def test_replay_checks_all_parties_and_matching_cover_before_updating(self):
+        trial = object.__new__(p.Trial)
+        trial.lab = self.lab
+        trial.lab.full_replay = True
+        trial.plan = plan(1)
+        trial.api = {role: ['--node', role] for role in p.ROLES}
+        barrier = threading.Barrier(2, timeout=5)
+        queried = {role: [] for role in p.ROLES}
+
+        def wallet(*args):
+            role = args[args.index('--node') + 1]
+            i = PARTIES.index(args[args.index('--public-key') + 1])
+            queried[role].append(i)
+            row = balance(i, 1, [(2, 0, 10**24)] if i == 0 else [])
+            if i == 0:
+                barrier.wait()
+                if disagree and role == 'observer':
+                    row['outputs'][0]['components'][0]['cover'] = token(32)
+            return json.dumps(row)
+
+        self.lab.cli.side_effect = wallet
+        trial.state = {'cover': None}
+        disagree = True
+        with self.assertRaisesRegex(Failure, 'covers differ'):
+            trial.balances(1)
+        self.assertIsNone(trial.state['cover'])
+        disagree = False
+        self.assertEqual(trial.balances(1), {'A': str(10**24), 'B': '0', 'C': '0'})
+        self.assertEqual(trial.state['cover'], COVER)
+        self.assertEqual(queried, {r: [0, 1, 2] * 2 for r in p.ROLES})
+
+    @patch('payments.Trial')
+    def test_cli_limits_and_resume(self, trial):
+        base = ['--work', str(self.work), '--bin-dir', str(self.work)]
+        with patch.dict(os.environ, {}, clear=True):
+            for invalid in ('0', '-1', '65'):
+                with self.assertRaisesRegex(Failure, 'worker count'):
+                    p.main(base + ['--mine-seconds', '4200', '--threads', invalid])
+            trial.assert_not_called()
+            for options, seconds, threads in [
+                    ([], None, 1),
+                    (['--mine-seconds', '4200'], 4200, 1),
+                    (['--mine-seconds', '86400', '--threads', '64'], 86400, 64)]:
+                p.main(base + options)
+                args = trial.return_value.run.call_args.args[0]
+                self.assertEqual((args.mine_seconds, args.threads), (seconds, threads))
 
     def test_old_client_and_nonresearch_or_single_validator(self):
         self.lab.cli.return_value = 'wallet sign'
@@ -240,7 +288,7 @@ class Safety(unittest.TestCase):
 
     @patch('payments.monitor')
     @patch('payments.subprocess.Popen')
-    def test_worker_is_single_bounded_and_stoppable(self, process, monitor):
+    def test_worker_defaults_to_one_and_is_stoppable(self, process, monitor):
         self.lab.env = {}
         p.mine(self.lab, ['--node', 'https://127.0.0.1:18444'], token(6), b'example', 10, Mock())
         args = process.call_args.args[0]
@@ -249,6 +297,53 @@ class Safety(unittest.TestCase):
         self.assertIn('--stop-after-submit', args)
         self.assertNotIn('example', args)
         self.assertEqual(monitor.call_args.args[2], 10)
+
+    @patch('payments.monitor')
+    @patch('payments.subprocess.Popen')
+    def test_multiple_threads_still_submit_once_and_pass_inventory(self, process, monitor):
+        lab = p.Lab(self.work, self.work)
+        lab.select_backend(True)
+        p.mine(lab, ['--node', 'https://127.0.0.1:18444'], token(6), b'example', 7200, Mock(),
+               threads=6)
+        args = process.call_args.args[0]
+        self.assertEqual(args[args.index('--threads') + 1], '6')
+        self.assertEqual(args.count('--stop-after-submit'), 1)
+        self.assertIn('--stop-on-stdin-eof', args)
+        self.assertEqual(monitor.call_args.args[2], 7200)
+        self.assertEqual(process.call_args.kwargs['env']['RLD_PUBLIC_INVENTORY'],
+                         str(self.work.resolve() / 'admission.cbor'))
+
+    def test_verifier_inherits_only_selected_inventory(self):
+        lab = p.Lab(self.work, self.work)
+        with patch.dict(os.environ, {'RLD_PUBLIC_INVENTORY': '/wrong'}):
+            for replay in (False, True, False):
+                lab.select_backend(replay)
+                observed = p.run_tool(lab, sys.executable, '-I', '-B', '-c',
+                                      'import os,tempfile;print(tempfile.gettempdir());'
+                                      'print(os.getenv("RLD_PUBLIC_INVENTORY","unset"))')
+                scratch, inventory = observed.splitlines()
+                self.assertEqual(Path(scratch).parent, self.work)
+                self.assertFalse(Path(scratch).exists())
+                self.assertEqual(inventory, str(self.work.resolve() / 'admission.cbor')
+                                 if replay else 'unset')
+
+    def test_status_retries_transient_disconnect_only(self):
+        trial = object.__new__(p.Trial)
+        trial.plan, trial.info, trial.checkpoints = plan(0), {}, []
+        snapshot = dict(synchronized=True, nodes={
+            role: dict(height=0, checkpoint=token(7), queued=0) for role in p.ROLES})
+        with patch('payments.time.sleep'), patch('network.status',
+                   side_effect=[ConnectionResetError(), snapshot]) as status:
+            self.assertEqual(trial.wait(0, 30), token(7))
+            self.assertEqual(status.call_count, 2)
+        with patch('network.status', side_effect=Failure('TLS pin mismatch')) as status:
+            with self.assertRaisesRegex(Failure, 'TLS pin mismatch'):
+                trial.wait(0, 30)
+            status.assert_called_once()
+        with patch('payments.time.monotonic', side_effect=[0, 0, 1, 1]), \
+                patch('network.status', side_effect=TimeoutError()):
+            with self.assertRaisesRegex(p.Pending, 'connection'):
+                trial.wait(0, 1)
 
     def test_unsigned_draft_binds_previous_checkpoint_and_input(self):
         trial = object.__new__(p.Trial)
@@ -283,15 +378,17 @@ class Safety(unittest.TestCase):
     def test_timeout_checks_for_a_late_queue_before_unlock(self, mine):
         trial = object.__new__(p.Trial)
         trial.plan, trial.ops, trial.state = plan(0), [], dict(mining=False)
-        trial.lab, trial.api, trial.password = self.lab, dict(observer=[]), b'example'
+        trial.lab, trial.miner_api, trial.password = self.lab, ['--expected-genesis', token(7)], b'example'
         trial.persist = Mock()
         trial.wait = Mock(side_effect=[token(7), Failure('Unexpected pending operations')])
         args = argparse.Namespace(recover_mint=None, resubmit_payment=None,
-                                  wait_seconds=1, mine_seconds=1)
+                                  wait_seconds=1, mine_seconds=1, threads=6)
         with self.assertRaisesRegex(Failure, 'pending operations'):
             trial.run(args)
         self.assertEqual(trial.wait.call_count, 2)
         self.assertTrue(trial.state['mining'])
+        self.assertEqual(mine.call_args.kwargs['threads'], 6)
+        self.assertEqual(mine.call_args.args[1], trial.miner_api)
         with self.assertRaisesRegex(Failure, 'Interrupted miner'):
             trial.run(args)
         mine.assert_called_once()

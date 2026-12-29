@@ -107,13 +107,26 @@ secure erasure on APFS/SSD media, prevent cloning all state and heads, or provid
 hardware-backed forward security. Copies of old encrypted vaults can invalidate
 erasure assumptions. Those properties require independent custody work.
 
-Only pinned real RISC Zero 3.0.6 succinct receipts are accepted. The host checks
+Monetary networks and the default research profile accept only pinned real
+RISC Zero 3.0.6 succinct receipts. The host checks
 receipt type, exact image, control/verifier parameters and exact journal. Receipt
 verification requires a successful unconditional claim. The guest verifies
 recursive assumptions; the prover must resolve every assumption before the
 final receipt is released. Admission and native execution have distinct journal
 purposes even though they share the native image. No development mode or fake
 receipt is a supported fallback.
+
+An isolated research currency can explicitly select `rld-research-full-replay-1`
+at creation. Its currency ID binds that choice. Each verifier reads the detached
+public `admission.cbor` via `RLD_PUBLIC_INVENTORY`, checks its digest against
+the signed inventory commitment and validates the bootstrap keys, ordering,
+roots and uniqueness. A process may reuse the last successful check only after
+rehashing the file and matching the currency, configuration and inventory.
+It reconstructs genesis and checks every batch, header and commit quorum
+through the exact requested tip. This local-only mode permits one or four
+validators and at most 64 batches of up to 8,192 bytes, subject to the 1 MiB
+transcript limit. Only Mint and local transfers with local evidence are
+supported. It cannot produce a succinct receipt or admit a monetary currency.
 
 Handoff requires the old authority's authorization, a new quorum's acknowledgment
 of the exact prestate and next configuration, and a real admission proof. It is

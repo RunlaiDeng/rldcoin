@@ -19,6 +19,16 @@ pub fn executable_profile() -> anyhow::Result<rld_protocol::model::ProofProfile>
         serde_json::from_str(include_str!("../../../spec/EXECUTABLE_PROFILE.json"))?;
     Ok(serde_json::from_value(binding["proof_profile"].clone())?)
 }
+/// Retain the exact compiled images and verifier parameters for both profiles.
+/// The full replay ledger has its own currency ID and is research-only.
+pub fn matches_executable(currency: &rld_protocol::model::Currency) -> anyhow::Result<bool> {
+    let mut expected = executable_profile()?;
+    if currency.full_replay() {
+        expected.backend = rld_protocol::replay::BACKEND.into();
+    }
+    Ok(currency.proof == expected)
+}
+
 pub fn executable_source_digest() -> &'static str {
     env!("RLD_EXECUTABLE_SOURCE_DIGEST")
 }

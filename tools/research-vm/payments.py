@@ -5,6 +5,7 @@ needs an explicit time limit. Repeat the command to resume waiting for receipts.
 A queue acknowledgement is never a balance or a successful result.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import http.client
@@ -30,6 +31,8 @@ VALUES = (ATOMS, 6 * ATOMS // 10, 4 * ATOMS // 10)
 KINDS = ('service', 'work_author', 'archive')
 ROLES = ('validator', 'observer')
 CAPTURE = ROOT / 'tools/settlement/capture.py'
+MAX_THREADS = 64  # Same upper bound as checked_mining_config in rld.
+MAX_MINE_SECONDS = 86400
 
 
 class Pending(Exception):
@@ -167,6 +170,7 @@ def admission(lab):
             and init['validators'] == record['validators'] == 4
             and all(init[k] == record[k] for k in ('currency', 'domain')),
             'Need an initialized four-validator research domain')
+    network.replay_mode(lab, record, init)
     bindings = {key: identifier(init[key]) for key in ('currency', 'domain', 'genesis')}
     # Independently re-check the admission receipt and height-zero head. Never
     # touch either live store, even if both have already advanced.
@@ -184,8 +188,11 @@ def admission(lab):
 
 
 def run_tool(lab, *command, timeout=600):
-    proc = subprocess.run(command, cwd=lab.work, env=lab.env, stdin=subprocess.DEVNULL,
-                          capture_output=True, timeout=timeout)
+    # The Rust verifier builds a fresh store using std::env::temp_dir().
+    # Keep its cold replay on the private lab volume even on timeout.
+    with tempfile.TemporaryDirectory(prefix='settlement-', dir=lab.work) as scratch:
+        proc = subprocess.run(command, cwd=lab.work, env=dict(lab.env, TMPDIR=scratch),
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
     require(proc.returncode == 0, f'{Path(command[0]).name} failed, no settlement result')
     return proc.stdout.decode()
 
@@ -195,7 +202,8 @@ def check_commands(lab, verifier):
     miner = lab.cli('mine', '--help')
     require(all(flag in help_text for flag in ('--checkpoint', '--height', '--domain', '--request',
                                                 '--currency', '--output', '--tls-pin', '--tls-certificate'))
-            and '--stop-on-stdin-eof' in miner and '--stop-after-submit' in miner,
+            and all(flag in miner for flag in ('--threads', '--stop-on-stdin-eof',
+                                                 '--stop-after-submit')),
             'Need the checkpoint-bound research wallet and single-submission miner')
     help_text = run_tool(lab, verifier, '--help', timeout=30)
     require(CAPTURE.is_file() and '--plan' in help_text and '--capture' in help_text,
@@ -215,9 +223,18 @@ def mint_line(line):
 def monitor(child, password, seconds, remember):
     """Record even an uncertain operation and immediately close the stop pipe."""
     attempted = None
+    started = time.monotonic()
+    report_at = started + 60
 
     def observe(line):
-        nonlocal attempted
+        nonlocal attempted, report_at
+        rate = re.fullmatch(rb'Work rate: ([0-9]+\.[0-9]{2}) attempts/s', line)
+        if rate and time.monotonic() >= report_at:
+            now = time.monotonic()
+            print(json.dumps(dict(status='SEARCHING', elapsed_seconds=int(now - started),
+                                  last_round_attempts_per_second=rate[1].decode('ascii'))),
+                  file=sys.stderr, flush=True)
+            report_at = now + 60
         start = re.fullmatch(rb'Submitting Mint: ([0-9a-f]{64}); outcome pending', line)
         if start:
             require(attempted is None, 'More than one Mint attempt')
@@ -233,7 +250,7 @@ def monitor(child, password, seconds, remember):
 
     child.stdin.write(password + b'\n')
     child.stdin.flush()
-    deadline = time.monotonic() + seconds
+    deadline = started + seconds
     partial = b''
     with selectors.DefaultSelector() as poll:
         poll.register(child.stdout, selectors.EVENT_READ)
@@ -256,9 +273,11 @@ def monitor(child, password, seconds, remember):
     return attempted
 
 
-def mine(lab, api, domain, password, seconds, remember):
+def mine(lab, api, domain, password, seconds, remember, *, threads=1):
+    require(type(threads) is int and 1 <= threads <= MAX_THREADS, 'Invalid worker count')
+    require(type(seconds) is int and 1 <= seconds <= MAX_MINE_SECONDS, 'Invalid mining duration')
     cmd = [lab.rld, 'mine', *api, '--currency', 'currency.json', '--expected-domain', domain,
-           '--threads', '1', '--refresh-seconds', '1', *key_args('payments/A'),
+           '--threads', str(threads), '--refresh-seconds', '1', *key_args('payments/A'),
            '--stop-on-stdin-eof', '--stop-after-submit']
     with subprocess.Popen(cmd, cwd=lab.work, env=lab.env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as child:
@@ -307,12 +326,21 @@ class Trial:
         self.folder = lab.work / 'payments'
         self.path = self.folder / 'progress.json'
         self.verifier = lab.rld.parent / 'settlement'
-        check_commands(lab, self.verifier)
+        # resume selects and checks the inventory before spawning wallet,
+        # miner, capture and settlement commands from this same Lab.
         bindings = admission(lab)
+        check_commands(lab, self.verifier)
         self.info = load(lab.work / 'endpoints.json')
+        require(self.info.get('full_replay', False) is lab.full_replay,
+                'Network execution profile differs from admitted profile')
         require(self.info['source_digest'] == lab.pin['source_digest'], 'Unexpected source digest')
         self.api, self.ports = endpoints(lab.work, bindings, self.info)
-        self.policy = load(lab.work / 'config.json')['fee_policy']
+        cfg = load(lab.work / 'config.json')
+        self.policy = cfg['fee_policy']
+        # Exercise the same signed genesis and work-page binding as the desktop miner.
+        self.miner_api = [*self.api['observer'], '--genesis', 'genesis.json',
+                          '--expected-genesis', bindings['genesis'],
+                          '--expected-initial-anchor', identifier(cfg['initial_anchor'])]
         fees = prices(self.policy)
         self.password = private_file(lab.work / 'password').read_bytes()
         require(re.fullmatch(rb'[A-Za-z0-9_-]{64}', self.password), 'Invalid research password')
@@ -361,18 +389,27 @@ class Trial:
 
     def wait(self, height, timeout):
         deadline = time.monotonic() + timeout
-        while True:
-            tip = ready(network.status(self.info), self.checkpoints, self.plan['genesis'], height)
-            if tip:
-                return tip
-            if time.monotonic() >= deadline:
-                raise Pending(f'Waiting for synchronized nodes and execution receipt at {height}')
-            time.sleep(2)
+        reason = 'synchronized nodes and execution receipt'
+        while time.monotonic() < deadline:
+            try:
+                snapshot = network.status(self.info, deadline=deadline)
+            except network.TRANSIENT_READ:
+                # Only retry read-only status queries. Never replay a signed POST.
+                reason = 'local node connection'
+            else:
+                tip = ready(snapshot, self.checkpoints, self.plan['genesis'], height)
+                if tip:
+                    return tip
+                reason = 'synchronized nodes and execution receipt'
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(2, remaining))
+        raise Pending(f'Waiting for {reason} at height {height}')
 
     def balances(self, height):
-        cover = self.state['cover']
-        amounts = {}
-        for role in ROLES:
+        def verify_role(role):
+            cover = self.state['cover']
+            amounts = {}
             for i, public in enumerate(self.plan['parties']):
                 row = json.loads(self.lab.cli('wallet', 'remote-balance', *self.api[role],
                                              '--currency', 'currency.json', '--public-key', public))
@@ -380,7 +417,17 @@ class Trial:
                     require(height == 1 and len(row['outputs']) == 1, 'Missing Mint credit')
                     cover = identifier(row['outputs'][0]['components'][0]['cover'])
                 amounts['ABC'[i]] = check_balance(row, self.plan, height, i, cover)
-        self.state['cover'] = cover
+            return cover, amounts
+
+        # Each replay client must load its own inventory. Overlap the two
+        # independent reads while keeping one client at a time per service.
+        if self.lab.full_replay:
+            with ThreadPoolExecutor(max_workers=len(ROLES)) as pool:
+                primary, observer = pool.map(verify_role, ROLES)
+        else:
+            primary, observer = map(verify_role, ROLES)
+        require(primary == observer, 'Certified balances or covers differ between nodes')
+        self.state['cover'], amounts = primary
         return amounts
 
     def draft(self, height, checkpoint):
@@ -423,7 +470,8 @@ class Trial:
         result = json.loads(run_tool(self.lab, self.verifier, '--plan', plan, '--capture', capture))
         verify_result(result, self.plan, self.checkpoints)
         save(capture / 'verified.json', result)
-        return dict(status='VERIFIED_RESEARCH_REPLAY', capture=str(capture), **result)
+        return dict(status='VERIFIED_RESEARCH_REPLAY', full_replay=self.lab.full_replay,
+                    capture=str(capture), **result)
 
     def run(self, args):
         if args.recover_mint:
@@ -442,8 +490,8 @@ class Trial:
                 raise Pending('Explicit --mine-seconds needed for new CPU work')
             self.state['mining'] = True
             self.persist()
-            if not mine(self.lab, self.api['observer'], self.plan['domain'], self.password,
-                        args.mine_seconds, self.remember):
+            if not mine(self.lab, self.miner_api, self.plan['domain'], self.password,
+                        args.mine_seconds, self.remember, threads=args.threads):
                 self.wait(0, args.wait_seconds)
                 self.state['mining'] = False
                 self.persist()
@@ -468,14 +516,18 @@ def main(argv=None):
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--bin-dir', type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--mine-seconds', type=int, help='Opt in to a new one-worker search (1..3600)')
+    mode.add_argument('--mine-seconds', type=int,
+                      help=f'Opt in to a new bounded CPU search (1..{MAX_MINE_SECONDS})')
+    parser.add_argument('--threads', type=int, default=1,
+                        help=f'Workers per search (1..{MAX_THREADS}, default 1, at least 64 MiB each)')
     mode.add_argument('--recover-mint', help='Track a Mint ID from an interrupted worker')
     mode.add_argument('--resubmit-payment', help='Explicitly resend the same signed pending ID')
     parser.add_argument('--wait-seconds', type=int, default=600, help='Per receipt wait budget')
     args = parser.parse_args(argv)
     require(sys.platform.startswith('linux') and not os.environ.get('CI')
             and not os.environ.get('GITHUB_ACTIONS'), 'Manual Linux research run only')
-    require((args.mine_seconds is None or 1 <= args.mine_seconds <= 3600)
+    require(1 <= args.threads <= MAX_THREADS, 'Invalid worker count')
+    require((args.mine_seconds is None or 1 <= args.mine_seconds <= MAX_MINE_SECONDS)
             and 1 <= args.wait_seconds <= 604800, 'Invalid time budget')
     work = network.check_folder(args.work).resolve(strict=True)
     require(work != ROOT and ROOT not in work.parents

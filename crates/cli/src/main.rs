@@ -281,6 +281,13 @@ enum CurrencyCommand {
 }
 #[derive(Subcommand)]
 enum DomainCommand {
+    /// Check every public key for a detached research inventory. No zkVM receipt.
+    ReplayAdmission {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     Identity {
         #[command(flatten)]
         key: KeyFile,
@@ -607,6 +614,15 @@ struct MiningConfig {
     /// Require this domain ID on every work page before spending CPU
     #[arg(long, value_parser = Id::parse)]
     expected_domain: Option<Id>,
+    /// Signed domain genesis to verify locally with the three expected IDs
+    #[arg(long)]
+    genesis: Option<PathBuf>,
+    /// Independently authenticated genesis checkpoint ID
+    #[arg(long, value_parser = Id::parse)]
+    expected_genesis: Option<Id>,
+    /// Permanent configuration anchor to check on every page, including after handoffs
+    #[arg(long, value_parser = Id::parse)]
+    expected_initial_anchor: Option<Id>,
     /// CPU workers, 1-64; at least 64 MiB per worker plus process overhead
     #[arg(long, default_value_t = 1)]
     threads: usize,
@@ -664,7 +680,7 @@ fn read_currency(path: &Path) -> Result<Currency> {
     let c: Currency = json(path)?;
     c.validate()?;
     ensure!(
-        c.proof == rld_node::executable_profile()?,
+        rld_node::matches_executable(&c)?,
         "currency program binding differs from this executable; retain old currency/state and use its matching release"
     );
     Ok(c)
@@ -1310,7 +1326,7 @@ async fn main() -> Result<()> {
                 };
                 currency.validate()?;
                 ensure!(
-                    currency.proof == rld_node::executable_profile()?,
+                    rld_node::matches_executable(&currency)?,
                     "draft must use this source-bound executable's real compiled proof profile"
                 );
                 save(&output, &currency)?;
@@ -1425,6 +1441,23 @@ async fn main() -> Result<()> {
                 config.validate()?;
                 save(&output, &config)?;
                 println!("{}", config.id());
+            }
+            DomainCommand::ReplayAdmission { input, output } => {
+                let bytes = read_bounded(&input, rld_protocol::replay::INVENTORY_LIMIT)?;
+                let (currency, _, reference) = rld_protocol::replay::admit(&bytes)?;
+                ensure!(
+                    rld_node::matches_executable(&currency)?,
+                    "research program binding"
+                );
+                private_create(&output, &encode(&reference))?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "backend": currency.proof.backend,
+                        "inventory_sha256": Id::digest(&bytes),
+                        "receipt_bytes": reference.0.len(),
+                    })
+                );
             }
             DomainCommand::Admission {
                 currency,
@@ -1907,8 +1940,11 @@ async fn main() -> Result<()> {
                 public_key,
             } => {
                 let currency = read_currency(&currency)?;
-                let (state, _) = certified_view(&api, &currency).await?;
-                print_balance(&state, Id::parse(&public_key)?)?;
+                let (state, head) = certified_view(&api, &currency).await?;
+                let mut report = balance_report(&state, Id::parse(&public_key)?)?;
+                report["checkpoint"] = serde_json::json!(head);
+                report["initial_anchor"] = serde_json::json!(state.configuration.initial_anchor);
+                println!("{}", serde_json::to_string_pretty(&report)?);
             }
         },
         Command::Controller { command } => match command {
@@ -2210,11 +2246,13 @@ enum MiningPoll {
 struct MiningWorkRequest {
     limit: Option<usize>,
     after: Option<WorkCursor>,
+    expected_initial_anchor: Option<Id>,
 }
 
 #[derive(Default)]
 struct MiningPager {
     expected_domain: Option<Id>,
+    expected_initial_anchor: Option<Id>,
     pace: work::MintPace,
     started: bool,
     enabled: bool,
@@ -2391,6 +2429,13 @@ async fn poll_mining_work(
         advertised == *currency && config.currency == currency.id(),
         "miner currency mismatch"
     );
+    ensure!(
+        page_request
+            .expected_initial_anchor
+            .is_none_or(|id| id == config.initial_anchor),
+        "miner initial anchor mismatch"
+    );
+    config.fee_policy.validate_for(currency)?;
     validate_work_page(&tasks, page, page_request)?;
     validate_mining_frontiers(currency, &config, &covers, &tasks)?;
     pace.validate()?;
@@ -2417,6 +2462,7 @@ async fn wait_mining_work(
         let request = MiningWorkRequest {
             limit: pager.enabled.then_some(workers),
             after: pager.after,
+            expected_initial_anchor: pager.expected_initial_anchor,
         };
         let (notice, retry_after) =
             match poll_mining_work(client, work_url, currency, request).await? {
@@ -2628,26 +2674,53 @@ fn checked_mining_config(args: &MiningConfig) -> Result<(reqwest::Client, Curren
     let client = client(&args.api).context("invalid miner node endpoint or TLS configuration")?;
     let currency = read_currency(&args.currency)
         .context("cannot use the intended currency descriptor for mining")?;
+    match (
+        &args.genesis,
+        args.expected_genesis,
+        args.expected_initial_anchor,
+    ) {
+        (None, None, None) => {}
+        (Some(path), Some(head), Some(anchor)) => {
+            ensure!(
+                head != Id::ZERO && anchor != Id::ZERO && args.expected_domain.is_some(),
+                "nonzero genesis, initial anchor and domain required"
+            );
+            let g: DomainGenesis = json(path)?;
+            ensure!(
+                Some(g.configuration.domain) == args.expected_domain
+                    && g.configuration.initial_anchor == anchor
+                    && rld_protocol::state::genesis_id(currency.id(), &g) == head,
+                "unexpected mining genesis"
+            );
+            // Verify the admission receipt and all authorizations without a node store.
+            let initial = rld_protocol::state::State::genesis(&currency, &g)?;
+            ensure!(initial.minted == Amount(0), "unexpected initial issuance");
+        }
+        _ => bail!("supply --genesis, --expected-genesis and --expected-initial-anchor together"),
+    }
     Ok((client, currency))
 }
 
 fn mine_check(config: &MiningConfig) -> Result<()> {
     let (_, currency) = checked_mining_config(config)?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&serde_json::json!({
-            "status": "configuration_checked_offline",
-            "currency": currency.id(),
-            "network": currency.network,
-            "expected_domain": config.expected_domain,
-            "threads": config.threads,
-            "refresh_seconds": config.refresh_seconds,
-            "minimum_worker_memory_mib": 64 * config.threads,
-            "node_contacted": false,
-            "wallet_opened": false,
-            "mining_started": false,
-        }))?
-    );
+    let mut report = serde_json::json!({
+        "status": "configuration_checked_offline",
+        "currency": currency.id(),
+        "network": currency.network,
+        "expected_domain": config.expected_domain,
+        "threads": config.threads,
+        "refresh_seconds": config.refresh_seconds,
+        "minimum_worker_memory_mib": 64 * config.threads,
+        "node_contacted": false,
+        "wallet_opened": false,
+        "mining_started": false,
+    });
+    if config.genesis.is_some() {
+        report["verified_genesis"] = serde_json::json!(config.expected_genesis);
+        report["expected_initial_anchor"] = serde_json::json!(config.expected_initial_anchor);
+        report["initial_allocation_RLD"] = serde_json::json!("0");
+    }
+    println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
 
@@ -2698,6 +2771,7 @@ async fn mine(args: MineArgs) -> Result<()> {
     let mut after = None;
     let mut pager = MiningPager {
         expected_domain: args.config.expected_domain,
+        expected_initial_anchor: args.config.expected_initial_anchor,
         ..MiningPager::default()
     };
     loop {

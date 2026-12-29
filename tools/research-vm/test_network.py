@@ -3,6 +3,7 @@ import contextlib
 import fcntl
 import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import network as net
 
@@ -123,6 +124,9 @@ class Network(unittest.TestCase):
                 self.assertIn('--password-stdin', cmd)
                 self.assertEqual(cmd.count('--signer'), int(role != 'observer'))
                 self.assertEqual(bool(cfg['proof_executable']), role == 'validator')
+                local = net.config(lab, self.work, role, nodes, transports, 'domain', 30,
+                                   full_replay=True)
+                self.assertEqual(local, dict(cfg, proof_executable=None))
                 if role == 'observer':
                     self.assertEqual(cfg['peers'], [])
                     upstream = cfg['mining_upstream']
@@ -133,6 +137,83 @@ class Network(unittest.TestCase):
                     self.assertIsNone(cfg['mining_upstream'])
                     self.assertEqual({p['identity'] for p in cfg['peers']},
                                      {transports[s] for s in roles if s not in ('observer', role)})
+
+    def test_replay_binding_is_explicit_and_local(self):
+        lab = net.Lab(self.work, self.work)
+        self.assertFalse(net.replay_mode(lab, {}, {}))
+        lab.select_backend(True)
+        manifest = dict(full_replay=True)
+        initial = dict(full_replay=True, backend=net.FULL_REPLAY_BACKEND)
+        with self.assertRaises(FileNotFoundError):
+            net.replay_mode(lab, manifest, initial)
+        net.write_new(self.work / 'admission.cbor', b'path binding fixture')
+        self.assertTrue(net.replay_mode(lab, manifest, initial))
+        for bad in [{}, dict(initial, backend='wrong'), dict(initial, full_replay=1)]:
+            with self.assertRaises(net.Failure):
+                net.replay_mode(lab, manifest, bad)
+        lab.env['RLD_PUBLIC_INVENTORY'] = '/unrelated'
+        with self.assertRaises(net.Failure):
+            net.replay_mode(lab, manifest, initial)
+        lab.select_backend(False)
+        with self.assertRaises(net.Failure):
+            net.replay_mode(lab, manifest, initial)
+        self.assertFalse(net.replay_mode(lab, {}, {}))
+
+    def test_expired_status_deadline_does_not_contact_more_nodes(self):
+        with patch.object(net, 'get') as get, self.assertRaises(TimeoutError):
+            net.status(dict(replicas=[]), deadline=net.time.monotonic() - 1)
+        get.assert_not_called()
+
+    def test_replay_supervisor_passes_inventory_to_all_five_nodes(self):
+        lab = net.Lab(self.work, self.work)
+        initial = dict(currency='a' * 64, domain='b' * 64, genesis='c' * 64, validators=4,
+                       network='research', full_replay=True, backend=net.FULL_REPLAY_BACKEND)
+        record = dict(initial, validator_keys=['4', '2', '3', '1'], source_digest='d' * 64)
+        for role in net.signers(record):
+            (self.work / role).mkdir(mode=0o700)
+        parent = self.work / 'scratch'
+        parent.mkdir(mode=0o700)
+        inventory = self.work / 'admission.cbor'
+        net.write_new(inventory, b'path fixture')
+        net.write_new(self.work / 'password', b'x' * 64)
+        net.save(self.work / 'genesis.json', {'id': 'fixture'})
+        lab.select_backend(True)
+        lab.resume = Mock(return_value=record)
+        lab.assemble = lambda rec, receipt, dest: net.save(dest, {'id': 'fixture'})
+
+        def spawn(cmd, **kwargs):
+            scratch = Path(kwargs['env']['TMPDIR'])
+            self.assertEqual(scratch.parent, parent)
+            self.assertTrue(scratch.is_dir())
+            self.assertEqual(kwargs['env']['RLD_PUBLIC_INVENTORY'], str(inventory))
+            config = net.load(cmd[cmd.index('--config') + 1])
+            self.assertIsNone(config['proof_executable'])
+            child = Mock(stdin=io.BytesIO())
+            child.poll.return_value = None
+            return child
+
+        def ready(info, *, deadline):
+            self.assertTrue(info['full_replay'])
+            net.write_new(self.work / info['session'] / 'stop', b'')
+            return {'synchronized': True}
+
+        def endpoint(folder, role, port, env):
+            return dict(node=f'https://127.0.0.1:{port}', tls_certificate=role, tls_pin='a' * 64)
+
+        args = net.argparse.Namespace(base_port=18443, read_port=18081, proof_timeout=600,
+                                      scratch_parent=parent)
+        with (patch.object(net, 'identities', return_value=initial),
+              patch.object(net, 'prepare_role', side_effect=lambda *a: a[2]),
+              patch.object(net, 'endpoint', side_effect=endpoint),
+              patch.object(net, 'reader', side_effect=lambda _: contextlib.nullcontext()),
+              patch.object(net, 'services', return_value=contextlib.nullcontext({})),
+              patch.object(net.subprocess, 'Popen', side_effect=spawn) as popen,
+              patch.object(net, 'status', side_effect=ready),
+              patch.object(sys, 'stdout', io.StringIO())):
+            self.assertEqual(net.run(lab, args), {'status': 'STOPPED'})
+        self.assertEqual(popen.call_count, 5)
+        lab.resume.assert_called_once_with(proving=True)
+        self.assertEqual(list(parent.iterdir()), [])
 
     def test_status_requires_same_domain_and_synced_observer(self):
         info = dict(validator={}, observer={}, replicas=[], currency='a' * 64, domain='b' * 64,

@@ -27,14 +27,18 @@ import time
 
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from genesis import (Failure, Lab, ROOT, identifier, key_args, load, private_file,
-                     require, save, validator_names, write_new)
+from genesis import (FULL_REPLAY_BACKEND, Failure, Lab, ROOT, identifier, key_args, load,
+                     private_file, require, save, scratch_directory, validator_names, write_new)
 
 
 STATUS = '/v1/status'
 ROUTES = re.compile(r'/v1/(?:status|initial|blocks\?after=0&limit=4|'
                     r'state-proof\?at=[123]&collection=outputs&key=[a-f0-9]{64})')
 HOST = '127.0.0.1'
+# Retry only a read of the pinned loopback services. Invalid bindings, TLS
+# certificates, malformed data and non-success HTTP responses stay fatal.
+TRANSIENT_READ = (ConnectionRefusedError, ConnectionResetError, TimeoutError,
+                  http.client.RemoteDisconnected)
 
 
 def check_folder(folder):
@@ -64,7 +68,7 @@ def endpoint(folder, role, port, env):
                 tls_pin=hashlib.sha256(der).hexdigest())
 
 
-def get(node, path):
+def get(node, path, *, timeout=15):
     """Direct TLS 1.3 GET, no proxies, redirects or caller-supplied headers."""
     match = re.fullmatch(r'https://127\.0\.0\.1:([1-9][0-9]{3,4})', node['node'])
     require(match and 1024 <= int(match[1]) <= 65535 and ROUTES.fullmatch(path),
@@ -72,7 +76,7 @@ def get(node, path):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_verify_locations(cafile=private_file(Path(node['tls_certificate'])))
-    conn = http.client.HTTPSConnection(HOST, int(match[1]), timeout=15, context=ctx)
+    conn = http.client.HTTPSConnection(HOST, int(match[1]), timeout=timeout, context=ctx)
     try:
         conn.connect()
         der = conn.sock.getpeercert(binary_form=True)
@@ -188,7 +192,7 @@ def prepare_role(lab, initial, role, signer, password):
     return identifier(lab.cli('key', 'public', *args, password=password))
 
 
-def config(lab, folder, role, nodes, transports, domain, proof_timeout):
+def config(lab, folder, role, nodes, transports, domain, proof_timeout, *, full_replay=False):
     def peer(other):
         endpoint = nodes[other]
         return dict(domain=domain, endpoint=endpoint['node'],
@@ -202,7 +206,9 @@ def config(lab, folder, role, nodes, transports, domain, proof_timeout):
                 tls_certificate=nodes[role]['tls_certificate'], tls_key=str(folder / (role + '.key')),
                 peers=peers, mining_upstream=peer('validator') if observer else None,
                 spool=role + '/spool', spool_bytes=256 * 1024**2,
-                proof_executable=str(lab.prover) if role == 'validator' else None,
+                # In research full replay each node verifies its own transitions.
+                # The separate succinct prover must not run against that profile.
+                proof_executable=str(lab.prover) if role == 'validator' and not full_replay else None,
                 proof_work=role + '/proofs', proof_bytes=1024**3, proof_concurrency=1,
                 proof_timeout_seconds=proof_timeout)
 
@@ -224,10 +230,13 @@ def check_head(initial, row, field):
             and (height > 0 or row[field] == initial['genesis']), 'Unexpected chain or tip')
 
 
-def status(info):
+def status(info, *, deadline=None):
     result = {}
     for role in ['validator', 'observer', *info['replicas']]:
-        row = json.loads(get(info[role], STATUS))
+        remaining = 15 if deadline is None else min(15, deadline - time.monotonic())
+        if remaining <= 0:
+            raise TimeoutError('Status deadline reached')
+        row = json.loads(get(info[role], STATUS, timeout=remaining))
         check_head(info, row, 'checkpoint')
         height, receipt = row['height'], row['latest_execution_receipt']
         require(row['protocol'] == 'RLD-PAYMENT-CTRL-2'
@@ -291,12 +300,27 @@ def alive(processes):
         require(child.poll() is None, f'{role} exited, check its private service log')
 
 
+def replay_mode(lab, record, initial):
+    """Use the inventory selected by Lab.resume, never the caller's environment."""
+    replay = record.get('full_replay', False)
+    require(type(replay) is bool and lab.full_replay is replay
+            and initial.get('full_replay', False) is replay
+            and (not replay or initial.get('backend') == FULL_REPLAY_BACKEND),
+            'Unexpected research execution profile')
+    expected = str(private_file(lab.work.resolve() / 'admission.cbor')) if replay else None
+    require(lab.env.get('RLD_PUBLIC_INVENTORY') == expected,
+            'Unexpected public inventory path')
+    return replay
+
+
 def run(lab, args):
     work = lab.work
     initial = identities(work)
     check_ports(args.base_port, args.read_port, len(validator_names(initial['validators'])))
     require(1 <= args.proof_timeout <= 604800, 'Invalid proof timeout')
     record = lab.resume(proving=True)
+    replay = replay_mode(lab, record, initial)
+    parent = scratch_directory(args.scratch_parent or work)
     keys = ('currency', 'domain', 'network', 'validators')
     require(all(record[k] == initial[k] for k in keys), 'Wrong initialized research domain')
     password = private_file(work / 'password').read_bytes()
@@ -305,8 +329,11 @@ def run(lab, args):
     active = work / 'endpoints.json'
     if os.path.lexists(active):
         private_file(active).unlink()
-    with tempfile.TemporaryDirectory(prefix='session-', dir=work) as scratch:
-        folder = Path(scratch)
+    # TLS/session files stay under the private work directory. In particular,
+    # avoid putting multi-GiB proof scratch in a RAM-backed /tmp by accident.
+    with (tempfile.TemporaryDirectory(prefix='session-', dir=work) as session,
+          tempfile.TemporaryDirectory(prefix='rld-workers-', dir=parent) as scratch):
+        folder = Path(session)
         lab.assemble(record, work / 'receipt.cbor', folder / 'genesis.json')
         require(load(folder / 'genesis.json') == load(work / 'genesis.json'), 'Changed genesis')
         transports = {r: prepare_role(lab, initial, r, s, password) for r, s in roles.items()}
@@ -316,14 +343,15 @@ def run(lab, args):
         nodes = {r: endpoint(folder, r, args.base_port + i, lab.env) for i, r in enumerate(roles)}
         nodes['validator']['read_port'] = args.read_port
         nodes['observer']['read_port'] = args.read_port + 1
-        info = dict(network='research', currency=record['currency'], domain=record['domain'],
+        info = dict(network='research', full_replay=replay,
+                    currency=record['currency'], domain=record['domain'],
                     genesis=identifier(initial['genesis']), source_digest=record['source_digest'],
                     session=folder.name, replicas=list(nodes)[2:], **nodes)
         with services() as processes, contextlib.ExitStack() as readers:
             for role, signer in roles.items():
                 path = folder / (role + '.json')
                 save(path, config(lab, folder, role, nodes, transports,
-                                  record['domain'], args.proof_timeout))
+                                  record['domain'], args.proof_timeout, full_replay=replay))
                 log = work / role / 'service.log'
                 if os.path.lexists(log):
                     private_file(log)
@@ -339,9 +367,9 @@ def run(lab, args):
             while True:
                 alive(processes)
                 try:
-                    if status(info)['synchronized']:
+                    if status(info, deadline=deadline)['synchronized']:
                         break
-                except (ConnectionRefusedError, TimeoutError):
+                except TRANSIENT_READ:
                     pass
                 require(time.monotonic() < deadline, 'Nodes did not synchronize during startup')
                 time.sleep(0.5)
@@ -350,7 +378,8 @@ def run(lab, args):
             save(folder / 'ready.json', info)
             try:
                 (folder / 'ready.json').rename(active)
-                print(json.dumps(dict(status='READY', endpoints=str(active))), flush=True)
+                print(json.dumps(dict(status='READY', endpoints=str(active), full_replay=replay)),
+                      flush=True)
                 while not (folder / 'stop').exists():
                     alive(processes)
                     time.sleep(0.5)
@@ -367,6 +396,8 @@ def main(argv=None):
     start.add_argument('--base-port', type=int, default=18443, help='First native TLS port')
     start.add_argument('--read-port', type=int, default=18081, help='First GET-only capture port')
     start.add_argument('--proof-timeout', type=int, default=3600, help='Seconds per proof attempt')
+    start.add_argument('--scratch-parent', type=Path,
+                       help='Private 0700 directory outside the checkout for node temporary files')
     for cmd in (start, sub.add_parser('status'), sub.add_parser('stop')):
         cmd.add_argument('--work', type=Path, required=True)
     args = parser.parse_args(argv)

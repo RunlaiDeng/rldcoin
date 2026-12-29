@@ -7,6 +7,13 @@ This revision changes the denomination, issuance budget and monetary fee limits.
 [settlement evidence workflow](tools/settlement/README.zh-CN.md) and
 [isolated Linux rehearsal](tools/research-vm/README.zh-CN.md) together.
 
+The current native guest uses contiguous input, accelerated SHA-256 and a
+single inventory uniqueness check. Rebuild the prover and check the pinned
+image before running a new ceremony. Monetary networks require succinct
+RISC Zero receipts. A separate, opt-in research profile runs the complete
+public inventory and signed local history on each verifier. A successful
+full replay does not qualify the monetary prover for launch.
+
 A clean Rust implementation of **Rldcoin: Interstellar Peer-to-Peer Payments**.
 The canonical mechanism paper is [spec/WHITEPAPER.md](spec/WHITEPAPER.md), bound by
 [its publication receipt](spec/WHITEPAPER_RELEASE_2026-10-20_PREFIX.json). The paper's SHA-256 is

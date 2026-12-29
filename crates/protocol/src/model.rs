@@ -133,6 +133,17 @@ impl Currency {
             self,
         )))
     }
+    /// A separate currency ID for bounded local research ledgers only.
+    pub fn full_replay(&self) -> bool {
+        #[cfg(not(target_os = "zkvm"))]
+        {
+            self.network == "research" && self.proof.backend == crate::replay::BACKEND
+        }
+        #[cfg(target_os = "zkvm")]
+        {
+            false
+        }
+    }
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.roots == crate::ROOTS
@@ -144,7 +155,7 @@ impl Currency {
         );
         ensure!(
             self.encoding == crate::ENCODING
-                && self.proof.backend == "risc0-zkvm-3.0.6-succinct"
+                && (self.proof.backend == "risc0-zkvm-3.0.6-succinct" || self.full_replay())
                 && self.proof.native_image != Id::ZERO
                 && self.proof.controller_image != Id::ZERO
                 && self.proof.control_root != Id::ZERO

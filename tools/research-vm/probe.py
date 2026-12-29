@@ -41,6 +41,8 @@ def encode_empty(lab, record, temp):
 def probe(lab, limits):
     parent = genesis.scratch_directory(limits.scratch_parent or lab.work)
     record = lab.resume(proving=True)
+    genesis.require(not record.get('full_replay', False),
+                    'Use a succinct work directory for the empty index probe')
     attempt = 'probe-' + secrets.token_hex(8)
     report = dict(attempt=attempt, status='FAILED', purpose='EMPTY_MINT_INDEX',
                   admission_verified=False, network='research', currency=record['currency'],
