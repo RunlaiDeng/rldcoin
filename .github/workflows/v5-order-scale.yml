@@ -48,7 +48,7 @@ jobs:
         run: |
           cargo fetch --locked
           cargo build --release --locked --offline -p rld-check
-          RUSTFLAGS="-C target-cpu=native" cargo build --release --locked --offline -p rld-inventory
+          cargo build --release --locked --offline -p rld-inventory
       - name: Prove ordering and uniqueness only, no ledger authorization
         run: |
           set -euo pipefail
