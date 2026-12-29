@@ -1,4 +1,5 @@
 [workspace]
+members = ["check"]
 
 [package]
 name = "rld-inventory"

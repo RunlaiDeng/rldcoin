@@ -26,7 +26,6 @@ jobs:
           toolchain: 1.98.0
           components: rustfmt
       - run: |
-          cargo generate-lockfile
           cargo fetch --locked
           cargo tree --locked --offline | tee "$RUNNER_TEMP/tree"
           ! grep -Ei 'risc0|risc-zero|r0vm' "$RUNNER_TEMP/tree"
@@ -35,4 +34,29 @@ jobs:
           name: locked-graph
           path: tools/v5/recursive/Cargo.lock
           if-no-files-found: error
-      - run: cargo test --locked --offline --release
+      - name: Build separate verifier, generator and aggregator
+        run: |
+          cargo fmt --all
+          cargo build --locked --release --offline --workspace
+          cargo test --locked --release --offline --workspace
+      - name: Exercise recursive proof with real FRI and independent verification
+        run: |
+          python3 -I -B smoke.py target/release/rld-inventory target/release/rld-check
+      - name: Package binaries
+        run: |
+          mkdir "$RUNNER_TEMP/bins"
+          cp target/release/{rld-inventory,rld-check} "$RUNNER_TEMP/bins/"
+          cd "$RUNNER_TEMP/bins"
+          sha256sum rld-inventory rld-check >SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: inventory-binaries
+          path: ${{ runner.temp }}/bins/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: rustfmt
+          path: |
+            tools/v5/recursive/src/*.rs
+            tools/v5/recursive/check/src/*.rs
