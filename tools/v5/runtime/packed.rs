@@ -11,6 +11,48 @@ use anyhow::{Result, ensure};
 const KEYS: usize = KEY_COUNT as usize;
 const MAX_DESCRIPTOR: usize = 1024 * 1024;
 
+/// Same canonical CBOR leaves and internal nodes as crypto::inventory_root.
+/// Keep only the left sibling at each level. A complete pool has exactly
+/// 2^16 keys. The only variable-width field in one pool is its index.
+pub fn streaming_root(cfg: &Configuration, id: Id, pool: bool, keys: &[Id]) -> Result<Id> {
+    const DEPTH: usize = 16;
+    const _: () = assert!(KEYS == 1 << DEPTH);
+    ensure!(keys.len() == KEYS, "public inventory size");
+    crate::crypto::validate_public_key(id)?;
+    let tag = if pool { "RLD-CONTROLLER-KEY" } else { "RLD-NATIVE-KEY" };
+    let epoch = if pool { cfg.pool_epoch } else { cfg.epoch };
+    let template = |i: u32| encode(&(tag, crate::PROTOCOL, cfg.currency, cfg.domain, id,
+                                  epoch, i, Id::ZERO));
+    let mut node = encode(&("RLD-KEY-NODE", crate::PROTOCOL, cfg.currency, Id::ZERO, Id::ZERO));
+    let end = node.len();
+    let mut siblings = [Id::ZERO; DEPTH + 1];
+    // Canonical index widths: inline (0..23), 8 bits (24..255), 16 bits.
+    for (start, stop) in [(0usize, 24usize), (24, 256), (256, KEYS)] {
+        let mut leaf = template(start as u32);
+        let key_at = leaf.len() - 32;
+        for (j, key) in keys[start..stop].iter().enumerate() {
+            crate::crypto::validate_public_key(*key)?;
+            let i = start + j;
+            if start == 256 {
+                leaf[key_at-4..key_at-2].copy_from_slice(&(i as u16).to_be_bytes());
+            } else {
+                leaf[key_at-3] = i as u8;
+            }
+            leaf[key_at..].copy_from_slice(&key.0);
+            let mut acc = Id::digest(&leaf);
+            let level = i.trailing_ones() as usize;
+            for left in &siblings[..level] {
+                // The encoded children are 0x58, 0x20 followed by the 32-byte Id.
+                node[end-66..end-34].copy_from_slice(&left.0);
+                node[end-32..].copy_from_slice(&acc.0);
+                acc = Id::digest(&node);
+            }
+            siblings[level] = acc;
+        }
+    }
+    Ok(siblings[DEPTH])
+}
+
 pub fn check_order(keys: &[Id], order: &[u32]) -> Result<()> {
     ensure!(!keys.is_empty() && order.len() == keys.len(), "order size");
     // N strictly increasing values from N positions imply N distinct

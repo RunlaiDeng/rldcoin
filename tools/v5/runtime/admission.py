@@ -26,6 +26,14 @@ pub fn ordered_admission(w: &AdmissionWitness, order: Option<&[u32]>) -> Result<
         all.sort_unstable();
         ensure!(crate::codec::sorted_unique(&all), "shared public signing key");
     }""")
+    replace(path, "    let mut all = Vec::with_capacity(config.validators.len() * (1 + 2 * crate::KEY_COUNT as usize));",
+            """    let root = if order.is_some() {
+        crate::packed::streaming_root
+    } else {
+        crypto::inventory_root
+    };
+    let mut all = Vec::with_capacity(config.validators.len() * (1 + 2 * crate::KEY_COUNT as usize));""")
+    replace(path, "crypto::inventory_root(config, v.identity,", "root(config, v.identity,", 2)
     native = out / "methods/guest/src/bin/native.rs"
     replace(native, "    let length: u32 = risc0_zkvm::guest::env::read();",
             """    let length: u32 = risc0_zkvm::guest::env::read();

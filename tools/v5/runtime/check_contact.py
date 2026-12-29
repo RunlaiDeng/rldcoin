@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import ssl
 import sys
+import time
 
 from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
 
@@ -21,16 +22,22 @@ def hello(peer, cert):
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     tls.minimum_version = ssl.TLSVersion.TLSv1_3
     tls.load_verify_locations(cafile=private_file(cert))
-    connection = http.client.HTTPSConnection(HOST, int(address[1]), timeout=15, context=tls)
-    try:
-        connection.connect()
-        check(sha256(connection.sock.getpeercert(binary_form=True)).hexdigest() == peer["tls_pin"])
-        connection.request("GET", "/v1/hello", headers={"Connection": "close"})
-        response = connection.getresponse()
-        check(response.status == 200)
-        return response.read(8192)
-    finally:
-        connection.close()
+    # Contending peers can occupy both public execution slots. Only retry a
+    # pre-admission busy response. Validate TLS and the pin on every attempt.
+    for attempt in range(6):
+        connection = http.client.HTTPSConnection(HOST, int(address[1]), timeout=15, context=tls)
+        try:
+            connection.connect()
+            check(sha256(connection.sock.getpeercert(binary_form=True)).hexdigest() == peer["tls_pin"])
+            connection.request("GET", "/v1/hello", headers={"Connection": "close"})
+            response = connection.getresponse()
+            if response.status == 200:
+                return response.read(8192)
+            if response.status != 503 or attempt == 5:
+                raise ValueError(f"unexpected hello response {response.status}")
+        finally:
+            connection.close()
+        time.sleep(0.15 * (attempt + 1))
 
 
 def verify(work):

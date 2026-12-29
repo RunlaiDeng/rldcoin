@@ -12,6 +12,17 @@ fn v5_complete_inventory_equivalence() -> Result<()> {
     let controller = pool(rld_protocol::KEY_COUNT);
     config.validators[0].native_root = crypto::validate_inventory(&config, id, false, &native)?;
     config.validators[0].controller_root = crypto::validate_inventory(&config, id, true, &controller)?;
+    let mut next = config.clone();
+    next.epoch = u64::MAX;
+    next.pool_epoch = 256;
+    for lane in [false, true] {
+        assert_eq!(packed::streaming_root(&next, id, lane, &native)?,
+                   crypto::validate_inventory(&next, id, lane, &native)?);
+    }
+    assert!(packed::streaming_root(&next, id, true, &native[1..]).is_err());
+    let mut empty = native.clone();
+    empty[24] = Id::ZERO;
+    assert!(packed::streaming_root(&next, id, true, &empty).is_err());
     let inv = PublicInventory {validator: id, native, controller};
     let w = AdmissionWitness {currency, configuration:config, inventories:vec![inv]};
     let expected = proof::execute_admission(&w)?;
