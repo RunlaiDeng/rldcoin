@@ -169,7 +169,7 @@ fn profile() -> ProofProfile {
         controller_image: Id(Digest::from(rld_methods::CONTROLLER_ID).into()),
         control_root: root,
         verifier_parameters: params,
-        backend: "risc0-zkvm-3.0.6-succinct".into(),
+        backend: "risc0-zkvm-3.2.0-succinct".into(),
     }
 }
 fn sync_output_parent(output: &Path) -> Result<()> {
@@ -209,13 +209,17 @@ fn measure_admission(path: &Path, segment_po2: Option<u32>) -> Result<()> {
     );
     let journal = proof::execute_admission(&witness)?;
     let validators = witness.inventories.len();
+    drop(witness);
+    let witness_digest = Id::digest(&bytes);
     let mut builder = ExecutorEnv::builder();
     if let Some(limit) = segment_po2 {
         builder.segment_limit_po2(limit);
     }
     write_native(&mut builder, &bytes)?;
+    drop(bytes);
     let timer = std::time::Instant::now();
-    let session = risc0_zkvm::local_executor().execute(builder.build()?, rld_methods::NATIVE_ELF)?;
+    let session =
+        risc0_zkvm::local_executor().execute(builder.build()?, rld_methods::NATIVE_ELF)?;
     let elapsed = timer.elapsed();
     ensure!(
         session.exit_code == risc0_zkvm::ExitCode::Halted(0)
@@ -236,7 +240,7 @@ fn measure_admission(path: &Path, segment_po2: Option<u32>) -> Result<()> {
             "status": "ADMISSION_EXECUTED_ONLY",
             "proof_generated": false,
             "image": expected.native_image,
-            "witness_sha256": Id::digest(&bytes),
+            "witness_sha256": witness_digest,
             "journal_sha256": Id::digest(&journal),
             "validators": validators,
             "inventory_keys": validators * 2 * rld_protocol::KEY_COUNT as usize,
@@ -281,6 +285,8 @@ fn prove(
     } else {
         builder.write(&bytes)?;
     }
+    drop(bytes);
+    drop(witness);
     for receipt in receipts {
         builder.add_assumption(receipt);
     }
@@ -371,7 +377,13 @@ fn main() -> Result<()> {
                 p == &expected,
                 "currency program/verifier binding does not match this build"
             );
-            let json = serde_json::to_value(&witness)?;
+            // Admission contains only descriptors and public keys. There are
+            // no nested receipts to collect from its half-million entries.
+            let json = match &witness {
+                NativeInput::Admission(_) => serde_json::Value::Null,
+                _ => serde_json::to_value(&witness)?,
+            };
+            drop(witness);
             prove(
                 bytes,
                 rld_methods::NATIVE_ELF,
@@ -391,6 +403,7 @@ fn main() -> Result<()> {
             );
             let journal = proof::terminal_journal(&proof::execute_controller(&witness)?);
             let json = serde_json::to_value(&witness)?;
+            drop(witness);
             prove(
                 bytes,
                 rld_methods::CONTROLLER_ELF,

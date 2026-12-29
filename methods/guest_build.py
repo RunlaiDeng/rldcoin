@@ -154,7 +154,7 @@ def compile_guests(output):
     target = WORK / "target"
     for name in ("home", "temp"):
         (WORK / name).mkdir()
-    # RISC Zero 3.0.6 flags for non-kernel programs on rustc 1.88.
+    # RISC Zero 3.2.0 flags for non-kernel programs on rustc 1.88.
     flags = ["-Dwarnings", "-C", "passes=lower-atomic", "-C", "link-arg=-Ttext=0x00200800",
              "-C", "link-arg=--fatal-warnings", "-C", "panic=abort",
              "--cfg", 'getrandom_backend="custom"',
