@@ -1,0 +1,21 @@
+{
+  "scope": "Existing V4 public empty Mint index, verified reuse only. No first proof or V5 cost claim.",
+  "test_revision": "65800614ae337a33d0f04fd7a53dd1934c866600",
+  "verified_reuse_us": [
+    638831,
+    518528,
+    641369,
+    699355,
+    533657
+  ],
+  "workspace_reuse_us": [
+    618981,
+    941500
+  ],
+  "sha256": {
+    "receipt-tests": "822ad9165b0c5320f38f3e2191996a7eb2eca6ebfcefef6491c3b2390ccf68e9",
+    "receipt.cbor": "ef03aaedb76948a7f0e9475761c21544f897239883c8966d0e795d49d7c422b6",
+    "witness.cbor": "3c796843d5af9768dddc561c5a71c903e1e9a516701a60016b0332220f550811",
+    "rld-prover": "38d359ccab8668b1bb66b55f16eb1576543e40872f7202ab306c499b219ddda8"
+  }
+}

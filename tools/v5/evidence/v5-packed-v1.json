@@ -1,0 +1,131 @@
+{
+  "binding": {
+    "proof_profile": {
+      "backend": "risc0-zkvm-3.2.0-succinct",
+      "control_root": "361e9e5b78c94f38bce5bb51b4c8c0464ade2e6b1a57500bb857a33443d0d775",
+      "controller_image": "6c92815502b441b205cbfdc83457dc1af2a20c12bb231abcb7ea09cb517b47a5",
+      "native_image": "ffa36e4dbe32cf57554d9166ed76be483f3e7bbb9f71941c83d42d37c451e4f0",
+      "verifier_parameters": "d6f799c1857ba2e9471f6eaae59ddea2e2763c2cc9489429ae4ef10b073dd5c2"
+    },
+    "second_pair_compared": true,
+    "source_digest": "b3baf36cdb35b5677619cc8040b0e8f9815ce80b94c50c81423c8fb6399b11b9"
+  },
+  "execution_only_reduction_percent": {
+    "padded_cycles": 44.20831,
+    "segments": 44.18496,
+    "user_cycles": 47.62488
+  },
+  "files": {
+    "r0vm": "5cbe854677218af734a28f47df71daf43bf552c124a296300ef724ddb726fe6a",
+    "rld": "9b80d5cd11d5cef5c6531ad50fd3599ad8b9de071de02ec249ff29deba5b33ba",
+    "rld-prover": "42c82d0d05ee320e09550068ea3591d606151f67faa17ebabbe4182665996669"
+  },
+  "machine": {
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "arch": "x86_64",
+    "cgroup": {},
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "kernel": "6.18.64",
+    "memory_kib": 10206448
+  },
+  "modes": {
+    "modes": [
+      "reference",
+      "packed"
+    ],
+    "profile": "RLD-V5-SUCCINCT-ADMISSION-1"
+  },
+  "proof_generated": false,
+  "rows": {
+    "baseline": {
+      "admission_verified": false,
+      "children_cpu_seconds": 105.46725599999999,
+      "currency": "95c9c082125507c8cec2af5b879fbc7aedf1e1dc43447ca58e8ba97561bb04ba",
+      "domain": "25d5ca78d8acfe8960523588f3b273dbe355e8d274ed2ca54ced1d061bebe10b",
+      "elapsed_seconds": 70.606,
+      "execution_ms": 70006,
+      "exit_code": 0,
+      "host_inclusive_ns": 70715721310,
+      "image": "ffa36e4dbe32cf57554d9166ed76be483f3e7bbb9f71941c83d42d37c451e4f0",
+      "inventory_keys": 131072,
+      "journal_sha256": "dfab45792578fee60414a7ee970113acdbad22e005f2551a9921c00e0a09d814",
+      "max_address_mib": 0,
+      "max_rss_mib": 6000,
+      "max_temp_mib": 10000,
+      "network": "research",
+      "order": "reference",
+      "padded_cycles": 1122500608,
+      "peak_bincode_files": 0,
+      "peak_rss_kib": 180608,
+      "peak_temp_bytes": 0,
+      "proof_generated": false,
+      "segment_limit_po2": 19,
+      "segment_po2_counts": {
+        "19": 2141
+      },
+      "segments": 2141,
+      "source_digest": "b3baf36cdb35b5677619cc8040b0e8f9815ce80b94c50c81423c8fb6399b11b9",
+      "status": "ADMISSION_EXECUTED_ONLY",
+      "termination_signal": null,
+      "timeout_seconds": 1200,
+      "user_cycles": 940514505,
+      "validators": 1,
+      "witness_sha256": "6b6d54624b2d01462234ad64fededb957bb7f521db5184fca8cf4f8bf9907388"
+    },
+    "candidate": {
+      "admission_verified": false,
+      "children_cpu_seconds": 51.32526699999998,
+      "currency": "95c9c082125507c8cec2af5b879fbc7aedf1e1dc43447ca58e8ba97561bb04ba",
+      "domain": "25d5ca78d8acfe8960523588f3b273dbe355e8d274ed2ca54ced1d061bebe10b",
+      "elapsed_seconds": 34.394,
+      "execution_ms": 34174,
+      "exit_code": 0,
+      "host_inclusive_ns": 34435152647,
+      "image": "ffa36e4dbe32cf57554d9166ed76be483f3e7bbb9f71941c83d42d37c451e4f0",
+      "inventory_keys": 131072,
+      "journal_sha256": "dfab45792578fee60414a7ee970113acdbad22e005f2551a9921c00e0a09d814",
+      "max_address_mib": 0,
+      "max_rss_mib": 6000,
+      "max_temp_mib": 10000,
+      "network": "research",
+      "order": "packed",
+      "padded_cycles": 626262016,
+      "peak_bincode_files": 0,
+      "peak_rss_kib": 164096,
+      "peak_temp_bytes": 0,
+      "proof_generated": false,
+      "segment_limit_po2": 19,
+      "segment_po2_counts": {
+        "18": 1,
+        "19": 1194
+      },
+      "segments": 1195,
+      "source_digest": "b3baf36cdb35b5677619cc8040b0e8f9815ce80b94c50c81423c8fb6399b11b9",
+      "status": "ADMISSION_EXECUTED_ONLY",
+      "termination_signal": null,
+      "timeout_seconds": 1200,
+      "user_cycles": 492595628,
+      "validators": 1,
+      "witness_sha256": "6b6d54624b2d01462234ad64fededb957bb7f521db5184fca8cf4f8bf9907388"
+    }
+  },
+  "runtime_revision": "c53a4c1eaf1a4064edfbc41b2cb1e96c219efb7b",
+  "samples_per_order": 1,
+  "schema": "RLD-V5-EXECUTION-ONLY-1",
+  "scope": "Same witness and same guest per comparison. Shared Linux host, concurrent tests. Execution only, wall and CPU times are illustrative, not proof cost.",
+  "signatures": {
+    "admission_signatures_verified": 2,
+    "negative_checks": 4
+  },
+  "target_verified": false
+}
