@@ -6,6 +6,11 @@ user stop. It only accepts a packaged **research** profile. An offline candidate
 has its wallet, mining and balance controls disabled. A public monetary launch,
 signed installers, network availability and real payouts are not established.
 
+The v4 package requires 4,096 roots with 1,000,000 slots each, zero initial
+allocation, 10²⁴ atoms per RLD and 1 RLD per certified Mint. The maximum
+is 4,096,000,000 RLD. Redeploy with a fresh v4 research descriptor and
+wallet. Earlier research currencies and balances are separate.
+
 ## User flow with a reviewed research package
 
 1. Check the package provenance with its issuer. Start the app. It verifies its

@@ -296,8 +296,8 @@ impl Verifier<'_> {
             coupon.proof == self.currency.proof && coupon.kind <= 1,
             "coupon proof/kind"
         );
-        coupon.source_fee_policy.validate()?;
-        coupon.destination_fee_policy.validate()?;
+        coupon.source_fee_policy.validate_for(self.currency)?;
+        coupon.destination_fee_policy.validate_for(self.currency)?;
         ensure!(
             coupon.source_sponsor == f.source_funding,
             "source sponsorship terms"
@@ -333,6 +333,7 @@ pub fn execute_admission(w: &AdmissionWitness) -> Result<Vec<u8>> {
     w.currency.validate()?;
     let config = &w.configuration;
     config.validate()?;
+    config.fee_policy.validate_for(&w.currency)?;
     ensure!(
         config.currency == w.currency.id()
             && w.inventories.len() == config.validators.len()

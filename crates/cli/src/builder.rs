@@ -768,6 +768,19 @@ mod tests {
     }
 
     #[test]
+    fn issuance_is_an_integral_number_of_recorded_rewards() {
+        let (mut state, _, _) = draft_fixture();
+        let reward = rld_protocol::REWARD;
+        assert_eq!(state.mints.len(), 1);
+        for invalid in [reward - 1, reward + 1, reward * 2, rld_protocol::CAP] {
+            state.minted = Amount(invalid);
+            assert!(state.invariants().is_err());
+        }
+        state.minted = Amount(reward);
+        state.invariants().unwrap();
+    }
+
+    #[test]
     fn native_command_request_keeps_the_same_json_and_operation() {
         let (state, _, request) = draft_fixture();
         let nonce = Id([47; 32]);

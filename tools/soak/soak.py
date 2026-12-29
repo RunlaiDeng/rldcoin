@@ -88,7 +88,7 @@ def make_plan(rld, descriptor, currency, domains):
     validate_plan(plan)
     info = inspect("currency", "inspect", "--input", str(descriptor.resolve(strict=True)))
     require(info["network"] == "research" and info["currency"] == currency
-            and info["initial_allocation_RLD"] == "0" and info["cap_RLD"] == "21000000"
+            and info["initial_allocation_RLD"] == "0" and info["cap_RLD"] == "4096000000"
             and isinstance(profile["proof_profile"], dict) and profile["proof_profile"]
             and info["proof"] == profile["proof_profile"], "research descriptor mismatch")
     return plan

@@ -1,4 +1,4 @@
-"""Offline integer model of the v3 slot schedule. No network, wallet, proofs or actual work."""
+"""Offline integer model of the v4 slot schedule. No network, wallet, proofs or actual work."""
 
 import argparse
 import json
@@ -7,7 +7,10 @@ from random import Random
 
 ROOTS, SLOTS = 4096, 1_000_000
 TOTAL = ROOTS * SLOTS
-ATOMS, REWARD = 10**24, 5_126_953_125_000_000_000_000
+ATOMS = 10**24
+REWARD = ATOMS
+CAP = TOTAL * REWARD
+MAX_MONETARY_FEE = REWARD // 1_000
 YEAR = 365 * 86400
 START = 1_800_000_000
 WINDOW, TARGET, MAX_WEIGHT = 128, 256, 256
@@ -19,6 +22,12 @@ LIMIT = 2**64 - 1
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def monetary_terms():
+    """Integer strings bound into cost plans and parallel ledgers before signing."""
+    return {"atoms_per_rld": str(ATOMS), "reward_atoms": str(REWARD),
+            "cap_atoms": str(CAP), "max_total_minima_atoms": str(MAX_MONETARY_FEE)}
 
 
 def opens_at(root, slot, start=START):
@@ -35,15 +44,25 @@ def opened_by(utc, start=START):
 
 
 def money(slots):
-    require(0 <= slots <= TOTAL, "outside issuance budget")
+    require(type(slots) is int and 0 <= slots <= TOTAL, "outside issuance budget")
     atoms = slots * REWARD
     whole, frac = divmod(atoms, ATOMS)
     return {"slots": slots, "atoms": str(atoms), "rld": f"{whole}.{frac:024}".rstrip("0").rstrip(".")}
 
 
+def supply(opened, issued):
+    """Partition the lifetime budget. Only unique settled slots count as issued."""
+    require(type(opened) is int and type(issued) is int and 0 <= issued <= opened <= TOTAL,
+            "invalid supply counts")
+    return {"issued": money(issued), "open_unused": money(opened - issued),
+            "unopened": money(TOTAL - opened)}
+
+
 def schedule():
     last = opens_at(ROOTS - 1, SLOTS - 1)
     return {"year_seconds": YEAR, "last_offset_seconds": last - START,
+            "genesis_issuance": money(0), "global_budget": money(TOTAL),
+            "monetary_terms": monetary_terms(),
             "exclusive_horizons": [
                 {"years": y, **money(opened_by(START + y * YEAR - 1)),
                  "slots_at_anniversary_inclusive": opened_by(START + y * YEAR)}
@@ -180,9 +199,9 @@ def simulate(events, rates, pause=None):
         require(total <= opened_by(at), "issuance before availability")
         peak = max(peak, total - before)
         peak_backlog = max(peak_backlog, tick + 1 - total)
-    require(total == sum(issued) == sum(seen) and total * REWARD <= 21_000_000 * ATOMS,
+    require(total == sum(issued) == sum(seen) and total * REWARD <= CAP,
             "issuance accounting mismatch")
-    return {"issued": money(total), "rates_in_sixteenths": list(rates),
+    return {**supply(events, total), "rates_in_sixteenths": list(rates),
             "by_domain": issued, "last_stored_weights": [p.weight for p in paces],
             "window_changes": [p.epoch for p in paces], "end_backlog": events - total,
             "peak_backlog": peak_backlog, "peak_acceptances_in_one_tick": peak,

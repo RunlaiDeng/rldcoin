@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 ATOMS = 10**24
-CAP = 21_000_000 * ATOMS
+CAP = 4_096_000_000 * ATOMS
 INITIAL = 100 * ATOMS
 FEE_RESERVE = 4  # Synthetic atoms, not a fee rate.
 ORDER_AMOUNT = 60 * ATOMS
@@ -20,7 +20,7 @@ SCHEMA = "rld-preauth-disk-fixture-v1"
 DOMAIN = "research-B"
 TECHNICAL_PAUSE = "paused_missing_or_inconsistent_local_evidence"
 RECEIVERS = {"order-x": "merchant-x", "order-y": "merchant-y"}
-ATOM_RE = re.compile(r"0|[1-9][0-9]{0,31}", re.ASCII)
+ATOM_RE = re.compile(r"0|[1-9][0-9]{0,33}", re.ASCII)
 
 
 class EvidencePause(Exception):
@@ -214,6 +214,11 @@ def race(commands):
 
 
 class DurableCases(unittest.TestCase):
+    def test_full_issuance_precision(self):
+        self.assertEqual(atoms(str(CAP)), CAP)
+        with self.assertRaises(EvidencePause):
+            atoms(str(CAP + 1))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

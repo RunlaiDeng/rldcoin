@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-T1Xg0L2g3Ulu4Qd013q/Q22tnF9Wkzl5GjXboC12/P4='; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-NQhJnTEeP7VavJST84i9iN2gV0m6dSaPq/J9amwDxsg='; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>Rldcoin 挖矿入门 · 离线演示</title>
 <style>
 :root{color-scheme:light; font-family:system-ui,-apple-system,sans-serif;color:#102335;background:#ecf4f6}
@@ -44,8 +44,8 @@ aside{margin-top:20px;color:#536a76;line-height:1.5;font-size:.9rem}
 <noscript>需要启用 JavaScript 才可运行本地模拟。</noscript>
 </main><script>(() => {
   "use strict";
-  const REWARD = 5_126_953_125_000_000_000_000n;
   const ATOMS = 10n ** 24n;
+  const REWARD = ATOMS;
   const MAX_FIXTURES = 32;
   const scope = "rld-offline-ui-fixture-v1";
   const initial = () => ({

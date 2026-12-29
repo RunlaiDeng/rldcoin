@@ -3,7 +3,7 @@
 ## Monetary rules implemented in the native relation
 
 The currency descriptor fixes 4,096 roots, 1,000,000 slots per root, a reward of
-0.005126953125 RLD per consumed slot, 10^24 atomic precision and the 21-million
+1 RLD per consumed slot, 10^24 atomic precision and the 4,096,000,000 RLD
 lifetime cap. Genesis creates issuance authority and no issued balances. The
 bootstrap domain identity and validator identity roster are part of the currency
 binding; an arbitrary same-named domain cannot recreate its slot budget.
@@ -25,6 +25,9 @@ allocations from existing RLD. Source fee policies are authenticated and retaine
 across handoff. Coupons pin their original source policy, destination policy,
 minima, return formulas and resource bounds. Payout labels cannot redirect service
 fees to an arbitrary owner. An archival contribution locks a funded contract.
+Under [Earth v4](operations/EARTH_V4.zh-CN.md) a monetary policy may require
+at most one thousandth of a reward in combined minimum allocations. Users
+can authorize higher fees. No fee creates additional supply.
 
 Capability families bind one source, one destination, a finite leaf root and
 source/destination sponsorship proofs. Native execution authenticates every leaf

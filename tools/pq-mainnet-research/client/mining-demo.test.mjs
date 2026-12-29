@@ -22,7 +22,10 @@ test("one primary-control path, queue is not money, exact 24-decimal reward", ()
   }
   assert.equal(s.phase, "credited");
   assert.equal(s.balance, REWARD);
-  assert.equal(displayAtoms(s.balance), "0.005126953125");
+  assert.equal(displayAtoms(s.balance), "1");
+  assert.equal(REWARD, 10n ** 24n);
+  assert.equal(displayAtoms(1n), "0.000000000000000000000001");
+  assert.equal(displayAtoms(REWARD * 4_096_000_000n), "4096000000");
   assert.equal(action(s, "credit"), s);
 });
 
@@ -84,7 +87,7 @@ test("UI event handlers drive a simple path and disconnect shows unknown", () =>
   assert.equal(elements.balance.textContent, "未知");
   elements.primary.click();
   elements.primary.click();
-  assert.equal(elements.balance.textContent, "0.005126953125 演示 RLD");
+  assert.equal(elements.balance.textContent, "1 演示 RLD");
   elements.reset.click();
   assert.equal(elements.wallet.textContent, "尚未建立演示钱包");
 });

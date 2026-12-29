@@ -1,9 +1,9 @@
 # Rldcoin
 
-**Earth v3 research candidate.** No monetary genesis or mining service is live.
-This revision modifies the October paper’s fixed work target. Read the
-[release schedule and fee amendment](docs/operations/EARTH_V3.zh-CN.md),
-[desktop research client](desktop/README.md), [operating budgets](docs/operations/ECONOMICS.zh-CN.md)
+**Earth v4 research candidate.** No monetary genesis or mining service is live.
+This revision changes the denomination, issuance budget and monetary fee limits. Read the
+[release schedule and fee amendment](docs/operations/EARTH_V4.zh-CN.md),
+[desktop research client](desktop/README.md), [operating budgets](docs/operations/ECONOMICS.zh-CN.md),
 [settlement evidence workflow](tools/settlement/README.zh-CN.md) and
 [isolated Linux rehearsal](tools/research-vm/README.zh-CN.md) together.
 
@@ -13,7 +13,11 @@ The canonical mechanism paper is [spec/WHITEPAPER.md](spec/WHITEPAPER.md), bound
 `30ad8bfeca1a5da98ebd92f5f1acda56348f6d9686508d3da6180c873d4487e8`.
 
 RLD is the only native payment and fee currency. The lifetime issuance budget is
-**21,000,000 RLD**, with **10^24 atomic units per RLD** and **zero initial allocation**.
+**4,096,000,000 RLD**, with **10^24 atomic units per RLD** and **zero initial allocation**.
+Each of 4,096 roots controls 1,000,000 unique slots. A certified Mint consumes
+one slot for **1 RLD**. One new slot opens each second across the entire
+network until all slots are open. An unused slot has no spendable balance.
+See the [supply simulations](tools/economics/ISSUANCE.zh-CN.md).
 Mining and placement use public Argon2id work. A relay acknowledgment, coupon,
 proof, configuration signature or solved hash does not itself issue money.
 
@@ -23,7 +27,7 @@ history is preserved; no legacy ledger or key migration is supported.
 
 ## Build and verify
 
-The [v2 report](docs/roadmap/evidence/PROVER_REPRODUCIBILITY_V2.zh-CN.md) covers the earlier Linux builds. For v3, use the [current program binding](spec/EXECUTABLE_PROFILE.json) and the [two-host verification workflow](.github/workflows/measure.yml). The macOS check imports the canonical Linux guests.
+The [v2 report](docs/roadmap/evidence/PROVER_REPRODUCIBILITY_V2.zh-CN.md) covers the earlier Linux builds. For v4, use the [current program binding](spec/EXECUTABLE_PROFILE.json) and the [two-host verification workflow](.github/workflows/measure.yml). The macOS check imports the canonical Linux guests.
 
 Build the canonical guest programs on Linux x86_64. The Rust host uses
 1.98.0, the RISC Zero SDK uses 3.0.6, and the guest compiler is the verified
@@ -71,7 +75,8 @@ as an independent guest compilation.
 
 ### Versioned program binding
 
-The active [v3 candidate](spec/EXECUTABLE_PROFILE.json) has a new source and program binding.
+The active [v4 candidate](spec/EXECUTABLE_PROFILE.json) has a new source and program binding.
+The [v3 record](spec/history/EXECUTABLE_PROFILE_2026-12-28-v3.json) preserves the former denomination.
 The [December 26 v2 record](spec/history/EXECUTABLE_PROFILE_2026-12-26.json) belongs to the previous revision.
 The [October 2026 profile](spec/history/EXECUTABLE_PROFILE_2026-10-20.json)
 is preserved byte for byte for historical checks. Old currency descriptors,

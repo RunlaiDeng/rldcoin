@@ -191,8 +191,8 @@ impl FeePolicy {
                 .try_add(self.minimum_service)?
                 .try_add(self.minimum_work_author)?;
             ensure!(
-                total.0 > 3 && total.0 < crate::REWARD / 2,
-                "explicit monetary fees must allow two payments from a single reward"
+                total.0 > 3 && total.0 <= crate::MAX_MONETARY_FEE,
+                "monetary fee minima must exceed three atoms and fit 1/1000 of one reward"
             );
         }
         Ok(())

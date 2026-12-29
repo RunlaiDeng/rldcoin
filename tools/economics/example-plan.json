@@ -1,5 +1,11 @@
 {
-  "format": "rld-cost-plan-v1",
+  "format": "rld-cost-plan-v2",
+  "monetary_terms": {
+    "atoms_per_rld": "1000000000000000000000000",
+    "reward_atoms": "1000000000000000000000000",
+    "cap_atoms": "4096000000000000000000000000000000",
+    "max_total_minima_atoms": "1000000000000000000000"
+  },
   "mode": "example",
   "domain": "SampleDomain",
   "cost_unit": "illustrative_micro_unit",

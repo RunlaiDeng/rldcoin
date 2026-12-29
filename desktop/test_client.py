@@ -13,6 +13,8 @@ from client import (Bundle, CLI_NAME, Checkpoint, Wallet, Unavailable, passphras
 CURRENCY = 'a' * 64
 DOMAIN = 'd' * 64
 PUB = 'b' * 64
+CURRENT = dict(network='research', roots=4096, slots=1_000_000, atoms=str(10**24),
+               cap=str(4_096_000_000 * 10**24), reward=str(10**24))
 # This subprocess has no wallet implementation or work loop. Only the explicit
 # HTTP fixture below connects, and only to the test's local 503 responder.
 STUB = """
@@ -97,7 +99,7 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaises(Unavailable):
             Bundle.inspect(root, sealed)
         for name in ('node.pem', 'currency.json'):
-            (root / name).write_bytes(b'fixture')
+            (root / name).write_bytes(json.dumps(CURRENT).encode() if name == 'currency.json' else b'fixture')
             sealed[name] = sha256(root / name)
         for node in ['http://example.org', 'https://x@host', 'https://host/a',
                      'https://example.org?q=1', 'https://test.invalid']:
@@ -117,6 +119,14 @@ class DesktopTests(unittest.TestCase):
             Bundle.inspect(root, sealed)
         config.write_bytes(valid)
         sealed[config.name] = sha256(config)
+        for change in [dict(cap=str(21_000_000 * 10**24), reward='5126953125000000000000'),
+                       dict(cap=str(4_096_000_001 * 10**24)), dict(reward='1'), dict(roots=1),
+                       dict(atoms='1'), dict(slots=1_000_001), dict(network='monetary')]:
+            path = root / 'currency.json'
+            path.write_text(json.dumps({**CURRENT, **change}))
+            sealed[path.name] = sha256(path)
+            with self.subTest(change=change), self.assertRaisesRegex(Unavailable, '发行参数'):
+                Bundle.inspect(root, sealed)
         (root / 'currency.json').write_bytes(b'changed')
         with self.assertRaises(Unavailable):
             Bundle.inspect(root, sealed)
@@ -228,17 +238,25 @@ class DesktopTests(unittest.TestCase):
 
     def test_balance_requires_matching_receipt_report(self):
         self.assertEqual(self.bundle.balance(PUB).rld, '0.'+'0'*23+'1')
-        expected = dict(currency=CURRENCY, domain=DOMAIN, height=3, spendable_atomic='5126953125000000000000',
+        expected = dict(currency=CURRENCY, domain=DOMAIN, height=3, spendable_atomic=str(10**24),
                         outputs=[{}], prepared_escrow_excluded=True)
         first = Checkpoint.read(json.dumps(expected), CURRENCY, DOMAIN)
-        self.assertEqual(first.rld, '0.005126953125')
+        self.assertEqual(first.rld, '1')
         self.assertEqual(Checkpoint(4, 0, DOMAIN).rld, '0')
-        self.assertEqual(Checkpoint(5, 21_000_000 * client.ATOMS, DOMAIN).rld, '21000000')
+        cap = 4_096_000_000 * 10**24
+        for atoms, display in [(cap, '4096000000'), (cap - 1, '4095999999.' + '9'*24),
+                               (6 * 10**23, '0.6'), (4 * 10**23, '0.4')]:
+            row = dict(expected, height=4, spendable_atomic=str(atoms))
+            self.assertEqual(Checkpoint.read(json.dumps(row), CURRENCY, DOMAIN, first).rld, display)
+        for amount in [str(cap + 1), '9'*34, '1' + '0'*34, '01']:
+            row = dict(expected, height=4, spendable_atomic=amount)
+            with self.assertRaises(Unavailable):
+                Checkpoint.read(json.dumps(row), CURRENCY, DOMAIN, first)
         for change in [dict(height=2), dict(height=False), dict(currency=PUB),
                        dict(domain=PUB, height=4), dict(domain=None),
                        dict(prepared_escrow_excluded=False), dict(outputs=None),
                        *(dict(spendable_atomic=bad) for bad in
-                         ['0', '-1', 12, 0.2, '2.0', '1e5', '9'*32])]:
+                         ['0', '-1', 12, 0.2, '2.0', '1e5', '9'*34])]:
             with self.assertRaises(Unavailable):
                 Checkpoint.read(json.dumps({**expected, **change}), CURRENCY, DOMAIN, first)
 

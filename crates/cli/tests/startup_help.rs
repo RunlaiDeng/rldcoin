@@ -215,6 +215,35 @@ impl Drop for PublicDescriptor {
     }
 }
 
+#[test]
+fn currency_inspection_rejects_legacy_units_even_with_current_images() {
+    let mut fixture = PublicDescriptor::new();
+    let path = fixture.path.join("currency.json");
+    let inspect = || run(&["currency", "inspect", "--input", path.to_str().unwrap()]);
+    let result = inspect();
+    assert!(result.status.success());
+    let info: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(info["cap_RLD"], "4096000000");
+    assert_eq!(info["reward_RLD"], "1");
+    assert_eq!(info["unique_slots"], 4_096_000_000u64);
+    assert_eq!(info["initial_allocation_RLD"], "0");
+    let original = fixture.currency.clone();
+    for (cap, reward) in [(true, false), (false, true), (true, true)] {
+        fixture.currency = original.clone();
+        if cap {
+            fixture.currency.cap = Amount(21_000_000 * rld_protocol::ATOMS);
+        }
+        if reward {
+            fixture.currency.reward = Amount(5_126_953_125_000_000_000_000);
+        }
+        fixture.write();
+        let result = inspect();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("monetary constants"));
+    }
+}
+
 #[tokio::test]
 async fn historic_programs_are_rejected_without_touching_the_descriptor() {
     let mut fixture = PublicDescriptor::new();

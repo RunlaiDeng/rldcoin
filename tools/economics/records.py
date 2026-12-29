@@ -7,8 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-ATOMS = 10**24
-CAP = 21_000_000 * ATOMS
+from issuance import ATOMS, CAP
 MAX_FILE = 16 * 1024 * 1024
 DEMO = "EXAMPLE_ONLY"
 
@@ -28,7 +27,8 @@ def count(value, label, minimum=0):
 
 
 def amount(value, label, minimum=0):
-    require(isinstance(value, str) and re.fullmatch(r"0|[1-9][0-9]{0,31}", value),
+    require(isinstance(value, str) and len(value) <= len(str(CAP))
+            and re.fullmatch(r"0|[1-9][0-9]*", value),
             f"{label}: expected canonical unsigned decimal string")
     n = int(value)
     require(minimum <= n <= CAP, f"{label}: outside amount range")

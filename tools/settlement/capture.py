@@ -11,7 +11,7 @@ CAPSULE = 16 * 1024 * 1024
 PLAN_LIMIT = 16384
 HEX_ID = re.compile(r"[0-9a-f]{64}")
 FIELDS = {"currency", "domain", "genesis", "operations", "parties", "outputs", "payments", "fees"}
-REWARD = 5_126_953_125_000_000_000_000
+REWARD = 10**24  # One v4 Mint, in atoms.
 
 
 def require(ok, message):
@@ -45,7 +45,7 @@ def plan_from(raw):
     for name, count in (("payments", 2), ("fees", 3)):
         values = plan[name]
         require(isinstance(values, list) and len(values) == count, f"wrong number of {name}")
-        require(all(isinstance(x, str) and re.fullmatch("[1-9][0-9]{0,21}", x) for x in values),
+        require(all(isinstance(x, str) and re.fullmatch("[1-9][0-9]{0,23}", x) for x in values),
                 f"positive decimal atomic strings required for {name}")
     first, second = map(int, plan["payments"])
     fees = sum(map(int, plan["fees"]))

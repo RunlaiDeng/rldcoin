@@ -12,8 +12,8 @@ from pathlib import Path
 ROOTS = 4096
 SLOTS_PER_ROOT = 1_000_000
 ATOMS = 10**24
-REWARD = 5_126_953_125_000_000_000_000
-CAP = 21_000_000 * ATOMS
+REWARD = ATOMS
+CAP = ROOTS * SLOTS_PER_ROOT * REWARD
 MAX_ROUNDS = 10_000
 SEED = 20261222
 
@@ -90,7 +90,8 @@ def run(rates: tuple[int, ...], rounds: int, stale_per_mille: int, seed: int) ->
 class FixtureTests(unittest.TestCase):
     def test_exact_units(self):
         self.assertEqual(ROOTS * SLOTS_PER_ROOT * REWARD, CAP)
-        self.assertEqual(REWARD, 5_126_953_125_000_000_000_000)
+        self.assertEqual(REWARD, 10**24)
+        self.assertEqual(CAP, 4_096_000_000 * ATOMS)
 
     def test_queued_replay_conflict_and_exhaustion(self):
         state = IssuanceFixture(1)

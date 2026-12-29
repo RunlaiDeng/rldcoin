@@ -1320,7 +1320,15 @@ async fn main() -> Result<()> {
                 let currency = read_currency(&input)?;
                 println!(
                     "{}",
-                    serde_json::json!({"currency":currency.id(),"cap_RLD":"21000000","initial_allocation_RLD":"0","network":currency.network,"proof":currency.proof})
+                    serde_json::json!({
+                        "currency": currency.id(),
+                        "cap_RLD": (currency.cap.0 / currency.atoms.0).to_string(),
+                        "reward_RLD": (currency.reward.0 / currency.atoms.0).to_string(),
+                        "unique_slots": u64::from(currency.roots) * u64::from(currency.slots),
+                        "initial_allocation_RLD": "0",
+                        "network": currency.network,
+                        "proof": currency.proof,
+                    })
                 );
             }
         },

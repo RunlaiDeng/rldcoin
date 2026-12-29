@@ -104,7 +104,7 @@ class Desktop:
         brand = tk.Frame(body, bg=CANVAS)
         brand.pack(fill='x', pady=(0, 13))
         self.label(brand, 'Rldcoin   /   桌面挖矿', 18, bold=True).pack(side='left')
-        self.label(brand, '仅限测试    ·    无货币价值', 13, ACCENT, True).pack(side='right')
+        self.label(brand, 'v4 测试版    ·    无货币价值', 13, ACCENT, True).pack(side='right')
         banner = tk.Frame(body, bg=NAVY, padx=24)
         banner.pack(fill='x')
         orbit = tk.Canvas(banner, bg=NAVY, width=216, height=135, highlightthickness=0)
@@ -167,7 +167,7 @@ class Desktop:
         self.amount.pack(fill='x', pady=(3, 5))
         self.count = self.label(account, '尚无提交记录。排队中的任务不计入余额。', 13, MUTED)
         self.count.pack(fill='x')
-        self.notice = self.label(body, '测试资产不会转入主网。挖矿可能增加电耗和设备发热。', 13, MUTED,
+        self.notice = self.label(body, '每次挖矿获链上确认后发放 1 RLD，排队未到账。测试资产不转入主网。挖矿会增加电耗和发热。', 13, MUTED,
                                  wraplength=660, width=1)
         self.notice.pack(fill='x', pady=(13, 0))
 

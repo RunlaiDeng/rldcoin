@@ -11,7 +11,7 @@ from pathlib import Path
 
 from economics import MAX_MONETARY_FEE, MINIMA, REWARD, main, plan
 from pilot import pilot
-from records import ATOMS, CAP, parse
+from records import ATOMS, CAP, amount, parse
 
 ROOT = Path(__file__).resolve().parent
 
@@ -146,12 +146,14 @@ class Fees(unittest.TestCase):
         report = plan(self.p, policy)[0]
         self.assertEqual(report["funding_gaps"], [])
         example = {k:int(v) for k, v in report["example_two_payments_atoms"].items()}
-        self.assertEqual(example["first_change"], 1)
+        self.assertEqual(example["first_change"], REWARD - 2*MAX_MONETARY_FEE - 1)
+        self.assertEqual(report["minimum_fee_sets_per_reward"], "1000")
         self.assertEqual(example["first_recipient"] + example["fee_each"] + example["first_change"], REWARD)
         self.assertEqual(example["second_recipient"] + example["fee_each"], example["first_recipient"])
         policy["minimum_service"] = str(int(policy["minimum_service"]) + 1)
         too_high = plan(self.p, policy)[0]
-        self.assertIn("ONE_REWARD_CANNOT_FUND_TWO_PAYMENTS", too_high["funding_gaps"])
+        self.assertIn("MINIMA_EXCEED_MONETARY_FEE_CEILING", too_high["funding_gaps"])
+        self.assertEqual(too_high["minimum_fee_sets_per_reward"], "999")
         self.assertIsNone(too_high["example_two_payments_atoms"])
 
     def test_lowest_draft_is_above_research_default(self):
@@ -164,7 +166,79 @@ class Fees(unittest.TestCase):
     def test_reward_budget_matches_protocol(self):
         self.assertEqual(REWARD * 4096 * 1000000, CAP)
         source = ROOT.parents[1] / "crates" / "protocol" / "src" / "lib.rs"
-        self.assertIn(f"pub const REWARD: u128 = {REWARD:_};", source.read_text())
+        self.assertEqual(MAX_MONETARY_FEE * 1000, REWARD)
+        self.assertEqual(REWARD, ATOMS)
+        self.assertIn("pub const MAX_MONETARY_FEE: u128 = REWARD / 1_000;", source.read_text())
+
+    def test_decimal_cap_and_incompatible_records(self):
+        self.assertEqual(len(str(CAP)), 34)
+        self.assertEqual(amount(str(CAP), "cap"), CAP)
+        self.assertEqual(amount(str(CAP - 1), "cap"), CAP - 1)
+        with self.assertRaises(ValueError):
+            amount(str(CAP + 1), "cap")
+        for tool, name in ((plan, "plan"), (pilot, "pilot")):
+            record = sample(name)
+            with self.assertRaises(ValueError):
+                tool(dict(record, format=record["format"].replace("-v2", "-v1")))
+            for key in record["monetary_terms"]:
+                bad = {**record["monetary_terms"], key: "1"}
+                with self.assertRaises(ValueError):
+                    tool(dict(record, monetary_terms=bad))
+            del record["monetary_terms"]
+            with self.assertRaises(ValueError):
+                tool(record)
+
+    def test_break_even_thresholds_use_service_invoices_only(self):
+        report, policy, _ = plan(self.p)
+        self.assertEqual(report["minimum_fee_sets_per_reward"], "7812")
+        for key, expected in (("base", 4868), ("low_volume_and_price", 10000),
+                              ("low_volume_half_floor", 21154), ("no_exchange", None)):
+            scenario = report["scenarios"][key]
+            ledger = scenario["service_cash"]
+            per = int(policy["minimum_service"])
+            value = int(scenario["units_per_rld"])
+            n = scenario["payments"]
+            floor = int(ledger["break_even_units_per_rld"])
+            self.assertGreaterEqual(n * per * floor // ATOMS, int(ledger["budget_units"]))
+            self.assertLess(n * per * (floor-1) // ATOMS, int(ledger["budget_units"]))
+            if expected is None:
+                self.assertIsNone(ledger["break_even_payments"])
+            else:
+                self.assertEqual(int(ledger["break_even_payments"]), expected)
+                for volume in (expected-1, expected):
+                    revenue = volume * per * value // ATOMS
+                    self.assertEqual(revenue >= 1100000 + 6*volume, volume == expected)
+        stress = report["scenarios"]["low_volume_half_floor"]
+        self.assertEqual(stress["service_cash"]["shortfall_units"], "580000")
+
+    def test_no_volume_can_overcome_negative_or_zero_unit_margin_and_fixed_costs(self):
+        policy = plan(self.p)[1]
+        for fee in (6*10**18-1, 6*10**18):
+            policy["minimum_service"] = str(fee)
+            row = plan(self.p, policy)[0]["scenarios"]["low_volume_and_price"]
+            self.assertIsNone(row["service_cash"]["break_even_payments"])
+        for role in ("service", "archive_cash"):
+            self.p["costs"][role]["fixed"] = "0"
+        row = plan(self.p, policy)[0]["scenarios"]["low_volume_and_price"]
+        self.assertEqual(row["service_cash"]["break_even_payments"], "1")
+
+    def test_scale_only_changes_denomination(self):
+        # Doubling all fee amounts and halving each conversion assumption
+        # leaves per-role budgets, receipts, deficits and volume thresholds unchanged.
+        before, policy, _ = plan(self.p)
+        self.p.update(units_per_rld="1000000", floor_units_per_rld="500000",
+                      max_fee_atoms=str(int(self.p["max_fee_atoms"]) * 2))
+        for name in MINIMA:
+            policy[name] = str(2 * int(policy[name]))
+        after = plan(self.p, policy)[0]
+        self.assertEqual(after["funding_gaps"], [])
+        for name, old in before["scenarios"].items():
+            new = after["scenarios"][name]
+            for role in ("service_cash", "new_archive_locked", "prior_author_pool"):
+                for key in ("budget_units", "estimated_units", "shortfall_units"):
+                    self.assertEqual(old[role][key], new[role][key])
+            self.assertEqual(old["service_cash"]["break_even_payments"],
+                             new["service_cash"]["break_even_payments"])
 
     def test_bad_amounts_and_recipients(self):
         for invalid in ("01", "0", "-1", str(CAP+1), True, 1, "1e9"):
@@ -219,9 +293,18 @@ class Parallel(unittest.TestCase):
         self.assertEqual(r["review_flags"], [])
         for i, c in enumerate(r["cycles"], 1):
             self.assertEqual(c["respend_bps"], 4000)
-            self.assertEqual(c["full_cost_atoms"], "30")
+            self.assertEqual(c["full_cost_atoms"], "33")
+            self.assertEqual(c["fees_atoms"], "12")
             self.assertEqual(c["refusal_count_bps"], 2500)
-            self.assertEqual(sum(map(int, c["closing_atoms"].values())), 6000 - i*9)
+            self.assertEqual(sum(map(int, c["closing_atoms"].values())), 6000 - i*12)
+
+    def test_actual_fees_are_not_capped_like_minima(self):
+        self.orders[0]["fee_atoms"] = "3"
+        with self.assertRaises(ValueError):
+            pilot(self.b)
+        self.orders[0]["fee_atoms"] = str(MAX_MONETARY_FEE + 1)
+        self.b["opening_atoms"]["SampleA"] = str(REWARD)
+        self.assertEqual(pilot(self.b)[0]["cycles"][0]["fees_atoms"], str(MAX_MONETARY_FEE + 9))
 
     def test_multiple_complete_consecutive_cycles(self):
         with self.assertRaises(ValueError):
@@ -266,7 +349,7 @@ class Parallel(unittest.TestCase):
     def test_alternative_offline_benefit_with_evidence_required(self):
         for cycle in self.b["cycles"]:
             for o in cycle["orders"]:
-                o.update(baseline_atoms="0", extra_offline_margin_atoms="10")
+                o.update(baseline_atoms="0", extra_offline_margin_atoms="11")
         self.assertEqual(len(pilot(self.b)[0]["routes_with_modelled_benefit"]), 3)
         self.orders[0]["extra_offline_margin_atoms"] = "101"
         with self.assertRaises(ValueError):
@@ -362,7 +445,7 @@ class Attestation(unittest.TestCase):
         self.assertEqual(self.execute("plan", "--policy-out", self.output)[0], 1)
         self.assertFalse(self.output.exists())
 
-    def test_no_export_with_infeasible_two_payment_budget(self):
+    def test_no_export_above_protocol_minimum_fee_ceiling(self):
         p = self.make_plan()
         p["max_fee_atoms"] = str(CAP)
         p["floor_units_per_rld"] = "10000"

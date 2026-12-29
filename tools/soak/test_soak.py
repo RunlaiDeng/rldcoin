@@ -57,7 +57,7 @@ class SoakTests(unittest.TestCase):
 
     def test_research_descriptor_and_three_pinned_domains(self):
         prof = dict(source_digest=PLAN["source_digest"], proof_profile={"native_image": A})
-        info = dict(currency=PLAN["currency"], cap_RLD="21000000", initial_allocation_RLD="0",
+        info = dict(currency=PLAN["currency"], cap_RLD="4096000000", initial_allocation_RLD="0",
                     proof=prof["proof_profile"], network="research")
         domains = [f"{key}={port}" for key, port in PORTS.items()]
 
@@ -71,7 +71,7 @@ class SoakTests(unittest.TestCase):
 
         self.assertEqual(make(info), PLAN)
         for key, wrong in (("network", "monetary"), ("currency", A), ("proof", {}),
-                           ("initial_allocation_RLD", "1"), ("cap_RLD", "1")):
+                           ("initial_allocation_RLD", "1"), ("cap_RLD", "1"), ("cap_RLD", "21000000")):
             with self.assertRaises(ValueError):
                 make({**info, key: wrong})
         for pins in (domains[:2], domains[:2] + [domains[1]], domains + [domains[0]],

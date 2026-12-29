@@ -13,11 +13,16 @@ class Boundaries(unittest.TestCase):
     def test_profile_constants_track_rust(self):
         root = Path(__file__).resolve().parents[2] / "crates" / "protocol" / "src"
         source = (root / "lib.rs").read_text() + (root / "work.rs").read_text()
-        for key in ("ROOTS", "SLOTS", "REWARD", "WINDOW", "TARGET", "MAX_WEIGHT"):
+        for key in ("ROOTS", "SLOTS", "ATOMS", "WINDOW", "TARGET", "MAX_WEIGHT"):
             matched = re.search(r"const " + key + r": u\d+\s*=\s*([\d_]+);", source)
             self.assertIsNotNone(matched)
             self.assertEqual(int(matched[1]), getattr(m, key))
-        self.assertEqual(m.REWARD * m.ROOTS * m.SLOTS, 21_000_000 * m.ATOMS)
+        self.assertIn("pub const REWARD: u128 = ATOMS;", source)
+        self.assertIn("pub const CAP: u128 = ROOTS as u128 * SLOTS as u128 * REWARD;", source)
+        self.assertEqual(m.REWARD, m.ATOMS)
+        self.assertEqual(m.CAP, m.REWARD * m.ROOTS * m.SLOTS)
+        self.assertEqual(m.CAP, 4_096_000_000 * m.ATOMS)
+        self.assertLess(m.CAP, 2**128)
 
     def test_first_and_last_slot(self):
         self.assertEqual(m.opened_by(m.START - 1), 0)
@@ -29,7 +34,16 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(m.opened_by(end - 1), m.TOTAL - 1)
         self.assertEqual(m.opened_by(end), m.TOTAL)
         self.assertEqual(m.opened_by(m.LIMIT), m.TOTAL)
-        self.assertEqual(m.money(m.TOTAL)["rld"], "21000000")
+        self.assertEqual(m.money(m.TOTAL)["rld"], "4096000000")
+
+    def test_unissued_slots_do_not_credit_balances(self):
+        self.assertEqual(m.schedule()["genesis_issuance"], m.money(0))
+        self.assertEqual(m.schedule()["global_budget"], m.money(m.TOTAL))
+        self.assertEqual(m.supply(1, 0)["issued"]["rld"], "0")
+        self.assertEqual(m.supply(m.TOTAL, 0)["open_unused"], m.money(m.TOTAL))
+        for opened, issued in ((0, 1), (m.TOTAL + 1, 1), (1, -1), (1, True), (1.0, 0)):
+            with self.assertRaises(ValueError):
+                m.supply(opened, issued)
 
     def test_boundaries_reject_invalid_positions(self):
         for r,s,t in ((4096,0,0), (0,1000000,0), (-1,0,0), (0,-1,0), (1,0,m.LIMIT)):
@@ -44,7 +58,7 @@ class Boundaries(unittest.TestCase):
     def test_exact_horizons(self):
         results = m.schedule()["exclusive_horizons"]
         self.assertEqual([r["rld"] for r in results],
-                         ["161683.59375", "1616835.9375", "6467343.75", "16168359.375", "21000000"])
+                         ["31536000", "315360000", "1261440000", "3153600000", "4096000000"])
         for row in results:
             self.assertEqual(int(row["atoms"]), min(m.TOTAL, row["years"] * m.YEAR) * m.REWARD)
             self.assertEqual(row["slots_at_anniversary_inclusive"], min(m.TOTAL, row["slots"]+1))
@@ -105,6 +119,10 @@ class ScenarioRegressions(unittest.TestCase):
         for row in self.scenarios.values():
             count = row["issued"]["slots"]
             self.assertEqual(count + row["end_backlog"], 100_000)
+            self.assertEqual(row["open_unused"], m.money(100_000 - count))
+            self.assertEqual(row["unopened"], m.money(m.TOTAL - 100_000))
+            self.assertEqual(sum(int(row[key]["atoms"]) for key in
+                                 ("issued", "open_unused", "unopened")), m.CAP)
             self.assertEqual(sum(row["by_domain"]), count)
             self.assertEqual(int(row["issued"]["atoms"]), count * m.REWARD)
 

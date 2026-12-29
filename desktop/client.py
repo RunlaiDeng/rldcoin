@@ -17,6 +17,9 @@ from urllib.parse import urlsplit
 CLI_NAME = 'rld.exe' if os.name == 'nt' else 'rld'
 PROFILE_FILES = {'research.json', 'node.pem', 'currency.json'}
 ATOMS = 10**24
+ROOTS, SLOTS = 4096, 1_000_000
+REWARD_ATOMIC = ATOMS
+CAP_ATOMIC = ROOTS * SLOTS * REWARD_ATOMIC
 HEXDIGEST = r'[0-9a-f]{64}'
 MAX_THREADS = min(64, os.cpu_count() or 1)
 
@@ -175,8 +178,9 @@ class Checkpoint:
         require(obj.get('currency') == currency and type(height) is int
                 and 0 <= height < 2**64 and obj.get('prepared_escrow_excluded') is True
                 and isinstance(obj.get('outputs'), list) and isinstance(amount, str)
-                and re.fullmatch(r'0|[1-9][0-9]{0,31}', amount)
-                and int(amount) <= 21_000_000 * ATOMS, note)
+                and len(amount) <= len(str(CAP_ATOMIC))
+                and re.fullmatch(r'0|[1-9][0-9]*', amount)
+                and int(amount) <= CAP_ATOMIC, note)
         result = cls(height, int(amount), domain)
         require(previous is None or result == previous or
                 (result.domain == previous.domain and result.height > previous.height),
@@ -203,6 +207,16 @@ class Bundle:
             require(path.is_file() and not path.is_symlink() and sha256(path) == expected)
         if len(sealed_files) == 1:
             raise MissingProfile('此版本未附测试网络配置，挖矿和钱包均未启用。')
+        # A previously sealed CLI and descriptor can agree on a retired supply.
+        # Check the package denomination before opening or creating a wallet.
+        descriptor = parse_object((root / 'currency.json').read_bytes())
+        require(descriptor.get('network') == 'research'
+                and type(descriptor.get('roots')) is int and descriptor['roots'] == ROOTS
+                and type(descriptor.get('slots')) is int and descriptor['slots'] == SLOTS
+                and descriptor.get('atoms') == str(ATOMS)
+                and descriptor.get('reward') == str(REWARD_ATOMIC)
+                and descriptor.get('cap') == str(CAP_ATOMIC),
+                '发行参数与 v4 测试版不匹配，已禁止挖矿。')
         manifest = parse_object((root / 'research.json').read_bytes())
         require(set(manifest) == {'node', 'currency', 'domain', 'tls_pin'} and
                 all(isinstance(v, str) for v in manifest.values()))

@@ -877,13 +877,16 @@ async fn outstanding_slow_worker_does_not_hold_up_an_already_finished_worker() {
 }
 
 #[test]
-fn monetary_fees_cover_two_positive_payments_and_deny_the_fixture_default() {
+fn monetary_policy_bounds_the_combined_minima_and_rejects_research_defaults() {
     let (mut c, cfg, _, _) = fixture_frontier();
     let mut fees = cfg.fee_policy;
     fees.validate_for(&c).unwrap();
     c.network = "monetary".into();
     assert!(fees.validate_for(&c).is_err());
-    fees.minimum_service = Amount(rld_protocol::REWARD / 2 - 3);
+    fees.minimum_service = Amount(2);
+    fees.validate_for(&c).unwrap();
+    assert_eq!(rld_protocol::MAX_MONETARY_FEE * 1_000, c.reward.0);
+    fees.minimum_service = Amount(rld_protocol::MAX_MONETARY_FEE - 2);
     fees.validate_for(&c).unwrap();
     fees.minimum_service.0 += 1;
     assert!(fees.validate_for(&c).is_err());

@@ -109,6 +109,19 @@ separate ephemeral transport keys and a local TLS observer. Its
 payments at an explicit domain, height and checkpoint. It verifies the receipt
 and current state before constructing the draft. Keep signing separate.
 
+## Denomination and payment costs
+
+The Earth v4 descriptor fixes the reward at 1 RLD per consumed slot and
+the cap at 4,096,000,000 RLD. Run `rld currency inspect --input currency.json`
+and check the authenticated currency ID, network, program identities,
+`cap_RLD`, `reward_RLD`, `unique_slots` and zero initial allocation. A v3 wallet
+balance, voucher, fee approval or test receipt cannot be carried forward.
+Each monetary fee policy requires all three components to be positive.
+Their combined minimum must be above three atoms and at most 0.001 RLD.
+Check the actual debit before signing. Multiple policies, additional services
+and higher voluntary fees can increase it. Review costs under low volume,
+cash shortfalls and no conversion using the [operator model](operations/ECONOMICS.zh-CN.md).
+
 ## Ordinary mining
 
 For a source-built client, `rld --version` identifies the package version,
@@ -157,7 +170,7 @@ Workers rotate through the available
 frontiers in fresh node replies, even with a single worker. Disappearing
 frontiers are not reused. With current nodes the miner sizes each read-only
 work page to its worker count and follows the server continuation. An unpaged
-reply must still use the v3 tuple. Earlier network formats are incompatible. A matching queue acknowledgement
+reply must still use the v4 tuple. Earlier network formats are incompatible. A matching queue acknowledgement
 is not an earned reward: certified native inclusion consumes the slot and
 creates the fixed reward.
 A missing or inconsistent submission reply leaves the outcome unconfirmed;
@@ -165,12 +178,12 @@ the miner does not automatically resend that signed submission.
 Competing or stale frontiers can lose. CPU eligibility does not promise profit,
 a fair per-person share or ASIC resistance. Mining does not require an RLD fee.
 
-The v3 `GET /v1/work` tuple is (currency, configuration, covers, tasks,
+The v4 `GET /v1/work` tuple is (currency, configuration, covers, tasks,
 MintPace). Each page includes a consistent challenge and difficulty window.
 The server omits unopened slots. The client checks the timestamps against
 its own clock. A desktop parent may supply `--password-stdin --stop-on-stdin-eof`
 to send one password line and terminate mining on pipe closure. The default
-CLI password input still reads to EOF. See the [v3 rules](operations/EARTH_V3.zh-CN.md). For a bounded page, request
+CLI password input still reads to EOF. See the [v4 rules](operations/EARTH_V4.zh-CN.md). For a bounded page, request
 `?limit=1` through `?limit=256`; a node with `rld-work-page: 1` sends its
 optional `rld-work-next` value to use verbatim as the next `after` parameter.
 Each page is a fresh node view, not a certified snapshot shared across requests.

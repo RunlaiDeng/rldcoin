@@ -100,6 +100,23 @@ class PrivateWorkspace(unittest.TestCase):
                 lab.validate_currency({'network': 'research'})
             cli.assert_not_called()
 
+    def test_previous_or_inconsistent_supply_is_refused_before_cli(self):
+        self.work.mkdir(mode=0o700)
+        genesis.save(self.work / 'config.json', {})
+        lab = genesis.Lab(self.bin, self.work)
+        current = dict(network='research', roots=4096, slots=1_000_000,
+                       cap=str(4_096_000_000 * 10**24), atoms=str(10**24), reward=str(10**24))
+        for change in (dict(cap=str(21_000_000 * 10**24), reward='5126953125000000000000'),
+                       dict(cap='1'), dict(atoms='1'), dict(reward='1'),
+                       dict(roots=1), dict(slots=999_999)):
+            path = self.work / 'currency.json'
+            genesis.save(path, {**current, **change})
+            with self.subTest(change=change), patch.object(lab, 'cli') as cli:
+                with self.assertRaisesRegex(genesis.Failure, 'v4 supply'):
+                    lab.validate_currency({'network': 'research'})
+                cli.assert_not_called()
+            path.unlink()
+
     def test_no_external_prover_settings_inherited(self):
         with patch.dict(os.environ, {'RISC0_PROVER': 'remote', 'RISC0_DEV_MODE': '1',
                                      'BONSAI_API_KEY': 'not-a-key'}):

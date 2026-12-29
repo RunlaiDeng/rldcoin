@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 type Atoms = u128;
 const ATOMS: Atoms = 1_000_000_000_000_000_000_000_000;
-const CAP: Atoms = 21_000_000 * ATOMS;
+const CAP: Atoms = 4_096_000_000 * ATOMS;
 const SEED: u64 = 0x7a63_b007_2026_1219;
 const SCENARIOS: usize = 12;
 const RANDOM_STEPS_PER_SCENARIO: usize = 15_000;

@@ -7,11 +7,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from issuance import MAX_MONETARY_FEE, REWARD, monetary_terms
 from pilot import pilot
 from records import ATOMS, CAP, amount, authenticate, count, fields, hex64, parse, read_bytes, require, token
 
-REWARD = 5_126_953_125_000_000_000_000
-MAX_MONETARY_FEE = (REWARD - 1) // 2
 OWNERS = ("service_owner", "archive_owner", "archive_custodians")
 ROLES = ("service", "work_author", "archive")
 COSTS = (*ROLES, "archive_cash")
@@ -38,13 +37,14 @@ def ceil_div(a, b):
 
 
 def plan(p, candidate=None):
-    required = {"format", "mode", "domain", "cost_unit", "period_days", "base_payments",
+    required = {"format", "mode", "domain", "monetary_terms", "cost_unit", "period_days", "base_payments",
                 "low_payments", "units_per_rld", "floor_units_per_rld", "costs", "startup",
                 "legacy_reserve", "owners", "max_fee_atoms", "cost_evidence", "authority_evidence"}
     if isinstance(p, dict) and "archive_settlement" in p:
         required.add("archive_settlement")
     fields(p, required, "plan")
-    require(p["format"] == "rld-cost-plan-v1", "wrong cost format")
+    require(p["format"] == "rld-cost-plan-v2", "wrong cost format")
+    require(p["monetary_terms"] == monetary_terms(), "plan monetary profile mismatch")
     token(p["domain"], "domain")
     token(p["cost_unit"], "cost unit")
     count(p["period_days"], "period days", 1)
@@ -114,6 +114,11 @@ def plan(p, candidate=None):
     total = sum(fees.values())
     require(total < CAP, "fee leaves no room for a positive principal")
 
+    # Fixed + linear costs. Only the service recipient can pay current invoices.
+    # Keep the per-payment contribution as a rational until the final division.
+    service_fixed = budget(0)["service"]
+    service_variable = budget(1)["service"] - service_fixed
+
     def scenario(n, value):
         required = budget(n)
         rows = {}
@@ -126,6 +131,18 @@ def plan(p, candidate=None):
                           "coverage_bps": str(units * 10000 // required[role]) if required[role] else None,
                           "shortfall_units": str(max(0, required[role] - units))}
         require(sum(int(r["fees_atoms"]) for r in rows.values()) == n * total, "fee imbalance")
+        margin = fees["service"] * value - service_variable * ATOMS
+        if margin > 0:
+            threshold = max(1, ceil_div(service_fixed * ATOMS, margin))
+        elif margin == 0 and service_fixed == 0:
+            threshold = 1
+        else:
+            threshold = None
+        rows["service"].update({
+            "break_even_payments": str(threshold) if threshold is not None else None,
+            "break_even_units_per_rld": str(ceil_div(required["service"] * ATOMS,
+                                                    n * fees["service"])),
+        })
         return {"payments": n, "units_per_rld": str(value), "fees_atoms": str(n * total),
                 "service_cash": rows["service"], "prior_author_pool": rows["work_author"],
                 "new_archive_locked": rows["archive"],
@@ -137,14 +154,14 @@ def plan(p, candidate=None):
                 "archive_exceeds_lifetime_cap": locked + n * fees["archive"] > CAP}
 
     scenarios = {"base": scenario(base, price), "low_volume_and_price": scenario(low, floor),
-                 "no_exchange": scenario(base, 0)}
+                 "low_volume_half_floor": scenario(low, floor // 2), "no_exchange": scenario(base, 0)}
     flags = []
     if path == "unpriced":
         flags.append("ARCHIVE_SETTLEMENT_UNPRICED")
     if total <= 3:
         flags.append("RESEARCH_ONLY_THREE_ATOM_MINIMUM")
     if total > MAX_MONETARY_FEE:
-        flags.append("ONE_REWARD_CANNOT_FUND_TWO_PAYMENTS")
+        flags.append("MINIMA_EXCEED_MONETARY_FEE_CEILING")
     if needed > cash:
         flags.append("STARTUP_CASH_SHORTFALL")
     if total > limit:
@@ -163,6 +180,8 @@ def plan(p, candidate=None):
         "startup": startup, "scenarios": scenarios, "total_fee_atoms": str(total),
         "max_fee_atoms": str(limit), "legacy_locked_atoms": str(locked),
         "monetary_max_fee_atoms": str(MAX_MONETARY_FEE),
+        "monetary_terms": monetary_terms(),
+        "minimum_fee_sets_per_reward": str(REWARD // total),
         "example_two_payments_atoms": {
             "reward": str(REWARD), "first_recipient": str(total + 1),
             "first_change": str(REWARD - 2 * total - 1), "second_recipient": "1",

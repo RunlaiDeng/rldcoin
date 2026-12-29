@@ -23,11 +23,10 @@ import time
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import network
-from genesis import (ROOT, Failure, Lab, digest, identifier, key_args, load,
+from genesis import (ATOMS, ROOT, Failure, Lab, digest, identifier, key_args, load,
                      private_file, require, save)
 
-VALUES = (5_126_953_125_000_000_000_000, 3_000_000_000_000_000_000_000,
-          2_000_000_000_000_000_000_000)
+VALUES = (ATOMS, 6 * ATOMS // 10, 4 * ATOMS // 10)
 KINDS = ('service', 'work_author', 'archive')
 ROLES = ('validator', 'observer')
 CAPTURE = ROOT / 'tools/settlement/capture.py'
@@ -56,7 +55,7 @@ def allocation(public, cover, amount):
 
 def prices(policy):
     fees = [policy['minimum_' + name] for name in KINDS]
-    require(all(isinstance(n, str) and re.fullmatch('[1-9][0-9]{0,21}', n) for n in fees)
+    require(all(isinstance(n, str) and re.fullmatch('[1-9][0-9]{0,23}', n) for n in fees)
             and all(a > b + sum(map(int, fees)) for a, b in zip(VALUES, VALUES[1:])),
             'Fee policy leaves insufficient funds for the planned transfers and change')
     return fees

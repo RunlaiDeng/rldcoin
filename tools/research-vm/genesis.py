@@ -26,6 +26,9 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / 'spec/EXECUTABLE_PROFILE.json'
 MIB = 1024 * 1024
+ATOMS = 10**24
+ROOTS, SLOTS = 4096, 1_000_000
+CAP_RLD = ROOTS * SLOTS
 
 
 class Failure(Exception):
@@ -190,10 +193,15 @@ class Lab:
         cfg = load(self.work / 'config.json')
         require(record['network'] == currency['network'] == 'research',
                 'Only disposable research networks are supported')
+        require(type(currency.get('roots')) is int and currency['roots'] == ROOTS
+                and type(currency.get('slots')) is int and currency['slots'] == SLOTS
+                and currency.get('cap') == str(CAP_RLD * ATOMS)
+                and currency.get('atoms') == currency.get('reward') == str(ATOMS),
+                'Expected the v4 supply and one RLD per certified Mint')
         inspected = json.loads(self.cli('currency', 'inspect', '--input', 'currency.json'))
         keys = [identifier(key) for key in record['validator_keys']]
         require(inspected['network'] == 'research' and inspected['initial_allocation_RLD'] == '0'
-                and inspected['cap_RLD'] == '21000000'
+                and inspected['cap_RLD'] == str(CAP_RLD)
                 and inspected['currency'] == cfg['currency'] == identifier(record['currency'])
                 and cfg['domain'] == currency['bootstrap'] == identifier(record['domain'])
                 and len(keys) == len(set(keys)) == record['validators']

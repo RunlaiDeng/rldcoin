@@ -2,27 +2,27 @@
   "format": "RLD-EXECUTABLE-PROFILE-2",
   "guest_artifacts": {
     "controller": {
-      "program_bytes": 1272356,
-      "program_sha256": "fe3a0976efe340bf8f7a40bc14cb677cfb7f5786d2deaf11c7f4d47c8e2de936",
-      "user_bytes": 1239932,
-      "user_sha256": "5007869a6550a529e0f6f7ff5faaf142d9f0f592484e9871ea1284f6bacf565b"
+      "program_bytes": 1272252,
+      "program_sha256": "95fdb97a0eb2ef857ae65d4c9ce175bf3d451441cb148bba960ab5a3d85646e3",
+      "user_bytes": 1239828,
+      "user_sha256": "413705f04b191d66a8689e172cf6a87424fc76fb2989060aed76efac8ef772a6"
     },
     "kernel_sha256": "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921",
     "native": {
-      "program_bytes": 3489504,
-      "program_sha256": "a9489231dff739d5c332ef44e4c46cae6df3cd233339c7ab070c18015984f261",
-      "user_bytes": 3457080,
-      "user_sha256": "3ac537f3a07083d7e3065ed924321bdc1f3e5205a637cfee9482d182096b105d"
+      "program_bytes": 3493500,
+      "program_sha256": "f346d00a1907d4d8a71f0321c1e82bfa891205ba7a1760b58ebd5108e29f9d65",
+      "user_bytes": 3461076,
+      "user_sha256": "391bf254e8ca74b0feaf1c184047caf14dd577d312056acda632e71fd9f72186"
     }
   },
   "proof_profile": {
     "backend": "risc0-zkvm-3.0.6-succinct",
     "control_root": "a54dc85ac99f851c92d7c96d7318af41dbe7c0194edfcc37eb4d422a998c1f56",
-    "controller_image": "34eb36248dcced49808597c3d41c6a74cf40ef94ae4fb2d75a99b3454a154220",
-    "native_image": "a61a557669a041ae373615a43f1840ebd052b7ea82e209d7dc65acb250437864",
+    "controller_image": "f9af9979d0b634e604b8ba8d1510f558870a8e561acb9702647cbdf79b074903",
+    "native_image": "d933a7772a7c71e25611ee0bec329d3ac7750909d3a1ec5f380c35fddc85cb13",
     "verifier_parameters": "ece5e9b8ae2cd6ea6b1827b464ff0348f9a7f4decd269c0087fdfd75098da013"
   },
-  "source_digest": "c30f6d01217e7be45398932731d810d16df0d711fb4e4f770cb53e08f490381f",
+  "source_digest": "e4c3997e44c339c443eb11ffc3aad38bebde5510055488da8219c42c74ffd13b",
   "source_files": [
     {
       "path": "Cargo.lock",
@@ -58,7 +58,7 @@
     },
     {
       "path": "crates/protocol/src/lib.rs",
-      "sha256": "25f6b5ffa83227aaede3aea10a35fc4afb9e5a5accf2701a79ed3213a464aac4"
+      "sha256": "aa8597f51d67495a03171fcf5ff5558db1a9391f1b4f35610bdf3e019e77431d"
     },
     {
       "path": "crates/protocol/src/merkle.rs",
@@ -82,7 +82,7 @@
     },
     {
       "path": "crates/protocol/src/model.rs",
-      "sha256": "ec5bb16319d64b6e5c3210c8f69ffa2780d6004f771af344667e396280ed3e6b"
+      "sha256": "c1ebf243d6683763af836c264f2947c09ac29ed3781d758ba70a8bb08efa30e3"
     },
     {
       "path": "crates/protocol/src/mutable.rs",
@@ -106,11 +106,11 @@
     },
     {
       "path": "crates/protocol/src/proof.rs",
-      "sha256": "430d3a4956649b4c047c4045f909a71bd50dbf9bd7dc08217c9b4ddb02a7a139"
+      "sha256": "66d65e31da0c8f39f42bb8ae0f926ce5440eb91f5fd141df13a71e4aa2e4a046"
     },
     {
       "path": "crates/protocol/src/state.rs",
-      "sha256": "a4efb640b0fc68ea6bfbf7d065a826fb965a78f7989e347b33f5b964e72ff43f"
+      "sha256": "ce017428953c86bac3163f9f7a2ae0a41efd0bb7d31ecac46652cc1311aaa78e"
     },
     {
       "path": "crates/protocol/src/state/wire.rs",

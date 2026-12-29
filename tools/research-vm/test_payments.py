@@ -34,7 +34,7 @@ def plan(height):
     ops = [token(i) for i in range(2, 2 + height)]
     return dict(BINDINGS, parties=PARTIES, operations=ops, fees=['2', '3', '5'],
                 outputs=[p.output_id(token(1), op) for op in ops],
-                payments=['3000000000000000000000', '2000000000000000000000'])
+                payments=[str(6 * 10**23), str(4 * 10**23)])
 
 
 def draft():
@@ -44,8 +44,8 @@ def draft():
     fees[1]['mint'] = dict(record=dict(event=token(2), owner=p.owner(PARTIES[0])))
     fees[2]['reserve'] = dict(horizon=1, owner=p.owner(token(23)), beneficiary=token(6),
                               balance=fees[2]['payout']['components'], custodians=p.owner(token(21)))
-    outputs = [p.allocation(PARTIES[1], COVER, 3 * 10**21),
-               p.allocation(PARTIES[0], COVER, 2_126_953_124_999_999_999_990)]
+    outputs = [p.allocation(PARTIES[1], COVER, 6 * 10**23),
+               p.allocation(PARTIES[0], COVER, 4 * 10**23 - 10)]
     transfer = dict(inputs=plan(1)['outputs'], lifts=[], outputs=outputs, fees=fees)
     return dict(currency=token(1), home=token(6), nonce=token(19), authorizations=[],
                 covers=[], command=dict(LocalTransfer=transfer))
@@ -69,11 +69,13 @@ class Accounting(unittest.TestCase):
             self.assertEqual(p.request_for(plan(h), h, COVER), {
                 'kind': 'local_payment', 'cover': COVER, 'inputs': [plan(h)['outputs'][-1]],
                 'recipient': p.owner(PARTIES[h]), 'change': p.owner(PARTIES[h - 1]),
-                'amount': str((4 - h) * 10**21),
+                'amount': str((8 - 2*h) * 10**23),
                 'fees': {'service': '2', 'work_author': '3', 'archive': '5',
                          'mint_event': token(2), 'archive_horizon': 1}})
         self.assertEqual(p.prices(POLICY), ['2', '3', '5'])
-        for minimum in ('0', 1, '01', str(10**21)):
+        self.assertEqual(p.prices(dict(POLICY, minimum_archive=str(2 * 10**23 - 6)))[2],
+                         str(2 * 10**23 - 6))
+        for minimum in ('0', 1, '01', str(2 * 10**23 - 5)):
             with self.assertRaises(Failure):
                 p.prices(dict(POLICY, minimum_archive=minimum))
 
@@ -95,11 +97,11 @@ class Accounting(unittest.TestCase):
                 p.check_draft(op, plan(1), 1, COVER, POLICY)
 
     def test_every_balance_and_unspent_id(self):
-        change = (3, 1, 2_126_953_124_999_999_999_990)
+        change = (3, 1, 4 * 10**23 - 10)
         for height, rows in enumerate([
-                [[(2, 0, 5_126_953_125_000_000_000_000)], [], []],
-                [[(3, 3, 3), change], [(3, 0, 3 * 10**21)], []],
-                [[change, (3, 3, 3), (4, 3, 3)], [(4, 1, 10**21 - 10)], [(4, 0, 2 * 10**21)]]], 1):
+                [[(2, 0, 10**24)], [], []],
+                [[(3, 3, 3), change], [(3, 0, 6 * 10**23)], []],
+                [[change, (3, 3, 3), (4, 3, 3)], [(4, 1, 2 * 10**23 - 10)], [(4, 0, 4 * 10**23)]]], 1):
             for party, entries in enumerate(rows):
                 row = balance(party, height, entries)
                 expected = str(sum(item[-1] for item in entries))

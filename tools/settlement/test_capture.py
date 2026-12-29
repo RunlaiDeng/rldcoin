@@ -43,6 +43,16 @@ class Capture(unittest.TestCase):
     def run_case(self, get, plan=None):
         capture.collect(encoded(plan or sample()), self.ports, self.path, get)
 
+    def test_v4_amounts_and_one_atom_margins(self):
+        plan = dict(sample(), payments=[str(6 * 10**23), str(4 * 10**23)])
+        self.assertEqual(capture.REWARD, 10**24)
+        self.assertEqual(capture.plan_from(encoded(plan)), plan)
+        exact = dict(plan, payments=[str(10**24 - 3), str(10**24 - 6)])
+        self.assertEqual(capture.plan_from(encoded(exact)), exact)
+        for payments in ([str(10**24 - 2), '1'], [str(10**24 - 3), str(10**24 - 5)]):
+            with self.assertRaisesRegex(ValueError, 'insufficient input'):
+                capture.plan_from(encoded(dict(plan, payments=payments)))
+
     def test_unverified_capture_queries_credit_then_spend_on_each_node(self):
         calls = []
 

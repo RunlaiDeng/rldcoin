@@ -2,6 +2,7 @@
 
 from datetime import date
 
+from issuance import monetary_terms
 from records import CAP, amount, count, fields, require, token
 
 COSTS = ("proof", "verification", "bandwidth", "custody", "labor", "capital", "expected_loss")
@@ -19,8 +20,9 @@ def ratio(part, total):
 
 
 def pilot(book):
-    fields(book, ("format", "mode", "domain", "opening_atoms", "cycles"), "pilot")
-    require(book["format"] == "rld-parallel-books-v1", "wrong pilot format")
+    fields(book, ("format", "mode", "domain", "monetary_terms", "opening_atoms", "cycles"), "pilot")
+    require(book["format"] == "rld-parallel-books-v2", "wrong pilot format")
+    require(book["monetary_terms"] == monetary_terms(), "pilot monetary profile mismatch")
     token(book["domain"], "domain")
     opening = book["opening_atoms"]
     require(isinstance(opening, dict) and 3 <= len(opening) <= 64, "expected 3-64 parties")
@@ -75,7 +77,9 @@ def pilot(book):
             grant = amount(o["subsidy_atoms"], "subsidy")
             require(gross <= CAP and refund + grant <= gross, "invalid net consideration")
             net = gross - refund - grant
-            fee = amount(o["fee_atoms"], "fee", 3)
+            # A v4 monetary transfer pays at least four atoms. The bound on
+            # configured minima does not limit a payer's actual voluntary fee.
+            fee = amount(o["fee_atoms"], "fee", 4)
             require(net + fee <= CAP, "oversized payment")
             fees += fee
             grants += grant
@@ -162,6 +166,6 @@ def pilot(book):
             improvements.append(list(route))
     if not improvements:
         flags.add("NO_ROUTE_COST_OR_OFFLINE_BENEFIT")
-    return ({"domain": book["domain"], "cycles": summaries, "review_flags": sorted(flags),
+    return ({"monetary_terms": monetary_terms(), "domain": book["domain"], "cycles": summaries, "review_flags": sorted(flags),
              "route_totals": route_totals, "routes_with_modelled_benefit": improvements, "adoption": "NOT_ESTABLISHED",
              "scope": "B10_PARALLEL_ACCOUNTING_ONLY"}, (*actors, "reviewer"), sources)

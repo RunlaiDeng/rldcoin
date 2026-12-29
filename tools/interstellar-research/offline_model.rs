@@ -691,7 +691,7 @@ mod tests {
     #[test]
     fn exact_atomic_units_and_boundaries() {
         assert_eq!(ATOMS_PER_RLD, 10_u128.pow(24));
-        assert_eq!(rld(21_000_000), Ok(21_000_000 * ATOMS_PER_RLD));
+        assert_eq!(rld(4_096_000_000), Ok(4_096_000_000 * ATOMS_PER_RLD));
         assert_eq!(rld(Amount::MAX), Err(Reject::Overflow));
         assert_eq!(add(Amount::MAX, 1), Err(Reject::Overflow));
         assert_eq!(sub(0, 1), Err(Reject::InsufficientFunds));

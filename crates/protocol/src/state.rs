@@ -336,6 +336,13 @@ impl State {
     }
     pub fn invariants(&self) -> Result<()> {
         self.pace.validate()?;
+        // Imported work-author records may enlarge the index without local issuance.
+        ensure!(
+            self.minted.0 <= crate::CAP
+                && self.minted.0.is_multiple_of(crate::REWARD)
+                && self.minted.0 / crate::REWARD <= u128::from(self.mints.len()),
+            "local issuance must be backed by complete slots within the lifetime cap"
+        );
         ensure!(
             self.currency == self.configuration.currency
                 && self.domain == self.configuration.domain
@@ -723,7 +730,7 @@ impl State {
         Ok(())
     }
     fn fees(&self, currency: &Currency, fees: &[Fee], policy: &FeePolicy) -> Result<()> {
-        policy.validate()?;
+        policy.validate_for(currency)?;
         ensure!(
             self.fee_policies.contains(policy, self.currency)?,
             "fee policy was never authenticated locally"
@@ -1286,8 +1293,8 @@ impl State {
                             && coupon.proof == currency.proof,
                         "family leaf identity/profile"
                     );
-                    coupon.source_fee_policy.validate()?;
-                    coupon.destination_fee_policy.validate()?;
+                    coupon.source_fee_policy.validate_for(currency)?;
+                    coupon.destination_fee_policy.validate_for(currency)?;
                     ensure!(
                         coupon.fees.minimum_service >= coupon.source_fee_policy.minimum_service
                             && coupon.fees.minimum_archive

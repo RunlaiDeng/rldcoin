@@ -149,7 +149,11 @@ def trial(bin_dir, seconds):
                   '--network', 'research', '--output', 'currency.json').decode('ascii')
         currency = json.loads((folder / 'currency.json').read_bytes())
         require(currency['network'] == 'research' and currency['encoding'] == 'RLD-CBOR-2'
-                and currency['bootstrap'] == domain, 'unexpected research descriptor')
+                and currency['bootstrap'] == domain
+                and currency['roots'] == 4096 and currency['slots'] == 1_000_000
+                and currency['atoms'] == currency['reward'] == str(10**24)
+                and currency['cap'] == str(4_096_000_000 * 10**24),
+                'expected a v4 research descriptor, one RLD per certified Mint')
         anchor = digest('synthetic initial anchor')
         sig = digest('RLD-ED25519-HEIGHT-POOL-PBFT-SUMMARY-2')
         custody = digest('synthetic custody')

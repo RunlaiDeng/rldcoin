@@ -1,5 +1,11 @@
 {
-  "format": "rld-parallel-books-v1",
+  "format": "rld-parallel-books-v2",
+  "monetary_terms": {
+    "atoms_per_rld": "1000000000000000000000000",
+    "reward_atoms": "1000000000000000000000000",
+    "cap_atoms": "4096000000000000000000000000000000",
+    "max_total_minima_atoms": "1000000000000000000000"
+  },
   "mode": "example",
   "domain": "SampleDomain",
   "opening_atoms": {
@@ -23,7 +29,7 @@
           "quote_atoms": "10",
           "refund_atoms": "0",
           "subsidy_atoms": "0",
-          "fee_atoms": "3",
+          "fee_atoms": "4",
           "cost_atoms": {
             "proof": "1",
             "verification": "1",
@@ -49,7 +55,7 @@
           "quote_atoms": "10",
           "refund_atoms": "0",
           "subsidy_atoms": "0",
-          "fee_atoms": "3",
+          "fee_atoms": "4",
           "cost_atoms": {
             "proof": "1",
             "verification": "1",
@@ -77,7 +83,7 @@
           "quote_atoms": "10",
           "refund_atoms": "0",
           "subsidy_atoms": "0",
-          "fee_atoms": "3",
+          "fee_atoms": "4",
           "cost_atoms": {
             "proof": "1",
             "verification": "1",
@@ -119,7 +125,7 @@
           "quote_atoms": "10",
           "refund_atoms": "0",
           "subsidy_atoms": "0",
-          "fee_atoms": "3",
+          "fee_atoms": "4",
           "cost_atoms": {
             "proof": "1",
             "verification": "1",
@@ -145,7 +151,7 @@
           "quote_atoms": "10",
           "refund_atoms": "0",
           "subsidy_atoms": "0",
-          "fee_atoms": "3",
+          "fee_atoms": "4",
           "cost_atoms": {
             "proof": "1",
             "verification": "1",
@@ -173,7 +179,7 @@
           "quote_atoms": "10",
           "refund_atoms": "0",
           "subsidy_atoms": "0",
-          "fee_atoms": "3",
+          "fee_atoms": "4",
           "cost_atoms": {
             "proof": "1",
             "verification": "1",
@@ -215,7 +221,7 @@
           "quote_atoms": "10",
           "refund_atoms": "0",
           "subsidy_atoms": "0",
-          "fee_atoms": "3",
+          "fee_atoms": "4",
           "cost_atoms": {
             "proof": "1",
             "verification": "1",
@@ -241,7 +247,7 @@
           "quote_atoms": "10",
           "refund_atoms": "0",
           "subsidy_atoms": "0",
-          "fee_atoms": "3",
+          "fee_atoms": "4",
           "cost_atoms": {
             "proof": "1",
             "verification": "1",
@@ -269,7 +275,7 @@
           "quote_atoms": "10",
           "refund_atoms": "0",
           "subsidy_atoms": "0",
-          "fee_atoms": "3",
+          "fee_atoms": "4",
           "cost_atoms": {
             "proof": "1",
             "verification": "1",

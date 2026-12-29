@@ -164,6 +164,12 @@ fn branch_commitment_keeps_flat_left_count_right_count_order() {
 
 #[test]
 fn checked_amounts_keep_cap_and_cbor_integer_boundaries() {
+    assert_eq!(rld_protocol::REWARD, rld_protocol::ATOMS);
+    assert_eq!(CAP, 4_096_000_000 * rld_protocol::ATOMS);
+    let full = Amount(CAP);
+    let wire = encode(&full);
+    assert_eq!(decode::<Amount>(&wire, 16).unwrap(), full);
+    assert_eq!(serde_json::to_value(full).unwrap(), CAP.to_string());
     let large = Amount(u64::MAX.into()).try_add(Amount(1)).unwrap();
     assert_eq!(encode(&large), [0xc2, 0x49, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(large.try_sub(Amount(1)).unwrap(), Amount(u64::MAX.into()));
