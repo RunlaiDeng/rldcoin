@@ -37,17 +37,40 @@ jobs:
       - name: Build separate verifier, generator and aggregator
         run: |
           cargo fmt --all
+          cargo tree --locked --offline -p rld-check > "$RUNNER_TEMP/verify-tree"
+          ! grep -E 'qp-plonky2 v|rld-inventory|risc0' "$RUNNER_TEMP/verify-tree"
           cargo build --locked --release --offline --workspace
           cargo test --locked --release --offline --workspace -- --test-threads=1
       - name: Exercise recursive proof with real FRI and independent verification
         run: |
           python3 -I -B smoke.py target/release/rld-inventory target/release/rld-check
+      - name: Create portable public sample and verify without the inventory
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --only-binary=:all: -r ../requirements.txt
+          mkdir "$RUNNER_TEMP/sample"
+          "$RUNNER_TEMP/venv/bin/python" -I -B sample.py "$RUNNER_TEMP/ids" 1024
+          bin="$PWD/target/release"
+          cd "$RUNNER_TEMP/sample"
+          "$bin/rld-inventory" key 8196 vk
+          "$bin/rld-inventory" claim ../ids claim
+          "$bin/rld-inventory" prove ../ids proof
+          rm ../ids
+          "$bin/rld-check" vk claim proof
+          wc -c vk claim proof
+          sha256sum vk claim proof | tee SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: order-only-public-vector
+          path: ${{ runner.temp }}/sample/
+          if-no-files-found: error
       - name: Package binaries
         run: |
           mkdir "$RUNNER_TEMP/bins"
-          cp target/release/{rld-inventory,rld-check} "$RUNNER_TEMP/bins/"
+          cp target/release/{rld-inventory,rld-aggregate,rld-check} "$RUNNER_TEMP/bins/"
           cd "$RUNNER_TEMP/bins"
-          sha256sum rld-inventory rld-check >SHA256SUMS
+          sha256sum rld-inventory rld-aggregate rld-check >SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: inventory-binaries
@@ -58,5 +81,5 @@ jobs:
         with:
           name: rustfmt
           path: |
-            tools/v5/recursive/src/*.rs
+            tools/v5/recursive/src/**/*.rs
             tools/v5/recursive/check/src/*.rs

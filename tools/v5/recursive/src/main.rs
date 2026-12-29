@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 use anyhow::{Result, bail, ensure};
-use rld_inventory::{LIMIT, Stream, key, prove};
+use rld_inventory::{BLOCK, LIMIT, Stream, key, prove, prove_leaf};
 use std::{
     env,
     fs::File,
@@ -9,6 +9,14 @@ use std::{
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().collect();
+    if let [_, mode, start, input, output] = args.as_slice() {
+        ensure!(mode == "leaf", "usage: rld-inventory leaf START SHARD OUT");
+        let mut buf = Vec::new();
+        File::open(input)?.take((32 * (1 + BLOCK) + 1) as u64).read_to_end(&mut buf)?;
+        let seal = prove_leaf(start.parse()?, &buf)?;
+        File::create_new(output)?.write_all(&seal)?;
+        return Ok(());
+    }
     ensure!(
         args.len() == 4,
         "usage: rld-inventory key COUNT OUT | claim STREAM OUT | prove STREAM OUT"

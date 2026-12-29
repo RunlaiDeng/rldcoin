@@ -35,3 +35,28 @@ with tempfile.TemporaryDirectory() as tmp:
         bad.write_bytes(data)
         reject(verify, key, bad, proof)
     print('Proof bytes', len(p), 'Verifier key bytes', key.stat().st_size)
+
+    # The aggregator receives independent child proof bytes, no full stream.
+    join = inventory.with_name("rld-aggregate")
+    left, right, tail = root / "left", root / "right", root / "tail"
+    domain = digest("separate workers")
+    for offset, out in ((0, left), (512, right)):
+        stream.write_bytes(domain + b"".join(ids[offset:offset+512]))
+        run([inventory, 'leaf', str(offset), stream, out], check=True)
+        stream.unlink()
+    tail.write_bytes(ids[1024])
+    reject(join, '512', left, left, root / 'unexpected', tail)
+    reject(join, '512', right, left, root / 'unexpected', tail)
+    bad.write_bytes(left.read_bytes()[:-1])
+    reject(join, '512', bad, right, root / 'unexpected', tail)
+    seal = root / "joined"
+    run([join, '512', left, right, seal, tail], check=True)
+    left.unlink()
+    right.unlink()
+    tail.unlink()
+    stream.write_bytes(domain + b"".join(ids[:1025]))
+    run([inventory, 'key', '1025', root / 'key2'], check=True)
+    run([inventory, 'claim', stream, root / 'claim2'], check=True)
+    stream.unlink()
+    run([verify, root / 'key2', root / 'claim2', seal], check=True, cwd=root)
+    reject(verify, key, claim, seal)
