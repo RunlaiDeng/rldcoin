@@ -131,6 +131,16 @@ jobs:
           cat SHA256SUMS
           tar -czf "$RUNNER_TEMP/rld-linux-x86_64.tar.gz" \
             rld rld-prover settlement EXECUTABLE_PROFILE.json host.json binding.json revision.txt SHA256SUMS
+      - name: Exercise disposable inventory preparation, TLS and lab safeguards
+        run: |
+          set -euo pipefail
+          RLD_TEST_BIN_DIR=target/release python3 -B -m unittest discover -s tools/research-vm
+          python3 -I -B tools/research-vm/genesis.py --help
+          python3 -I -B tools/research-vm/probe.py --help
+          python3 -I -B tools/research-vm/network.py --help
+          python3 -I -B tools/research-vm/payments.py --help
+          ./target/release/rld wallet remote-draft --help
+          ./target/release/rld mine --help | grep -- '--stop-after-submit'
       - name: Save the Linux test bundle without wallets or node state
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

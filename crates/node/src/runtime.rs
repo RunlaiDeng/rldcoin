@@ -1043,17 +1043,20 @@ impl Node {
         self.signers.push(signer);
         self.reconcile_custody()
     }
+    fn signer_position(&self, cfg: &Configuration) -> Option<usize> {
+        self.signers.iter().position(|v| {
+            v.binding().epoch == cfg.epoch
+                && v.binding().pool_epoch == cfg.pool_epoch
+                && cfg
+                    .validators
+                    .iter()
+                    .any(|k| k.identity == v.binding().identity)
+        })
+    }
+
     fn signer(&mut self, cfg: &Configuration) -> Result<&mut Vault> {
-        self.signers
-            .iter_mut()
-            .find(|v| {
-                v.binding().epoch == cfg.epoch
-                    && v.binding().pool_epoch == cfg.pool_epoch
-                    && cfg
-                        .validators
-                        .iter()
-                        .any(|k| k.identity == v.binding().identity)
-            })
+        self.signer_position(cfg)
+            .map(|i| &mut self.signers[i])
             .context("no current operator signing custody loaded")
     }
     fn persist(&mut self, event: Event) -> Result<Vec<Action>> {
@@ -1070,6 +1073,55 @@ impl Node {
         self.core = next;
         Ok(actions)
     }
+    // Only the active native proposer consumes a local mint queue.
+    pub(crate) fn accepts_mining(&self) -> bool {
+        let state = &self.core.state;
+        let Some(i) = self.signer_position(&state.configuration) else {
+            return false;
+        };
+        let Some(next) = state.sequence.checked_add(1) else {
+            return false;
+        };
+        let identity = self.signers[i].binding().identity;
+        let engine = self
+            .core
+            .engines
+            .iter()
+            .find(|e| e.namespace == state.domain && e.sequence == next);
+        !self.halted
+            && match engine {
+                Some(e) if e.terminal() || e.changing_to.is_some() => false,
+                Some(e) => e.primary(e.view) == identity,
+                None => state.configuration.validators[0].identity == identity,
+            }
+    }
+
+    pub(crate) fn can_follow_mining(&self) -> bool {
+        self.signers.is_empty() && !self.halted
+    }
+
+    // Check the work and payout against our replayed state without journaling
+    // an operation into a queue that cannot propose blocks.
+    pub(crate) fn validate_relay_mint(&self, op: &Operation) -> Result<()> {
+        ensure!(
+            self.can_follow_mining() && matches!(&op.command, Command::Mint(_)),
+            "observer can only forward signed mint operations"
+        );
+        check_mint_time(op, utc_seconds()?)?;
+        ensure!(
+            self.core.state.applied.get(op.id())?.is_none(),
+            "mint already applied"
+        );
+        self.core.state.execute_batch(
+            &self.core.initial.currency,
+            self.core.head,
+            &Batch {
+                operations: vec![op.clone()],
+            },
+        )?;
+        Ok(())
+    }
+
     pub fn submit(&mut self, op: Operation) -> Result<Id> {
         let id = op.id();
         if let Some(old) = self.core.state.applied.get(id)? {

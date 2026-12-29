@@ -1,0 +1,343 @@
+"""Offline shape and failure-path tests. No network, rld, prover or mining."""
+import argparse
+import copy
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import ssl
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import payments as p
+from genesis import Failure, load, save, write_new
+
+
+def token(value):
+    return bytes([value] * 32).hex()
+
+
+POLICY = dict(minimum_service='2', minimum_work_author='3', minimum_archive='5',
+              archive_custodians=p.owner(token(21)), service_owner=p.owner(token(22)),
+              archive_owner=p.owner(token(23)))
+BINDINGS = dict(currency=token(1), domain=token(6), genesis=token(7))
+COVER = token(8)
+PARTIES = [token(i) for i in range(9, 12)]
+CHECKPOINTS = [token(i) for i in range(12, 15)]
+
+
+def plan(height):
+    ops = [token(i) for i in range(2, 2 + height)]
+    return dict(BINDINGS, parties=PARTIES, operations=ops, fees=['2', '3', '5'],
+                outputs=[p.output_id(token(1), op) for op in ops],
+                payments=['3000000000000000000000', '2000000000000000000000'])
+
+
+def draft():
+    fees = [dict(kind=i, payout=p.allocation(token(recipient), COVER, amount),
+                 mint=None, reserve=None)
+            for i, (recipient, amount) in enumerate(((22, 2), (9, 3), (23, 5)))]
+    fees[1]['mint'] = dict(record=dict(event=token(2), owner=p.owner(PARTIES[0])))
+    fees[2]['reserve'] = dict(horizon=1, owner=p.owner(token(23)), beneficiary=token(6),
+                              balance=fees[2]['payout']['components'], custodians=p.owner(token(21)))
+    outputs = [p.allocation(PARTIES[1], COVER, 3 * 10**21),
+               p.allocation(PARTIES[0], COVER, 2_126_953_124_999_999_999_990)]
+    transfer = dict(inputs=plan(1)['outputs'], lifts=[], outputs=outputs, fees=fees)
+    return dict(currency=token(1), home=token(6), nonce=token(19), authorizations=[],
+                covers=[], command=dict(LocalTransfer=transfer))
+
+
+def balance(party, height, entries):
+    outputs = [dict(id=p.output_id(token(1), token(event), index), home=token(6),
+                    **p.allocation(PARTIES[party], COVER, value)) for event, index, value in entries]
+    return dict(currency=token(1), domain=token(6), height=height, outputs=outputs,
+                threshold_shared_atomic='0', quarantined_atomic='0', prepared_escrow_excluded=True,
+                spendable_atomic=str(sum(value for _, _, value in entries)))
+
+
+class Accounting(unittest.TestCase):
+    def test_canonical_output_id_and_requests(self):
+        self.assertEqual(p.output_id(token(1), token(2)),
+                         '4e03ddb81f61bbe37d462320a9c2d8565bc45f9387360119b6e67568938ef07b')
+        self.assertEqual(p.output_id(token(1), token(2), 3),
+                         'e4ba2196409e0e55dc8be349f9ddb128a434897f616fe0f2cf8f5a3cb0de68a7')
+        for h in (1, 2):
+            self.assertEqual(p.request_for(plan(h), h, COVER), {
+                'kind': 'local_payment', 'cover': COVER, 'inputs': [plan(h)['outputs'][-1]],
+                'recipient': p.owner(PARTIES[h]), 'change': p.owner(PARTIES[h - 1]),
+                'amount': str((4 - h) * 10**21),
+                'fees': {'service': '2', 'work_author': '3', 'archive': '5',
+                         'mint_event': token(2), 'archive_horizon': 1}})
+        self.assertEqual(p.prices(POLICY), ['2', '3', '5'])
+        for minimum in ('0', 1, '01', str(10**21)):
+            with self.assertRaises(Failure):
+                p.prices(dict(POLICY, minimum_archive=minimum))
+
+    def test_check_before_signing(self):
+        p.check_draft(draft(), plan(1), 1, COVER, POLICY)
+        for path, wrong in [
+                (('inputs', 0), token(15)), (('outputs', 0, 'owner'), p.owner(PARTIES[2])),
+                (('outputs', 0, 'components', 0, 'amount'), '1'),
+                (('outputs', 1, 'components', 0, 'amount'), '1'),
+                (('fees', 0, 'payout', 'owner'), p.owner(PARTIES[0])),
+                (('fees', 1, 'mint', 'record', 'event'), token(5)),
+                (('fees', 2, 'reserve', 'horizon'), 0)]:
+            op = draft()
+            target = op['command']['LocalTransfer']
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = wrong
+            with self.subTest(path=path), self.assertRaises(Failure):
+                p.check_draft(op, plan(1), 1, COVER, POLICY)
+
+    def test_every_balance_and_unspent_id(self):
+        change = (3, 1, 2_126_953_124_999_999_999_990)
+        for height, rows in enumerate([
+                [[(2, 0, 5_126_953_125_000_000_000_000)], [], []],
+                [[(3, 3, 3), change], [(3, 0, 3 * 10**21)], []],
+                [[change, (3, 3, 3), (4, 3, 3)], [(4, 1, 10**21 - 10)], [(4, 0, 2 * 10**21)]]], 1):
+            for party, entries in enumerate(rows):
+                row = balance(party, height, entries)
+                expected = str(sum(item[-1] for item in entries))
+                self.assertEqual(p.check_balance(row, plan(height), height, party, COVER), expected)
+                for key, value in [('spendable_atomic', int(expected)), ('height', 0),
+                                   ('threshold_shared_atomic', '1'), ('quarantined_atomic', '1')]:
+                    with self.assertRaises(Failure):
+                        p.check_balance(dict(row, **{key: value}), plan(height), height, party, COVER)
+                if entries:
+                    row['outputs'][0]['id'] = token(30)
+                    with self.assertRaises(Failure):
+                        p.check_balance(row, plan(height), height, party, COVER)
+
+    def test_replay_output_must_match_all_three_heights(self):
+        result = dict(scope='isolated_research_replay_only', currency=token(1), genesis=token(7),
+                      checkpoints=CHECKPOINTS, operations=plan(3)['operations'],
+                      outputs=plan(3)['outputs'], issued_atomic=str(p.VALUES[0]),
+                      payments_atomic=plan(3)['payments'], fees_per_payment_atomic=['2', '3', '5'],
+                      operator_independence_verified=False, mainnet_qualified=False)
+        p.verify_result(result, plan(3), CHECKPOINTS)
+        for field, wrong in [('outputs', result['outputs'][::-1]), ('checkpoints', CHECKPOINTS[:2]),
+                             ('issued_atomic', '0'), ('payments_atomic', ['1', '2']),
+                             ('mainnet_qualified', True)]:
+            with self.assertRaises(Failure):
+                p.verify_result(dict(result, **{field: wrong}), plan(3), CHECKPOINTS)
+
+
+class Safety(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name)
+        self.lab = Mock(work=self.work, rld=self.work / 'rld')
+
+    def test_no_ci_or_unbounded_search(self):
+        for env, limit in [({'CI': 'true'}, 30), ({}, 0), ({}, 3601)]:
+            with patch.dict(os.environ, env, clear=True), self.assertRaises(Failure):
+                p.main(['--work', str(self.work), '--bin-dir', str(self.work),
+                        '--mine-seconds', str(limit)])
+
+    def test_old_client_and_nonresearch_or_single_validator(self):
+        self.lab.cli.return_value = 'wallet sign'
+        with self.assertRaises(Failure):
+            p.check_commands(self.lab, self.work / 'settlement')
+        self.lab.cli.side_effect = ['--checkpoint --height --domain --request --currency --output '
+                                    '--tls-pin --tls-certificate', '--stop-on-stdin-eof']
+        with self.assertRaisesRegex(Failure, 'single-submission'):
+            p.check_commands(self.lab, self.work / 'settlement')
+        for network, validators in [('research', 1), ('monetary', 4)]:
+            initial = dict(BINDINGS, status='INITIALIZED', network=network,
+                           height=0, issued_RLD='0', validators=validators)
+            self.lab.resume.return_value = initial
+            save(self.work / 'initialized.json', initial)
+            with self.assertRaises(Failure):
+                p.admission(self.lab)
+            (self.work / 'initialized.json').unlink()
+        self.lab.assemble.assert_not_called()
+
+    def test_refuse_missing_receipt_or_different_genesis(self):
+        initial = dict(BINDINGS, status='INITIALIZED', network='research',
+                       height=0, issued_RLD='0', validators=4)
+        self.lab.resume.return_value = initial
+        save(self.work / 'initialized.json', initial)
+        self.lab.assemble.side_effect = FileNotFoundError()
+        with self.assertRaises(FileNotFoundError):
+            p.admission(self.lab)
+        self.lab.assemble.side_effect = lambda record, receipt, dest: save(dest, {'id': 'new'})
+        save(self.work / 'genesis.json', {'id': 'old'})
+        with self.assertRaisesRegex(Failure, 'Different genesis'):
+            p.admission(self.lab)
+
+    def test_only_distinct_pinned_loopback_endpoints(self):
+        info = dict(BINDINGS, network='research', session='session-test',
+                    replicas=['replica-2', 'replica-3', 'replica-4'])
+        session = self.work / info['session']
+        session.mkdir(0o700)
+        for i, role in enumerate((*p.ROLES, *info['replicas'])):
+            cert = session / (role + '.pem')
+            # Only test parsing and pinning in memory. No TLS server is started.
+            der = role.encode()
+            write_new(cert, ssl.DER_cert_to_PEM_cert(der).encode('ascii'))
+            info[role] = dict(node=f'https://127.0.0.1:{18443 + i}', read_port=18081 + i,
+                              tls_certificate=str(cert), tls_pin=hashlib.sha256(der).hexdigest())
+        api, ports = p.endpoints(self.work, BINDINGS, info)
+        self.assertEqual(ports, dict(validator=18081, observer=18082))
+        self.assertIn(info['observer']['tls_pin'], api['observer'])
+        for field, value in [('node', 'https://example.com:18443'), ('read_port', 18082),
+                             ('tls_pin', token(20)), ('tls_certificate', '/tmp/cert.pem')]:
+            modified = copy.deepcopy(info)
+            modified['validator'][field] = value
+            with self.assertRaises(Failure):
+                p.endpoints(self.work, BINDINGS, modified)
+
+    def test_queued_and_behind_never_advance(self):
+        statuses = {role: dict(height=1, checkpoint=CHECKPOINTS[0], journal_head=token(30 + i),
+                               queued=0, latest_execution_receipt=1) for i, role in enumerate(p.ROLES)}
+        snapshot = dict(nodes=statuses, synchronized=True)
+        self.assertEqual(p.ready(snapshot, [], token(7), 1), CHECKPOINTS[0])
+        self.assertIsNone(p.ready(snapshot, CHECKPOINTS[:1], token(7), 2))
+        with self.assertRaises(Failure):
+            p.ready(snapshot, [token(16)], token(7), 2)
+        statuses['validator']['queued'] = 1
+        with self.assertRaises(Failure):
+            p.ready(snapshot, [], token(7), 1)
+        statuses['validator']['queued'] = 0
+        statuses['observer']['latest_execution_receipt'] = None
+        self.assertIsNone(p.ready(snapshot, [], token(7), 1))
+
+    def test_eof_on_queue_or_uncertainty(self):
+        start = f'Submitting Mint: {token(2)}; outcome pending'
+        for message in [f'Node acknowledged mint queueing: {token(2)}; reward requires certified inclusion',
+                        f'Queue acknowledgement not confirmed for {token(2)}: error; check the certified outcome']:
+            script = ('import sys; sys.stdin.buffer.readline(); print(sys.argv[1],flush=True); '
+                      'sys.exit(1 if sys.stdin.buffer.read() else 0)')
+            with subprocess.Popen([sys.executable, '-I', '-c', script, start + '\n' + message],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as idle:
+                remember = Mock()
+                self.assertEqual(p.monitor(idle, b'example', 3, remember), token(2))
+                remember.assert_called_once_with(token(2))
+                self.assertTrue(idle.stdin.closed)
+        with self.assertRaises(Failure):
+            p.mint_line(b'Node acknowledged mint queueing: malformed')
+
+    def test_deadline_during_submission_retains_id(self):
+        for message, expected in [('', None),
+                                  (f'Submitting Mint: {token(2)}; outcome pending', token(2))]:
+            script = ('import sys; sys.stdin.buffer.read(); print(sys.argv[1], flush=True)')
+            with subprocess.Popen([sys.executable, '-I', '-c', script, message],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as idle:
+                remember = Mock()
+                self.assertEqual(p.monitor(idle, b'example', 0, remember), expected)
+                if expected:
+                    remember.assert_called_once_with(expected)
+                else:
+                    remember.assert_not_called()
+
+    @patch('payments.monitor')
+    @patch('payments.subprocess.Popen')
+    def test_worker_is_single_bounded_and_stoppable(self, process, monitor):
+        self.lab.env = {}
+        p.mine(self.lab, ['--node', 'https://127.0.0.1:18444'], token(6), b'example', 10, Mock())
+        args = process.call_args.args[0]
+        self.assertEqual(args[args.index('--threads') + 1], '1')
+        self.assertIn('--stop-on-stdin-eof', args)
+        self.assertIn('--stop-after-submit', args)
+        self.assertNotIn('example', args)
+        self.assertEqual(monitor.call_args.args[2], 10)
+
+    def test_unsigned_draft_binds_previous_checkpoint_and_input(self):
+        trial = object.__new__(p.Trial)
+        trial.folder, trial.plan, trial.policy = self.work, plan(1), POLICY
+        trial.state, trial.password = dict(cover=COVER), b'example'
+        trial.lab, trial.api = self.lab, dict(observer=['--node', 'https://127.0.0.1:18444'])
+        trial.remember = Mock()
+
+        def cli(*args, password=None):
+            target = Path(args[args.index('--output') + 1])
+            if args[:2] == ('wallet', 'remote-draft'):
+                self.assertIsNone(password)
+                for flag, value in [('--domain', token(6)), ('--height', '1'),
+                                    ('--checkpoint', CHECKPOINTS[0])]:
+                    self.assertEqual(args[args.index(flag) + 1], value)
+                request = load(Path(args[args.index('--request') + 1]))
+                self.assertEqual(request, p.request_for(plan(1), 1, COVER))
+                save(target, draft())
+            else:
+                self.assertEqual(args[:2], ('wallet', 'sign'))
+                self.assertEqual(password, b'example')
+                self.assertIn('payments/A.wallet', args)
+                save(target, {'test': 'signed operation placeholder'})
+            return token(3)
+
+        self.lab.cli.side_effect = cli
+        trial.draft(1, CHECKPOINTS[0])
+        self.assertEqual(self.lab.cli.call_count, 2)
+        trial.remember.assert_called_once_with(token(3), p.digest(self.work / (token(3) + '.json')))
+
+    @patch('payments.mine', return_value=None)
+    def test_timeout_checks_for_a_late_queue_before_unlock(self, mine):
+        trial = object.__new__(p.Trial)
+        trial.plan, trial.ops, trial.state = plan(0), [], dict(mining=False)
+        trial.lab, trial.api, trial.password = self.lab, dict(observer=[]), b'example'
+        trial.persist = Mock()
+        trial.wait = Mock(side_effect=[token(7), Failure('Unexpected pending operations')])
+        args = argparse.Namespace(recover_mint=None, resubmit_payment=None,
+                                  wait_seconds=1, mine_seconds=1)
+        with self.assertRaisesRegex(Failure, 'pending operations'):
+            trial.run(args)
+        self.assertEqual(trial.wait.call_count, 2)
+        self.assertTrue(trial.state['mining'])
+        with self.assertRaisesRegex(Failure, 'Interrupted miner'):
+            trial.run(args)
+        mine.assert_called_once()
+
+    def test_failure_resumes_wait_without_resending(self):
+        trial = object.__new__(p.Trial)
+        trial.folder = self.work
+        trial.path = self.work / 'progress.json'
+        trial.ops = plan(1)['operations']
+        trial.plan = plan(1)
+        trial.plan['operations'] = trial.ops
+        trial.checkpoints = CHECKPOINTS[:1]
+        trial.state = dict(plan=trial.plan, checkpoints=trial.checkpoints, cover=COVER)
+        trial.lab, trial.api = self.lab, dict(validator=[])
+        trial.lock = os.open(self.work, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, trial.lock)
+        signed = self.work / (token(3) + '.json')
+        save(signed, {'test': 'signed operation placeholder'})
+        with patch('sys.stderr', io.StringIO()):
+            trial.remember(token(3), p.digest(signed))
+        self.lab.cli.side_effect = Failure('unknown submission result')
+        with self.assertRaises(Failure):
+            trial.submit(token(3))
+        self.assertEqual(load(trial.path)['plan'], plan(2))
+        args = argparse.Namespace(recover_mint=None, resubmit_payment=None,
+                                  wait_seconds=1, mine_seconds=1)
+        trial.wait = Mock(side_effect=p.Pending('receipt pending'))
+        with patch('payments.mine') as mine, self.assertRaises(p.Pending):
+            trial.run(args)
+        mine.assert_not_called()
+        trial.wait.assert_called_once_with(2, 1)
+        signed.write_bytes(b'changed')
+        with self.assertRaisesRegex(Failure, 'Different pending'):
+            trial.submit(token(3))
+        self.lab.cli.assert_called_once()
+
+    def test_failed_replay_never_saves_verified_file(self):
+        trial = object.__new__(p.Trial)
+        trial.folder, trial.plan, trial.checkpoints = self.work, plan(3), CHECKPOINTS
+        trial.lab, trial.verifier = self.lab, self.work / 'settlement'
+        trial.ports = dict(validator=18081, observer=18082)
+        with patch('payments.run_tool', side_effect=['COLLECTED', json.dumps({'queued': True})]) as run:
+            with self.assertRaises(Failure):
+                trial.replay()
+        self.assertIn(p.CAPTURE, run.call_args_list[0].args)
+        self.assertIn(trial.verifier, run.call_args_list[1].args)
+        self.assertEqual(list(self.work.rglob('verified.json')), [])
+
+
+if __name__ == '__main__':
+    unittest.main()
