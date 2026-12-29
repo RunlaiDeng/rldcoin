@@ -1,0 +1,162 @@
+name: V5 recursive inventory experiment
+on:
+  workflow_dispatch:
+    inputs:
+      workload:
+        description: 'Choose an inventory experiment'
+        type: choice
+        options: [recursive, all-shards]
+        default: recursive
+        required: true
+  push:
+    branches: [verify/v5-recursive-inventory]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_BUILD_JOBS: '4'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CMAKE_BUILD_PARALLEL_LEVEL: '4'
+      RAYON_NUM_THREADS: '4'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch both locks and stage the verified Linux toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path methods/guest/Cargo.toml
+          compiler="$RUNNER_TEMP/guest-rust.tar.gz"
+          curl --fail --show-error --silent --location --retry 2 \
+            --connect-timeout 15 --max-time 360 --max-filesize 490849318 \
+            --proto '=https' --proto-redir '=https' --output "$compiler" \
+            https://github.com/risc0/rust/releases/download/r0.1.88.0/rust-toolchain-x86_64-unknown-linux-gnu.tar.gz
+          test "$(wc -c < "$compiler")" -eq 490849318
+          printf '%s  %s\n' 222651797ba58f0bafd959191a48d23b35b3266d9e082fc49fb4d84733064fce "$compiler" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/guest-rust"
+          tar xzf "$compiler" -C "$RUNNER_TEMP/guest-rust"
+          echo "RLD_GUEST_TOOLCHAIN=$RUNNER_TEMP/guest-rust" >> "$GITHUB_ENV"
+      - name: Check bundled 4.2.0 recursion programs
+        run: python3 -I -B tools/check-recursion.py
+      - name: Pin the external CPU prover and create an isolated workspace
+        run: |
+          set -euo pipefail
+          python3 -m pip install --only-binary=:all: -r tools/v5/requirements.txt
+          python3 -B tools/v5/zk/stage.py "$RUNNER_TEMP/lab"
+          mkdir "$RUNNER_TEMP/vm" "$RUNNER_TEMP/evidence"
+          archive="$RUNNER_TEMP/r0vm.tgz"
+          curl --fail --show-error --silent --location --retry 2 \
+            --connect-timeout 15 --max-time 180 --max-filesize 53396192 \
+            --proto '=https' --proto-redir '=https' --output "$archive" \
+            https://github.com/risc0/risc0/releases/download/v3.2.0/cargo-risczero-x86_64-unknown-linux-gnu.tgz
+          test "$(wc -c < "$archive")" -eq 53396192
+          printf '%s  %s\n' 76a7b1459ebbf5ec664f8ab4d7b8d69735eaa993ec0fa444156e581aec03dbfc "$archive" | sha256sum --check --strict
+          tar xzvf "$archive" -C "$RUNNER_TEMP/vm"
+          engine=$(find "$RUNNER_TEMP/vm" -type f -name r0vm)
+          test -x "$engine"
+          echo "RLD_V5_R0VM=$engine" >> "$GITHUB_ENV"
+          echo "V5=$RUNNER_TEMP/lab/target/debug/examples/v5" >> "$GITHUB_ENV"
+          echo "OUT=$RUNNER_TEMP/evidence" >> "$GITHUB_ENV"
+          lscpu > "$RUNNER_TEMP/evidence/cpu.txt"
+      - name: Build the guest and the independent receipt verifier
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/lab"
+          cargo build --locked --offline -p rld-prover --example v5
+          cargo test --locked --offline -p rld-protocol --lib v5_inventory::
+          "$V5" profile | tee "$OUT/profile.json"
+          cp "$V5" "$OUT/v5"
+          sha256sum "$V5" "$RLD_V5_R0VM" > "$OUT/executables.sha256"
+          cp target/debug/build/rld-methods-*/out/binding.json "$OUT/"
+      - name: Verify the archived range against the pinned laboratory profile
+        run: python3 -I -B tools/v5/zk/recheck.py --runner "$V5"
+      - name: Check the host relation and execute a 4096-key shard
+        run: |
+          set -euo pipefail
+          image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$OUT/profile.json")
+          for mode in tiny shard indexed; do
+            python3 -B tools/v5/zk/plan.py --image "$image" --mode "$mode" --out "$RUNNER_TEMP/$mode"
+            "$V5" host "$RUNNER_TEMP/$mode" | tee "$OUT/$mode.host.jsonl"
+            /usr/bin/time -v -o "$OUT/$mode.time" "$V5" measure "$RUNNER_TEMP/$mode" | tee "$OUT/$mode.execute.jsonl"
+          done
+          cp "$RUNNER_TEMP/tiny/"*.journal "$OUT/"
+          cmp "$RUNNER_TEMP/shard/shard.journal" "$RUNNER_TEMP/indexed/shard.journal"
+      - name: Save public execution data separately from proof results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v5-execution-${{ github.sha }}
+          path: ${{ runner.temp }}/evidence
+          retention-days: 7
+          if-no-files-found: error
+      - name: Execute all 32 indexed shards of one validator
+        if: github.event_name == 'push' || inputs.workload == 'all-shards'
+        run: |
+          set -euo pipefail
+          image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$OUT/profile.json")
+          python3 -B tools/v5/fixture.py "$RUNNER_TEMP/pools" --validators 1
+          plan="$RUNNER_TEMP/all-shards"
+          python3 -B tools/v5/zk/plan.py --image "$image" --mode full-indexed --out "$plan" --pools "$RUNNER_TEMP/pools"
+          /usr/bin/time -v -o "$OUT/all-shards.time" "$V5" measure "$plan" > "$OUT/all-shards.jsonl"
+          cp "$plan/roster.journal" "$OUT/all-shards.journal"
+          python3 -I -B tools/v5/zk/count.py "$OUT/all-shards.jsonl" | tee "$OUT/all-shards-summary.json"
+      - name: Check Python and Rust against matching one and four validator inventories
+        if: inputs.workload == 'recursive'
+        run: |
+          set -euo pipefail
+          image=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$OUT/profile.json")
+          python3 -B tools/v5/fixture.py "$RUNNER_TEMP/pools" --validators 4
+          for count in 1 4; do
+            plan="$RUNNER_TEMP/full-$count"
+            python3 -B tools/v5/zk/plan.py --image "$image" --mode full --pools "$RUNNER_TEMP/pools" --validators "$count" --out "$plan"
+            /usr/bin/time -v -o "$OUT/full-$count.time" "$V5" host "$plan" > "$OUT/full-$count.jsonl"
+            test "$(wc -l < "$OUT/full-$count.jsonl")" -eq $((34 * count + 1))
+            tail -1 "$OUT/full-$count.jsonl"
+            cp "$plan/roster.journal" "$OUT/full-$count.journal"
+          done
+      - name: Prove two leaves and recursively resolve both assumptions
+        if: inputs.workload == 'recursive'
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v -o "$OUT/prove.time" timeout 1200 python3 -I -B tools/v5/zk/schedule.py \
+            --runner "$V5" --engine "$RLD_V5_R0VM" --workers 2 --threads 2 --timeout 600 \
+            --plan "$RUNNER_TEMP/tiny" --receipts "$OUT/receipts" | tee "$OUT/prove.jsonl"
+          "$V5" verify "$RUNNER_TEMP/tiny" "$OUT/receipts" | tee "$OUT/verify.jsonl"
+          "$V5" verify-root "$OUT/pair.journal" "$OUT/receipts/pair.receipt" | tee "$OUT/root.json"
+          if "$V5" verify-root "$OUT/left.journal" "$OUT/receipts/pair.receipt"; then exit 1; fi
+          cp "$OUT/receipts/pair.receipt" "$RUNNER_TEMP/edited"
+          printf x >> "$RUNNER_TEMP/edited"
+          if "$V5" verify-root "$OUT/pair.journal" "$RUNNER_TEMP/edited"; then exit 1; fi
+          "$V5" prove "$RUNNER_TEMP/tiny" "$OUT/receipts" | tee "$OUT/reuse.jsonl"
+          test "$(grep -c '"status":"VERIFIED"' "$OUT/reuse.jsonl")" -eq 3
+          if RISC0_DEV_MODE=1 "$V5" verify "$RUNNER_TEMP/tiny" "$OUT/receipts"; then exit 1; fi
+          if "$V5" job "$RUNNER_TEMP/tiny" "$OUT/receipts" unknown; then exit 1; fi
+          for name in left right pair; do
+            python3 -I -B tools/v5/zk/exchange.py collect --runner "$V5" --plan "$RUNNER_TEMP/tiny" \
+              --receipts "$RUNNER_TEMP/verified" --name "$name" --candidate "$OUT/receipts/$name.receipt"
+          done
+          python3 -I -B tools/v5/zk/exchange.py pack --plan "$RUNNER_TEMP/tiny" \
+            --receipts "$RUNNER_TEMP/verified" --name pair --out "$RUNNER_TEMP/remote"
+          test ! -e "$RUNNER_TEMP/remote/plan/left.input"
+          "$V5" job "$RUNNER_TEMP/remote/plan" "$RUNNER_TEMP/verified" pair
+          git diff --exit-code HEAD -- Cargo.lock methods crates spec
+      - name: Preserve measurements and public test receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v5-inventory-${{ github.sha }}
+          path: ${{ runner.temp }}/evidence
+          retention-days: 14
+          if-no-files-found: warn
