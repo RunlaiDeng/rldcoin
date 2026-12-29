@@ -1,0 +1,66 @@
+name: Benchmark reference guest
+on:
+  push:
+    branches: ['verify/admission-meter-reference']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_BUILD_JOBS: '4'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CMAKE_BUILD_PARALLEL_LEVEL: '3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+          components: rustfmt, clippy
+      - name: Format
+        run: |
+          cargo fmt -p rld-prover
+          echo START_FORMATTED_PATCH
+          git diff -- crates/prover
+          echo END_FORMATTED_PATCH
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: rld-guest-programs-60d0d078ae621075abba5fbbdeb9cd8e7d965ad8
+          path: ${{ runner.temp }}/reviewed
+          run-id: 52476257265
+          github-token: ${{ github.token }}
+      - name: Verify the RISC Zero recursion archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          # This URL resolves the official Git LFS object from the exact revision
+          # used to publish risc0-circuit-recursion 4.0.5. The crate verifies the
+          # same SHA-256 again before it uses the archive.
+          revision=8c215e2f4ccdd935f0517bf05d90f1ae032840a9
+          sha256=744b999f0a35b3c86753311c7efb2a0054be21727095cf105af6ee7d3f4d8849
+          archive="$(mktemp -d "$RUNNER_TEMP/rld-recursion.XXXXXXXX")/recursion_zkr.zip"
+          curl --fail --show-error --silent --location --retry 2 \
+            --connect-timeout 15 --max-time 180 --max-filesize 59768781 \
+            --proto '=https' --proto-redir '=https' --output "$archive" \
+            "https://media.githubusercontent.com/media/risc0/risc0/$revision/risc0/circuit/recursion/src/recursion_zkr.zip"
+          test "$(wc -c < "$archive")" -eq 59768781
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum --check --strict
+          echo "RECURSION_SRC_PATH=$archive" >> "$GITHUB_ENV"
+      - name: Build instrumented version of the same signed-profile guest
+        run: |
+          export RLD_GUEST_ELF_DIR="$RUNNER_TEMP/reviewed"
+          cargo build --locked --release -p rld-prover
+          ./target/release/rld-prover measure-admission --help
+          python3 -I tools/pin-executable-profile.py --second "$RLD_GUEST_ELF_DIR"
+          cargo test --locked --release -p rld-prover
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cost-reader-${{ github.sha }}
+          path: target/release/rld-prover
+          if-no-files-found: error
+          retention-days: 3
