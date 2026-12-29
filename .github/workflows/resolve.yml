@@ -1,0 +1,26 @@
+name: Check accelerator dependency selection
+on:
+  push:
+    branches: ['verify/cost-lock']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Resolve the two guest dependencies
+        run: |
+          cargo fetch --manifest-path methods/guest/Cargo.toml
+          echo LOCK_START
+          git diff -- methods/guest/Cargo.lock
+          echo LOCK_END
+          sha256sum methods/guest/Cargo.lock
+          ls -1 ~/.cargo/git/db
+          cargo tree --locked --offline --target riscv32im-risc0-zkvm-elf --manifest-path methods/guest/Cargo.toml |grep -E 'dalek|bigint'
