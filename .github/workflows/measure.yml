@@ -1,7 +1,7 @@
 name: Measure candidate execution profile
 on:
   push:
-    branches: ['verify/reproducible-*']
+    branches: ['verify/reproducible-*', 'verify/rld-v4-measure']
   workflow_dispatch:
     inputs:
       verify_macos:
