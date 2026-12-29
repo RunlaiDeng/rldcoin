@@ -462,7 +462,10 @@ pub fn build(s: &State, nonce: Id, request: Request) -> Result<Operation> {
             }
         }
         Request::SettleArchive { service } => {
-            let reserve = s.services.get(service)?.context("archive reserve missing")?;
+            let reserve = s
+                .services
+                .get(service)?
+                .context("archive reserve missing")?;
             ensure!(
                 reserve.family == Id::ZERO
                     && reserve.beneficiary == s.domain

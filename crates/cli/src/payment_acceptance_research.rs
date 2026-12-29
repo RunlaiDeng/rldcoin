@@ -511,7 +511,10 @@ fn prepaid_archive_settlement_requires_both_policies_and_drains_once() -> Result
 
     let (paid, paid_header) = execute(&locked, header.id(), signed.clone())?;
     let output = hash("RLD-OUTPUT-ID", c, &(signed.id(), 0u32));
-    let credit = paid.outputs.get(output)?.context("missing archive payout")?;
+    let credit = paid
+        .outputs
+        .get(output)?
+        .context("missing archive payout")?;
     assert_eq!(credit.owner, custodian);
     assert_eq!(credit.components, reserve.balance);
     assert_eq!(paid.outputs.len(), locked.outputs.len() + 1);

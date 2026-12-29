@@ -105,7 +105,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo fetch --locked
-          if ! xcrun -sdk macosx metal -v >/dev/null 2>&1; then
+          if ! xcrun --sdk macosx metal --version >/dev/null 2>&1; then
             xcodebuild -downloadComponent MetalToolchain
           fi
           ./tools/build-macos.sh build --release --locked --offline --workspace

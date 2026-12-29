@@ -2,7 +2,7 @@ name: Desktop research candidates
 on:
   workflow_dispatch:
   push:
-    branches: [main, release/earth-readiness-v3]
+    branches: [main, 'verify/reproducible-*']
     paths: ['desktop/**', '.github/workflows/desktop.yml', 'Cargo.*', 'crates/**', 'spec/EXECUTABLE_PROFILE.json']
 permissions:
   contents: read
