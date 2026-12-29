@@ -65,6 +65,8 @@ fn version_and_help_are_available_without_files_or_network() {
     assert!(check_help.status.success());
     let check_help = String::from_utf8_lossy(&check_help.stdout);
     assert!(check_help.contains("--currency"));
+    assert!(check_help.contains("--expected-genesis"));
+    assert!(check_help.contains("--expected-initial-anchor"));
     assert!(check_help.contains("Does not contact a node"));
     assert!(!check_help.contains("--key"));
     assert!(!check_help.contains("--password-stdin"));
@@ -308,6 +310,11 @@ async fn mine_check_rejects_bad_config_without_a_success_report() {
     let mut fixture = PublicDescriptor::new();
     let loopback = "http://127.0.0.1:18443";
     for (endpoint, extra, expected) in [
+        (
+            loopback,
+            &["--genesis", "never-read-genesis.json"][..],
+            "supply --genesis",
+        ),
         (
             loopback,
             &["--threads", "65"][..],

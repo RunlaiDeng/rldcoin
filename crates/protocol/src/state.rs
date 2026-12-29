@@ -571,6 +571,10 @@ impl State {
                 && batch.operations.len() <= 64,
             "batch currency/count"
         );
+        #[cfg(not(target_os = "zkvm"))]
+        if currency.full_replay() {
+            crate::replay::check_batch(self.sequence, batch)?;
+        }
         let old = self.root()?;
         let cfg = self.configuration.id();
         let seq = self

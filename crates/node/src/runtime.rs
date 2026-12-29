@@ -226,7 +226,7 @@ fn empty_vote() -> Vote {
 impl Core {
     fn initial_state(initial: &Initial) -> Result<State> {
         ensure!(
-            initial.currency.proof == crate::executable_profile()?,
+            crate::matches_executable(&initial.currency)?,
             "currency proof programs differ from this source-bound host executable; preserve old state and use its matching release"
         );
         State::genesis(&initial.currency, &initial.genesis)
@@ -640,6 +640,31 @@ impl Core {
                     c.clone(),
                     crate::state_storage::Backings::snapshot(&self.state)?,
                 )?;
+                if self.initial.currency.full_replay() {
+                    // The history is authenticated at commit and during recovery.
+                    // Rebuild a portable transcript without trusting a relay or
+                    // requiring a separate background prover for this network.
+                    let mut steps = Vec::new();
+                    for block in self.history.range(0, h.sequence) {
+                        let block = block?;
+                        steps.push(proof::NativeStep {
+                            batch: block.batch.clone(),
+                            header: block.header.clone(),
+                            qc: block.qc.clone(),
+                        });
+                    }
+                    let proof = Certified {
+                        header: h.clone(),
+                        configuration: c.configuration.clone(),
+                        qc: c.qc.clone(),
+                        receipt: rld_protocol::replay::transcript(&self.initial.genesis, steps)?,
+                    };
+                    Verifier {
+                        currency: &self.initial.currency,
+                    }
+                    .native(&proof)?;
+                    self.proofs.insert_verified(&proof)?;
+                }
                 for op in &c.batch.operations {
                     if let Command::Reject(r) = &op.command {
                         let id = r.creation.controller.id;

@@ -1,0 +1,51 @@
+name: Check full verification host
+on:
+  push:
+    branches: ['verify/isolated-ledger-build']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_BUILD_JOBS: '4'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+          components: rustfmt, clippy
+      - name: Compare formatting
+        run: |
+          cargo fmt --all
+          echo START_FORMATTED_PATCH
+          git diff -- crates
+          echo END_FORMATTED_PATCH
+          git diff --exit-code -- crates/protocol/src
+      - name: Build full native host and independent settlement verifier
+        run: |
+          cargo build --release --locked -p rld --bin rld --example settlement
+          pack="$RUNNER_TEMP/verified"
+          mkdir "$pack"
+          install -m 0755 target/release/rld target/release/examples/settlement "$pack/"
+          cp spec/EXECUTABLE_PROFILE.json "$pack/"
+          cd "$pack"
+          ./rld profile > host.json
+          ./settlement --help > /dev/null
+          ./rld domain replay-admission --help
+          printf '%s\n' "$GITHUB_SHA" > revision.txt
+          sha256sum rld settlement EXECUTABLE_PROFILE.json host.json revision.txt > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: full-host-${{ github.sha }}
+          path: ${{ runner.temp }}/verified
+          if-no-files-found: error
+          retention-days: 7
+      - run: cargo test --release --locked --no-fail-fast -- --test-threads=2
+      - run: cargo clippy --release --locked --all-targets --no-deps -- -D warnings

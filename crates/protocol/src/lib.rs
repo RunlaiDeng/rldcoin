@@ -5,6 +5,8 @@ pub mod crypto;
 pub mod merkle;
 pub mod model;
 pub mod proof;
+#[cfg(not(target_os = "zkvm"))]
+pub mod replay;
 pub mod state;
 pub mod work;
 

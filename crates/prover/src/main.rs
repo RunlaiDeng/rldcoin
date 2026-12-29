@@ -198,7 +198,12 @@ fn prove(
     if let Some(limit) = segment_po2 {
         builder.segment_limit_po2(limit);
     }
-    builder.write(&bytes)?;
+    if image == profile().native_image {
+        builder.write(&u32::try_from(bytes.len())?)?;
+        builder.write_slice(&bytes);
+    } else {
+        builder.write(&bytes)?;
+    }
     for receipt in receipts {
         builder.add_assumption(receipt);
     }

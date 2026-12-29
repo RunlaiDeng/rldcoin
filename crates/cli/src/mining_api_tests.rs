@@ -342,6 +342,15 @@ async fn poll_with_frontiers(
     config: &Configuration,
     tasks: &[(Grant, Segment)],
 ) -> Result<MiningPoll> {
+    poll_pinned(currency, config, tasks, None).await
+}
+
+async fn poll_pinned(
+    currency: &Currency,
+    config: &Configuration,
+    tasks: &[(Grant, Segment)],
+    expected_initial_anchor: Option<Id>,
+) -> Result<MiningPoll> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let api = Api {
         node: format!("http://{}", listener.local_addr()?),
@@ -378,9 +387,13 @@ async fn poll_with_frontiers(
     });
     let reqwest = client(&api)?;
     let endpoint = format!("{}/v1/work", api.node);
+    let request = MiningWorkRequest {
+        expected_initial_anchor,
+        ..MiningWorkRequest::default()
+    };
     let result = tokio::time::timeout(
         Duration::from_secs(8),
-        poll_mining_work(&reqwest, &endpoint, currency, MiningWorkRequest::default()),
+        poll_mining_work(&reqwest, &endpoint, currency, request),
     )
     .await
     .unwrap();
@@ -389,6 +402,21 @@ async fn poll_with_frontiers(
         .unwrap()
         .unwrap();
     result
+}
+
+#[tokio::test]
+async fn pinned_work_checks_the_anchor_even_if_the_page_is_empty() {
+    let (currency, config, grant, segment) = fixture_frontier();
+    let anchor = Some(config.initial_anchor);
+    let tasks = [(grant, segment)];
+    poll_pinned(&currency, &config, &tasks, anchor)
+        .await
+        .unwrap();
+    for page in [&tasks[..], &[]] {
+        let wrong = Some(Id([91; 32]));
+        let result = poll_pinned(&currency, &config, page, wrong).await;
+        assert!(matches!(result, Err(e) if e.to_string().contains("initial anchor mismatch")));
+    }
 }
 
 #[tokio::test]
@@ -669,6 +697,7 @@ fn mining_pagination_rejects_wrong_or_repeated_continuations() {
     let request = MiningWorkRequest {
         limit: Some(1),
         after: Some(earlier),
+        expected_initial_anchor: None,
     };
     assert!(validate_work_page(std::slice::from_ref(&second), Some(Some(later)), request).is_ok());
     assert!(validate_work_page(std::slice::from_ref(&first), Some(None), request).is_err());
@@ -892,4 +921,40 @@ fn monetary_policy_bounds_the_combined_minima_and_rejects_research_defaults() {
     assert!(fees.validate_for(&c).is_err());
     fees.minimum_service = Amount(rld_protocol::CAP);
     assert!(fees.validate_for(&c).is_err());
+}
+
+#[test]
+fn full_transcripts_are_a_distinct_research_currency() {
+    let (mut currency, _, _, _) = fixture_frontier();
+    let old = currency.id();
+    currency.proof.backend = rld_protocol::replay::BACKEND.into();
+    assert_ne!(old, currency.id());
+    assert!(currency.validate().is_ok());
+    assert!(rld_node::matches_executable(&currency).unwrap());
+    let image = currency.proof.native_image;
+    let verifier = proof::Verifier { currency: &currency };
+    assert!(verifier.receipt(image, &[], &Blob(vec![])).is_err());
+    currency.proof.native_image = Id([55; 32]);
+    assert!(!rld_node::matches_executable(&currency).unwrap());
+    currency.proof.native_image = image;
+    currency.network = "monetary".into();
+    assert!(!currency.full_replay());
+    assert!(currency.validate().is_err());
+    assert!(!rld_node::matches_executable(&currency).unwrap());
+}
+
+#[test]
+fn replay_admission_rejects_empty_inventories_and_nonresearch_currency() {
+    let (mut currency, mut configuration, _, _) = fixture_frontier();
+    currency.proof.backend = rld_protocol::replay::BACKEND.into();
+    for network in ["research", "monetary"] {
+        currency.network = network.into();
+        configuration.currency = currency.id();
+        let witness = NativeInput::Admission(Box::new(AdmissionWitness {
+            currency: currency.clone(),
+            configuration: configuration.clone(),
+            inventories: vec![],
+        }));
+        assert!(rld_protocol::replay::admit(&encode(&witness)).is_err());
+    }
 }

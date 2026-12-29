@@ -5,6 +5,7 @@ use minicbor::{
     encode::Write,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+#[cfg(not(target_os = "zkvm"))]
 use sha2::{Digest, Sha256};
 use std::fmt;
 
@@ -13,7 +14,15 @@ pub struct Id(pub [u8; 32]);
 impl Id {
     pub const ZERO: Self = Self([0; 32]);
     pub fn digest(bytes: &[u8]) -> Self {
-        Self(Sha256::digest(bytes).into())
+        #[cfg(target_os = "zkvm")]
+        {
+            use risc0_zkvm::sha::{Impl, Sha256};
+            Self((*Impl::hash_bytes(bytes)).into())
+        }
+        #[cfg(not(target_os = "zkvm"))]
+        {
+            Self(Sha256::digest(bytes).into())
+        }
     }
     pub fn parse(s: &str) -> Result<Self> {
         Ok(Self(
