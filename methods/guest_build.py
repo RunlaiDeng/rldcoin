@@ -19,6 +19,14 @@ TARGET = "riscv32im-risc0-zkvm-elf"
 REGISTRY = "index.crates.io-1949cf8c6b5b557f"
 CARGO_SHA = "ff3022fcbd13b08434ea7afde9a0ef9d5b3f5c17b5fc7a40031be3ee000a6a24"
 TOOLCHAIN_SHA = "97a2ef4bf94e693d21213267a172b1e77fdae4b034024243315985f7be8f1eaf"
+# Cargo 1.98 cache names, immutable revisions and complete guest-only package sets.
+PATCHES = (
+    ("curve25519-dalek", "curve25519-dalek-8ee01a0dee562576",
+     "385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32",
+     (("curve25519-dalek", "4.1.3"), ("curve25519-dalek-derive", "0.1.1"))),
+    ("RustCrypto-crypto-bigint", "rustcrypto-crypto-bigint-f5411ce8eb834006",
+     "3ab63a6f1048833f7047d5a50532e4a4cc789384", (("crypto-bigint", "0.5.5"),)),
+)
 
 
 def digest(path):
@@ -67,16 +75,58 @@ def stage_sources():
     return source
 
 
+def stage_commit(home, cache, rev):
+    # Read objects, never Cargo's mutable checkouts, repository config or refs.
+    # The fresh shallow boundary limits traversal to the exact reviewed tree.
+    objects = (home / "git/db" / cache / "objects").resolve(strict=True)
+    dest = WORK / "cargo-home/git/db" / cache
+    dest.mkdir(parents=True)
+    env = dict(PATH="/usr/bin:/bin", LC_ALL="C", GIT_CONFIG_NOSYSTEM="1",
+               GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="", GIT_NO_REPLACE_OBJECTS="1")
+
+    def git(*args, **kwargs):
+        return subprocess.run(["git", *args], cwd=dest, check=True,
+                              env=kwargs.pop("env", env), **kwargs)
+
+    git("init", "--quiet", "--bare", "--template=", "--initial-branch=locked")
+    (dest / "shallow").write_text(rev + "\n", encoding="ascii")
+    pack = git("pack-objects", "--revs", "--stdout", "--no-reuse-delta", "--no-reuse-object",
+               env=dict(env, GIT_OBJECT_DIRECTORY=str(objects)), input=(rev + "\n").encode(),
+               stdout=subprocess.PIPE).stdout
+    git("index-pack", "--stdin", "--strict", input=pack, stdout=subprocess.DEVNULL)
+    git("update-ref", "refs/heads/locked", rev)
+    git("fsck", "--strict", "--full", "--no-reflogs")
+
+
+def stage_patches(home, packages):
+    expected = {}
+    for repo, _, rev, crates in PATCHES:
+        source = f"git+https://github.com/risc0/{repo}?rev={rev}#{rev}"
+        for name, version in crates:
+            expected[name] = (version, source)
+    pinned = set(expected)
+    for package in packages:
+        name, source = package["name"], package.get("source", "")
+        if name in pinned or source.startswith("git+"):
+            if expected.pop(name, None) != (package["version"], source):
+                raise ValueError(f"unexpected guest Git dependency: {name}")
+    if expected:
+        raise ValueError(f"missing guest Git dependencies: {sorted(expected)}")
+    for _, cache, rev, _ in PATCHES:
+        stage_commit(home, cache, rev)
+
+
 def stage_registry(source):
     home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
     registry = home / "registry"
     dest = WORK / "cargo-home/registry"
     lock = tomllib.loads((source / "methods/guest/Cargo.lock").read_text())
+    stage_patches(home, lock["package"])
     idx = Path("index") / REGISTRY
     (dest / idx).mkdir(parents=True)
     shutil.copyfile(registry / idx / "config.json", dest / idx / "config.json")
     for package in lock["package"]:
-        if "source" not in package:
+        if "source" not in package or package["source"].startswith("git+"):
             continue
         if package["source"] != "registry+https://github.com/rust-lang/crates.io-index":
             raise ValueError("unexpected guest registry")

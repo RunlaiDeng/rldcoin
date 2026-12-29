@@ -24,6 +24,13 @@ enum Command {
     Profile,
     /// Emit the build inventory, measured guest artifacts and runtime profile.
     Binding,
+    /// Execute a complete admission locally and report cycles. Never generates a receipt.
+    MeasureAdmission {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(18..=20))]
+        segment_po2: Option<u32>,
+    },
     Native(ProofFiles),
     Controller(ProofFiles),
 }
@@ -182,6 +189,77 @@ fn a_bare_receipt_name_syncs_the_current_directory() -> Result<()> {
     sync_output_parent(Path::new("./receipt.cbor"))
 }
 
+fn write_native(builder: &mut risc0_zkvm::ExecutorEnvBuilder<'_>, bytes: &[u8]) -> Result<()> {
+    builder.write(&u32::try_from(bytes.len())?)?;
+    builder.write_slice(bytes);
+    Ok(())
+}
+
+// Discard execution traces in the SDK's local executor. These statistics
+// cannot be passed to the verifier or used for ledger initialization.
+fn measure_admission(path: &Path, segment_po2: Option<u32>) -> Result<()> {
+    let bytes = load(path)?;
+    let NativeInput::Admission(witness) = decode(&bytes, 1024 * 1024 * 1024)? else {
+        anyhow::bail!("expected a complete admission witness")
+    };
+    let expected = profile();
+    ensure!(
+        witness.currency.proof == expected,
+        "admission profile mismatch"
+    );
+    let journal = proof::execute_admission(&witness)?;
+    let validators = witness.inventories.len();
+    let mut builder = ExecutorEnv::builder();
+    if let Some(limit) = segment_po2 {
+        builder.segment_limit_po2(limit);
+    }
+    write_native(&mut builder, &bytes)?;
+    let timer = std::time::Instant::now();
+    let session = risc0_zkvm::local_executor().execute(builder.build()?, rld_methods::NATIVE_ELF)?;
+    let elapsed = timer.elapsed();
+    ensure!(
+        session.exit_code == risc0_zkvm::ExitCode::Halted(0)
+            && session.journal.bytes == journal
+            && !session.segments.is_empty(),
+        "admission execution did not reproduce the host journal"
+    );
+    let mut histogram = std::collections::BTreeMap::new();
+    let mut padded = 0u64;
+    for segment in &session.segments {
+        *histogram.entry(segment.po2).or_insert(0u64) += 1;
+        let size = 1u64.checked_shl(segment.po2).context("segment size")?;
+        padded = padded.checked_add(size).context("cycle count")?;
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "status": "ADMISSION_EXECUTED_ONLY",
+            "proof_generated": false,
+            "image": expected.native_image,
+            "witness_sha256": Id::digest(&bytes),
+            "journal_sha256": Id::digest(&journal),
+            "validators": validators,
+            "inventory_keys": validators * 2 * rld_protocol::KEY_COUNT as usize,
+            "segment_limit_po2": segment_po2,
+            "segment_po2_counts": histogram,
+            "segments": session.segments.len(),
+            "user_cycles": session.cycles(),
+            "padded_cycles": padded,
+            "execution_ms": elapsed.as_millis(),
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn measurement_has_no_receipt_output_or_unbounded_segment_option() {
+    let base = ["rld-prover", "measure-admission", "--input", "in"];
+    assert!(Args::try_parse_from(base).is_ok());
+    for extra in [["--output", "out"], ["--segment-po2", "21"]] {
+        assert!(Args::try_parse_from(base.into_iter().chain(extra)).is_err());
+    }
+}
+
 fn prove(
     bytes: Vec<u8>,
     elf: &[u8],
@@ -199,8 +277,7 @@ fn prove(
         builder.segment_limit_po2(limit);
     }
     if image == profile().native_image {
-        builder.write(&u32::try_from(bytes.len())?)?;
-        builder.write_slice(&bytes);
+        write_native(&mut builder, &bytes)?;
     } else {
         builder.write(&bytes)?;
     }
@@ -228,7 +305,12 @@ fn prove(
     sync_output_parent(output)?;
     println!(
         "{}",
-        serde_json::json!({"image":image,"receipt_bytes":encoded.0.len(),"unconditional_verified":true,"output":output})
+        serde_json::json!({
+            "image":image,"receipt_bytes":encoded.0.len(),"unconditional_verified":true,"output":output,
+            "segments":result.stats.segments,"total_cycles":result.stats.total_cycles,
+            "user_cycles":result.stats.user_cycles,"paging_cycles":result.stats.paging_cycles,
+            "reserved_cycles":result.stats.reserved_cycles
+        })
     );
     Ok(())
 }
@@ -236,6 +318,7 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let expected = profile();
     match args.command {
+        Command::MeasureAdmission { input, segment_po2 } => measure_admission(&input, segment_po2)?,
         Command::Profile => println!("{}", serde_json::to_string_pretty(&expected)?),
         Command::Binding => {
             let mut binding: serde_json::Value = serde_json::from_str(rld_methods::BINDING)?;

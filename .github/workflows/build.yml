@@ -25,6 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked -p rld --example settlement
+          python3 -B tools/test_guest_staging.py
           python3 -B -m unittest discover -s tools/economics
           python3 -B -m unittest discover -s tools/settlement
           python3 -B -m unittest discover -s tools/soak

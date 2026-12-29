@@ -20,3 +20,8 @@ path = "src/bin/controller.rs"
 [profile.release]
 overflow-checks = true
 lto = "thin"
+
+# Accelerated RISC Zero 3.0 guest backends. Keep the host and ed25519-dalek unchanged.
+[patch.crates-io]
+curve25519-dalek = { git = "https://github.com/risc0/curve25519-dalek", rev = "385adda1fa3b66d9aaa8b8fcc99ddc324d33ba32" }
+crypto-bigint = { git = "https://github.com/risc0/RustCrypto-crypto-bigint", rev = "3ab63a6f1048833f7047d5a50532e4a4cc789384" }

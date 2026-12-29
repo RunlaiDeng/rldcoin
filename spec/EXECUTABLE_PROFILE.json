@@ -2,27 +2,27 @@
   "format": "RLD-EXECUTABLE-PROFILE-2",
   "guest_artifacts": {
     "controller": {
-      "program_bytes": 1255828,
-      "program_sha256": "f5e09f3898dabb8542ec4b7a01ad818698395180e6f407eeef8e1d3fba9f8a3b",
-      "user_bytes": 1223404,
-      "user_sha256": "7f384f01c8c11480ab99224497389a96bfceede8a850b0a78bb24572488f330c"
+      "program_bytes": 1253012,
+      "program_sha256": "15b4a3df20a86ca561e2b41dc7b58bca2bcd79715600adf42a1f41da7a406c1a",
+      "user_bytes": 1220588,
+      "user_sha256": "4f20cc44723a8212d4f1f5c0f4a3c10733cb98c4cb9ce2fa66bc8723eb2a8b81"
     },
     "kernel_sha256": "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921",
     "native": {
-      "program_bytes": 3442496,
-      "program_sha256": "fb6ebcaeb7688a637ec555a59d984f68df9b04b6f1f2bbbf4537ad686efaf99a",
-      "user_bytes": 3410072,
-      "user_sha256": "38a4686efcb610c5d6ad84a211c65173631da6455d0f155ffd0172e455ba91b5"
+      "program_bytes": 3440052,
+      "program_sha256": "74dc764648e640aa1371cd1fb9702cbfa492d9d6c8c66361c999d6498cd9a2c3",
+      "user_bytes": 3407628,
+      "user_sha256": "3e870a42a213909faf074e4d6a9cc3dcf95cc920f432d5e6fdbbba8464950adb"
     }
   },
   "proof_profile": {
     "backend": "risc0-zkvm-3.0.6-succinct",
     "control_root": "a54dc85ac99f851c92d7c96d7318af41dbe7c0194edfcc37eb4d422a998c1f56",
-    "controller_image": "9891e5a7bb5f1cbc8bdd79f24d8f5070fc144c7585b73b28019396b7bd94c573",
-    "native_image": "5cfd0efb9ca3b80ed420904f44adb7d7fb7baa0865df8035eb9921aaad14dda5",
+    "controller_image": "b48338e178ce020aa7c399df903fba05bce4ad93e8f50868e017246ca1dc3bac",
+    "native_image": "cfb8ed41ba28998663cffca9aa4041b2676ea8e1212a2c96252c98f0d425b282",
     "verifier_parameters": "ece5e9b8ae2cd6ea6b1827b464ff0348f9a7f4decd269c0087fdfd75098da013"
   },
-  "source_digest": "a3aa1cb219232d17c9f5d07d83cd57e1f2b41efce43dbed9f15adb45d38f772e",
+  "source_digest": "38dacd0053fdabe68050fa7da9ba41d9d6217eda192303afd866f9997aa4a00e",
   "source_files": [
     {
       "path": "Cargo.lock",
@@ -50,7 +50,7 @@
     },
     {
       "path": "crates/protocol/src/crypto.rs",
-      "sha256": "c1924d8003b9054f18ba9d16ae847969facfcce94aba9310710ce86c36194f79"
+      "sha256": "2103e78f200f21a1441ddaeeaa82c671715896774c03c775b8f287337136e99b"
     },
     {
       "path": "crates/protocol/src/incidents.rs",
@@ -150,11 +150,11 @@
     },
     {
       "path": "methods/guest/Cargo.lock",
-      "sha256": "9c4942dd1f2398e495a85b7246f21784172e2d78043613047627bf9ca1d982c8"
+      "sha256": "e222f30177734849172042cf86c0d3ca26f7da45d173b7d4de6b2851c6f4ed05"
     },
     {
       "path": "methods/guest/Cargo.toml",
-      "sha256": "e17882bbe7899ee4090ad9d7c03a67c6e55a5a5cbdd0567567951d7abc658e92"
+      "sha256": "7cb9e14a266ca27bc9fb8259b6ed3b0efbb521538adc0c4242ceaeb0862b3751"
     },
     {
       "path": "methods/guest/src/bin/controller.rs",
@@ -166,7 +166,7 @@
     },
     {
       "path": "methods/guest_build.py",
-      "sha256": "bca552407fa8e8703f46f690eb039a132796cdf72aebda157497c334c9c296e4"
+      "sha256": "b1145fff640785030073d9966936670800752006571e09034ef30428e10450db"
     },
     {
       "path": "methods/src/lib.rs",
