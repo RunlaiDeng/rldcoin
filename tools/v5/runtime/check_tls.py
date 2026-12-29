@@ -15,7 +15,9 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "research-vm"))
-from network import HOST, STATUS, check_folder, endpoint, get, load, private_file, require
+from network import HOST, STATUS, check_folder, endpoint as rsa_endpoint, get, load, private_file, require
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import certs
 
 
 def client(binary, url, *args):
@@ -33,6 +35,7 @@ def probe(binary, work):
     cert = private_file(session / "validator.pem")
     require(peer["tls_certificate"] == str(cert), "unexpected certificate path")
     # network.get validates literal loopback, certificate, hostname and pin.
+    certs.verify_leaf(cert)
     status = json.loads(get(peer, STATUS))
     url = peer["node"]
     auth = ["--tls-certificate", str(cert), "--tls-pin", peer["tls_pin"]]
@@ -44,35 +47,44 @@ def probe(binary, work):
     require(client(binary, url.replace("https:", "http:"), *auth).returncode != 0,
             "plaintext endpoint accepted")
 
-    def connect(group):
+    def connect(group, algorithms):
         return subprocess.run(["openssl", "s_client", "-brief", "-tls1_3", "-groups", group,
+                               "-sigalgs", algorithms,
                                "-connect", url.removeprefix("https://"), "-CAfile", cert,
                                "-verify_ip", HOST, "-verify_return_error"], input=b"",
                               capture_output=True, timeout=10, env={"PATH": os.defpath})
 
-    hybrid = connect("X25519MLKEM768")
+    hybrid = connect("X25519MLKEM768", "mldsa65")
     require(hybrid.returncode == 0 and b"Verification: OK" in hybrid.stderr
             and b"X25519MLKEM768" in hybrid.stderr, "hybrid exchange not observed")
-    classic = connect("X25519")
+    old_sig = connect("X25519MLKEM768", "rsa_pss_rsae_sha256")
+    require(old_sig.returncode != 0 and b"alert handshake failure" in old_sig.stderr,
+            "missing rejection of RSA-only client")
+    classic = connect("X25519", "mldsa65")
     require(classic.returncode != 0 and b"alert handshake failure" in classic.stderr,
             "missing rejection of classical-only client")
 
     with tempfile.TemporaryDirectory() as scratch:
-        reject_classical_server(binary, Path(scratch))
-    return {"key_exchange": "X25519MLKEM768", "tls": "1.3", "certificate": "RSA",
+        reject_classical_server(binary, Path(scratch), rsa=False)
+        reject_classical_server(binary, Path(scratch), rsa=True)
+    return {"key_exchange": "X25519MLKEM768", "tls": "1.3", "certificate": "ML-DSA-65",
+            "rsa_only_rejected": ["client", "server"],
             "classical_only_rejected": ["client", "server"], "wrong_pin_rejected": True}
 
 
-def reject_classical_server(binary, scratch):
-    """A separate ephemeral server offers only X25519."""
+def reject_classical_server(binary, scratch, *, rsa):
+    """Offer either a matching RSA pin with hybrid exchange or ML-DSA with X25519 only."""
     with socket.create_server((HOST, 0)) as listener:
         listener.settimeout(10)
         port = listener.getsockname()[1]
-        local = endpoint(scratch, "test", port, {"PATH": os.defpath})
+        role = "rsa" if rsa else "pq"
+        generate = rsa_endpoint if rsa else certs.endpoint
+        local = generate(scratch, role, port, {"PATH": os.defpath})
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
-        context.load_cert_chain(local["tls_certificate"], scratch / "test.key")
-        context.set_ecdh_curve("X25519")
+        context.load_cert_chain(local["tls_certificate"], scratch / (role + ".key"))
+        if not rsa:
+            context.set_ecdh_curve("X25519")
         command = [binary, "node", "status", "--node", local["node"], "--tls-certificate",
                    local["tls_certificate"], "--tls-pin", local["tls_pin"]]
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -83,7 +95,8 @@ def reject_classical_server(binary, scratch):
                     try:
                         context.wrap_socket(conn, server_side=True).close()
                     except ssl.SSLError as error:
-                        require(error.reason == "NO_SUITABLE_KEY_SHARE", "unexpected TLS error")
+                        expected = "NO_SUITABLE_SIGNATURE_ALGORITHM" if rsa else "NO_SUITABLE_KEY_SHARE"
+                        require(error.reason == expected, f"unexpected TLS error: {error.reason}")
                     else:
                         raise RuntimeError("classical-only server accepted")
                 require(child.wait(timeout=10) != 0, "CLI ignored handshake failure")

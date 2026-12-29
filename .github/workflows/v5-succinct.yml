@@ -78,6 +78,7 @@ jobs:
           python3 -I -B tools/pin-executable-profile.py --prover target/debug/rld-prover --second "$RUNNER_TEMP/second"
           cargo test --locked --offline -p rld-prover
           cargo test --locked --offline -p rld-protocol --lib pq::tests
+          cargo test --locked --offline -p rld-protocol --lib packed::tests
           cargo test --locked --offline -p rld --bin rld builder::tests::v5_
           cargo build --locked --offline -p rld --bin rld
           ./target/debug/rld profile --prover "$LAB/target/debug/rld-prover"

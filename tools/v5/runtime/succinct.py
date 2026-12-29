@@ -13,6 +13,7 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import stage
+import admission
 from stage import ROOT, replace
 
 CONTEXT = "RLD-V5-RESEARCH-SUCCINCT-MLDSA65-CBOR5"
@@ -78,6 +79,10 @@ def build_tree(out):
     prover = out / "crates/prover/src/main.rs"
     stage.section(prover, "    if image == profile().native_image {", "    drop(bytes);\n    drop(witness);",
                   "    write_native(&mut builder, &bytes)?;\n")
+    admission.apply(out, replace)
+    (out / "tools/v5").mkdir()
+    for name in ("cost_gate.py", "meter.py", "worker.py"):
+        shutil.copyfile(ROOT / "tools/v5" / name, out / "tools/v5" / name)
     # No imported Ed25519 authority and no replay fallback in this profile.
     lock = HERE / "succinct-guest.lock"
     if hashlib.sha256(lock.read_bytes()).hexdigest() != "21114408a00de8987c946a1140e4fd6f386fcb37fa0fb2d8562d3cfdcf834b2a":
