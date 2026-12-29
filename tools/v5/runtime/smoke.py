@@ -17,9 +17,15 @@ import stage
 import longrun
 
 
-def run(root, binaries, validators, long_run=False):
+def run(root, binaries, validators, long_run=False, *, native=False):
     source = root / "source"
-    digest = stage.stage(source, long_run=long_run)
+    if native:
+        sys.path.insert(0, str(HERE.parent))
+        from native.stage import stage as native_stage
+        digest = native_stage(source)
+        long_run = True
+    else:
+        digest = stage.stage(source, long_run=long_run)
     backend = longrun.BACKEND if long_run else stage.BACKEND
     vm = source / "tools/research-vm"
     work = root / "ledger"
@@ -82,10 +88,12 @@ if __name__ == "__main__":
     parser.add_argument("--bin-dir", type=Path, help="directory containing an already built V5 rld")
     parser.add_argument("--validators", type=int, choices=[1, 4], default=4)
     parser.add_argument("--long-run", action="store_true")
+    parser.add_argument("--native", action="store_true",
+                        help="stage the isolated V5 segmented host without a VM")
     args = parser.parse_args()
     if sys.platform != "linux":
         sys.exit("Linux required")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="rld-v5-") as folder:
         print(json.dumps(run(Path(folder), args.bin_dir.resolve() if args.bin_dir else None,
-                             args.validators, args.long_run), indent=2))
+                             args.validators, args.long_run, native=args.native), indent=2))

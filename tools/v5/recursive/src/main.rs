@@ -12,7 +12,9 @@ fn main() -> Result<()> {
     if let [_, mode, start, input, output] = args.as_slice() {
         ensure!(mode == "leaf", "usage: rld-inventory leaf START SHARD OUT");
         let mut buf = Vec::new();
-        File::open(input)?.take((32 * (1 + BLOCK) + 1) as u64).read_to_end(&mut buf)?;
+        File::open(input)?
+            .take((32 * (1 + BLOCK) + 1) as u64)
+            .read_to_end(&mut buf)?;
         let seal = prove_leaf(start.parse()?, &buf)?;
         File::create_new(output)?.write_all(&seal)?;
         return Ok(());

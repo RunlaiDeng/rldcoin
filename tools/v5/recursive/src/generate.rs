@@ -58,7 +58,11 @@ impl Leaf {
 // Compile the verification key in a trusted process using only the count.
 // Neither witness bytes nor the received proof enter key construction.
 fn verifier(count: usize) -> Result<Key> {
-    let (n, tail) = if count == BLOCK { (BLOCK, 0) } else { shape(count)? };
+    let (n, tail) = if count == BLOCK {
+        (BLOCK, 0)
+    } else {
+        shape(count)?
+    };
     let mut vk = Leaf::build().data.verifier_data();
     let mut size = BLOCK;
     while size < n {
@@ -71,14 +75,18 @@ fn verifier(count: usize) -> Result<Key> {
 
 pub fn key(count: usize) -> Result<Vec<u8>> {
     shape(count)?;
-    verifier(count)?.to_bytes(&DefaultGateSerializer)
+    verifier(count)?
+        .to_bytes(&DefaultGateSerializer)
         .map_err(|_| anyhow::anyhow!("key encoding"))
 }
 
 /// A worker receives just the trusted context and 512 sorted commitments.
 pub fn prove_leaf(start: usize, bytes: &[u8]) -> Result<Vec<u8>> {
     ensure!(start <= LIMIT - BLOCK && start % BLOCK == 0, "leaf start");
-    ensure!(bytes.len() == (BLOCK + 1)*32 && bytes[..32] != [0;32], "leaf length or context");
+    ensure!(
+        bytes.len() == (BLOCK + 1) * 32 && bytes[..32] != [0; 32],
+        "leaf length or context"
+    );
     let rows: Vec<_> = bytes[32..].chunks_exact(32).map(id).collect();
     let proof = Leaf::build().prove(context(&bytes[..32]), start, &rows)?;
     Ok(proof.to_bytes())
@@ -87,22 +95,37 @@ pub fn prove_leaf(start: usize, bytes: &[u8]) -> Result<Vec<u8>> {
 /// Combine independently produced subtrees. Rebuild the verifier from local
 /// circuit constants and check both seals before allocating a parent witness.
 pub fn aggregate(span: usize, left: Vec<u8>, right: Vec<u8>, tail: &[u8]) -> Result<Vec<u8>> {
-    ensure!(span.is_power_of_two() && (BLOCK..=LIMIT / 2).contains(&span), "child span");
+    ensure!(
+        span.is_power_of_two() && (BLOCK..=LIMIT / 2).contains(&span),
+        "child span"
+    );
     ensure!(matches!(tail.len(), 0 | 32 | 128), "tail length");
-    ensure!(left.len() <= 1 << 20 && right.len() <= 1 << 20, "oversized child");
+    ensure!(
+        left.len() <= 1 << 20 && right.len() <= 1 << 20,
+        "oversized child"
+    );
     let vk = verifier(span)?;
     let load = |data: Vec<u8>| -> Result<Proof> {
         let proof = Proof::from_bytes(data.clone(), &vk.common)?;
-        ensure!(proof.to_bytes() == data && proof.public_inputs.len() == WIDTH, "child encoding");
+        ensure!(
+            proof.to_bytes() == data && proof.public_inputs.len() == WIDTH,
+            "child encoding"
+        );
         vk.verify(proof.clone())?;
         Ok(proof)
     };
-    let (l,r) = (load(left)?, load(right)?);
+    let (l, r) = (load(left)?, load(right)?);
     let start = l.public_inputs[8].to_canonical_u64();
-    ensure!(start <= (LIMIT-2*span) as u64 && start % (2*span) as u64 == 0, "parent range");
+    ensure!(
+        start <= (LIMIT - 2 * span) as u64 && start % (2 * span) as u64 == 0,
+        "parent range"
+    );
     ensure!(start == 0 || tail.is_empty(), "non-root tail");
-    ensure!(l.public_inputs[..8] == r.public_inputs[..8]
-        && r.public_inputs[8].to_canonical_u64() == start + span as u64, "context or adjacency");
+    ensure!(
+        l.public_inputs[..8] == r.public_inputs[..8]
+            && r.public_inputs[8].to_canonical_u64() == start + span as u64,
+        "context or adjacency"
+    );
     let extra: Vec<_> = tail.chunks_exact(32).map(id).collect();
     let proof = Pair::build(&vk, span, extra.len()).combine(&l, &r, &extra)?;
     Ok(proof.to_bytes())

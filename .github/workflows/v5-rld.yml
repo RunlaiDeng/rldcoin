@@ -5,6 +5,7 @@ on:
     branches: [verify/v5-rld-prover]
     paths:
       - 'tools/v5/recursive/**'
+      - 'tools/v5/evidence/order-8196/**'
       - '.github/workflows/v5-rld.yml'
 permissions:
   contents: read
@@ -36,7 +37,7 @@ jobs:
           if-no-files-found: error
       - name: Build separate verifier, generator and aggregator
         run: |
-          cargo fmt --all
+          cargo fmt --all --check
           cargo tree --locked --offline -p rld-check > "$RUNNER_TEMP/verify-tree"
           ! grep -E 'qp-plonky2 v|rld-inventory|risc0' "$RUNNER_TEMP/verify-tree"
           cargo build --locked --release --offline --workspace
@@ -58,6 +59,10 @@ jobs:
           "$bin/rld-inventory" prove ../ids proof
           rm ../ids
           "$bin/rld-check" vk claim proof
+          vector="$GITHUB_WORKSPACE/tools/v5/evidence/order-8196"
+          cmp "$vector/vk" vk
+          cmp "$vector/claim" claim
+          "$bin/rld-check" vk claim "$vector/proof"
           wc -c vk claim proof
           sha256sum vk claim proof | tee SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -76,10 +81,3 @@ jobs:
           name: inventory-binaries
           path: ${{ runner.temp }}/bins/
           if-no-files-found: error
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: rustfmt
-          path: |
-            tools/v5/recursive/src/**/*.rs
-            tools/v5/recursive/check/src/*.rs
