@@ -1,0 +1,284 @@
+{
+  "scope": "ordering subproof, public ML-DSA test keys with synthetic context, 512 slots per pool, 4 identities",
+  "versions": {
+    "RLD-V5-ORDER-1": "307eb6ca081f368a4f680bfcfd338493b6cb0ade",
+    "RLD-V5-ORDER-2": "9bbb1635427b85b2b978d3f0e9b3e922ecc3ff37"
+  },
+  "comparison": "separate cold processes, one shared Linux host, 6 Rayon threads, same precomputed stream, no inventory preparation or domain assembly",
+  "risc_zero_baseline": false,
+  "full_admission_cost_target_evaluated": false,
+  "runs_in_measurement_order": [
+    [
+      {
+        "kind": "RLD-V5-ORDER-1",
+        "full_admission": false,
+        "cost_target_evaluated": false,
+        "source": "precomputed ordered key IDs",
+        "count": 4100,
+        "threads": 6,
+        "binaries": {
+          "rld-inventory": "fc59be88696a5115dcbfa53ec95eff70d79e8d103374d428286cdd8a82bc8af2",
+          "rld-check": "8a7164aed172166bfba4eaeb1723364c94a57fba6b7109f8a79ee8f8bb7cd12f"
+        },
+        "stream_sha256": "20079c833b58a023bc31bc9da941acba7405210710f470746c6456468d69b427",
+        "stream_bytes": 131232,
+        "stages": {
+          "compile_verifier_key": {
+            "wall_ns": 14893122591,
+            "cpu_ns": 44706869000
+          },
+          "commit_statement": {
+            "wall_ns": 18108021,
+            "cpu_ns": 17096000
+          },
+          "prove_recursive": {
+            "wall_ns": 81255577723,
+            "cpu_ns": 394383117000
+          },
+          "independent_verification": {
+            "wall_ns": 24596720,
+            "cpu_ns": 17105000
+          }
+        },
+        "key_sha256": "a682b0b226e340104b8daa5e6ff565eca0edf148a908c8cbc871879ecd557718",
+        "claim_sha256": "5fc273f6a2edfbe74882c0fe1496e0297951b275dba49d515dc032602891a86b",
+        "proof_sha256": "b6d6b4145327b6b65e49a4b16eb056507f2a64ffac1bc19c89490e3ff0a89f04",
+        "proof_bytes": 148516,
+        "key_bytes": 931,
+        "claim_bytes": 254,
+        "verified": true,
+        "peak_child_rss_kib": 835676
+      },
+      {
+        "kind": "RLD-V5-ORDER-2",
+        "full_admission": false,
+        "cost_target_evaluated": false,
+        "source": "precomputed ordered key IDs",
+        "count": 4100,
+        "threads": 6,
+        "binaries": {
+          "rld-inventory": "94e1174ba432e52a4a05d85071f454acd941534c12ab404cc75edb44f56ae877",
+          "rld-check": "860c51de254f68d6f6703f83858b6b596bbc52012f1c1a6ee139a9f2d77bb56d"
+        },
+        "stream_sha256": "20079c833b58a023bc31bc9da941acba7405210710f470746c6456468d69b427",
+        "stream_bytes": 131232,
+        "stages": {
+          "compile_verifier_key": {
+            "wall_ns": 7016580399,
+            "cpu_ns": 20662845000
+          },
+          "commit_statement": {
+            "wall_ns": 10429799,
+            "cpu_ns": 9878000
+          },
+          "prove_recursive": {
+            "wall_ns": 46119506802,
+            "cpu_ns": 227810121000
+          },
+          "independent_verification": {
+            "wall_ns": 18126623,
+            "cpu_ns": 16858000
+          }
+        },
+        "key_sha256": "8420f1b07245fbdabd2935ec706303abad243d0eae377797708c5e98ce5b721b",
+        "claim_sha256": "89fc2ea12ac1ab3c22017a527ae203fb03cf25d102c5f84a28a56bad51a85b4c",
+        "proof_sha256": "2dfed02d243e9cd03b24bd01ad9308a65a2fbb50970f8b4872c6fe3debc710b3",
+        "proof_bytes": 134936,
+        "key_bytes": 931,
+        "claim_bytes": 206,
+        "verified": true,
+        "peak_child_rss_kib": 444408
+      }
+    ],
+    [
+      {
+        "full_admission": false,
+        "cost_target_evaluated": false,
+        "source": "precomputed ordered key IDs",
+        "count": 4100,
+        "threads": 6,
+        "binaries": {
+          "rld-inventory": "94e1174ba432e52a4a05d85071f454acd941534c12ab404cc75edb44f56ae877",
+          "rld-check": "860c51de254f68d6f6703f83858b6b596bbc52012f1c1a6ee139a9f2d77bb56d"
+        },
+        "stream_sha256": "20079c833b58a023bc31bc9da941acba7405210710f470746c6456468d69b427",
+        "stream_bytes": 131232,
+        "stages": {
+          "compile_verifier_key": {
+            "wall_ns": 7807706298,
+            "cpu_ns": 25110988000
+          },
+          "commit_statement": {
+            "wall_ns": 13214374,
+            "cpu_ns": 11689000
+          },
+          "prove_recursive": {
+            "wall_ns": 33182913456,
+            "cpu_ns": 163121285000
+          },
+          "independent_verification": {
+            "wall_ns": 17015350,
+            "cpu_ns": 16124000
+          }
+        },
+        "kind": "RLD-V5-ORDER-2",
+        "key_sha256": "8420f1b07245fbdabd2935ec706303abad243d0eae377797708c5e98ce5b721b",
+        "claim_sha256": "89fc2ea12ac1ab3c22017a527ae203fb03cf25d102c5f84a28a56bad51a85b4c",
+        "proof_sha256": "faa04bd9511f2add68e7127286f4b035285535aad18f5dc0f172e11fc946b889",
+        "proof_bytes": 134936,
+        "key_bytes": 931,
+        "claim_bytes": 206,
+        "verified": true,
+        "peak_child_rss_kib": 450996
+      },
+      {
+        "full_admission": false,
+        "cost_target_evaluated": false,
+        "source": "precomputed ordered key IDs",
+        "count": 4100,
+        "threads": 6,
+        "binaries": {
+          "rld-inventory": "fc59be88696a5115dcbfa53ec95eff70d79e8d103374d428286cdd8a82bc8af2",
+          "rld-check": "8a7164aed172166bfba4eaeb1723364c94a57fba6b7109f8a79ee8f8bb7cd12f"
+        },
+        "stream_sha256": "20079c833b58a023bc31bc9da941acba7405210710f470746c6456468d69b427",
+        "stream_bytes": 131232,
+        "stages": {
+          "compile_verifier_key": {
+            "wall_ns": 16833109363,
+            "cpu_ns": 51362004000
+          },
+          "commit_statement": {
+            "wall_ns": 19986630,
+            "cpu_ns": 19456000
+          },
+          "prove_recursive": {
+            "wall_ns": 74406634254,
+            "cpu_ns": 366938194000
+          },
+          "independent_verification": {
+            "wall_ns": 19137855,
+            "cpu_ns": 17645000
+          }
+        },
+        "kind": "RLD-V5-ORDER-1",
+        "key_sha256": "a682b0b226e340104b8daa5e6ff565eca0edf148a908c8cbc871879ecd557718",
+        "claim_sha256": "5fc273f6a2edfbe74882c0fe1496e0297951b275dba49d515dc032602891a86b",
+        "proof_sha256": "9c8388b5c36e42a1021dd9f6a3fea7316f919a0039b68fc4633c8e2b9d1d11cd",
+        "proof_bytes": 148516,
+        "key_bytes": 931,
+        "claim_bytes": 254,
+        "verified": true,
+        "peak_child_rss_kib": 800460
+      }
+    ],
+    [
+      {
+        "full_admission": false,
+        "cost_target_evaluated": false,
+        "source": "precomputed ordered key IDs",
+        "count": 4100,
+        "threads": 6,
+        "binaries": {
+          "rld-inventory": "fc59be88696a5115dcbfa53ec95eff70d79e8d103374d428286cdd8a82bc8af2",
+          "rld-check": "8a7164aed172166bfba4eaeb1723364c94a57fba6b7109f8a79ee8f8bb7cd12f"
+        },
+        "stream_sha256": "20079c833b58a023bc31bc9da941acba7405210710f470746c6456468d69b427",
+        "stream_bytes": 131232,
+        "stages": {
+          "compile_verifier_key": {
+            "wall_ns": 17330879060,
+            "cpu_ns": 50022670000
+          },
+          "commit_statement": {
+            "wall_ns": 11007315,
+            "cpu_ns": 7252000
+          },
+          "prove_recursive": {
+            "wall_ns": 99897849094,
+            "cpu_ns": 490630896000
+          },
+          "independent_verification": {
+            "wall_ns": 18228988,
+            "cpu_ns": 14860000
+          }
+        },
+        "kind": "RLD-V5-ORDER-1",
+        "key_sha256": "a682b0b226e340104b8daa5e6ff565eca0edf148a908c8cbc871879ecd557718",
+        "claim_sha256": "5fc273f6a2edfbe74882c0fe1496e0297951b275dba49d515dc032602891a86b",
+        "proof_sha256": "370f24cbe651c189070e80ec9f21cba7128f7c428b1352730b0e1afa7e2d94fd",
+        "proof_bytes": 148516,
+        "key_bytes": 931,
+        "claim_bytes": 254,
+        "verified": true,
+        "peak_child_rss_kib": 809536
+      },
+      {
+        "full_admission": false,
+        "cost_target_evaluated": false,
+        "source": "precomputed ordered key IDs",
+        "count": 4100,
+        "threads": 6,
+        "binaries": {
+          "rld-inventory": "94e1174ba432e52a4a05d85071f454acd941534c12ab404cc75edb44f56ae877",
+          "rld-check": "860c51de254f68d6f6703f83858b6b596bbc52012f1c1a6ee139a9f2d77bb56d"
+        },
+        "stream_sha256": "20079c833b58a023bc31bc9da941acba7405210710f470746c6456468d69b427",
+        "stream_bytes": 131232,
+        "stages": {
+          "compile_verifier_key": {
+            "wall_ns": 9178732354,
+            "cpu_ns": 29568321000
+          },
+          "commit_statement": {
+            "wall_ns": 12201772,
+            "cpu_ns": 11413000
+          },
+          "prove_recursive": {
+            "wall_ns": 55151576301,
+            "cpu_ns": 278263113000
+          },
+          "independent_verification": {
+            "wall_ns": 19826653,
+            "cpu_ns": 17980000
+          }
+        },
+        "kind": "RLD-V5-ORDER-2",
+        "key_sha256": "8420f1b07245fbdabd2935ec706303abad243d0eae377797708c5e98ce5b721b",
+        "claim_sha256": "89fc2ea12ac1ab3c22017a527ae203fb03cf25d102c5f84a28a56bad51a85b4c",
+        "proof_sha256": "15e21d5c9d0c1c5250c612a9175ef4af3406fe74283ba08a6fdce69ae8bf75c1",
+        "proof_bytes": 134936,
+        "key_bytes": 931,
+        "claim_bytes": 206,
+        "verified": true,
+        "peak_child_rss_kib": 485348
+      }
+    ]
+  ],
+  "totals": {
+    "RLD-V5-ORDER-1": {
+      "cpu_ns": 1398137164000,
+      "wall_ns": 304728237614,
+      "med_cpu_ns": 439124187000,
+      "med_wall_ns": 96191405055,
+      "proving_cpu_ns": 1251952207000,
+      "median_verification_ns": 19137855,
+      "median_peak_child_rss_kib": 809536
+    },
+    "RLD-V5-ORDER-2": {
+      "cpu_ns": 744620615000,
+      "wall_ns": 158547830181,
+      "med_cpu_ns": 248499702000,
+      "med_wall_ns": 53164643623,
+      "proving_cpu_ns": 669194519000,
+      "median_verification_ns": 18126623,
+      "median_peak_child_rss_kib": 450996
+    }
+  },
+  "reduction_percent": {
+    "cpu_ns": 46.74195,
+    "wall_ns": 47.97075,
+    "proving_cpu_ns": 46.54792,
+    "median_peak_child_rss_kib": 44.28957
+  }
+}

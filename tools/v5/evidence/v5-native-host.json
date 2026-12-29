@@ -1,0 +1,116 @@
+{
+  "scope": "RLD-V5-MLDSA65 isolated segmented host, full data replay only",
+  "source_commit": "7300dd1f414f6a0c73a3121d1099b9e7d7f29f4e",
+  "build_run": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52627581968",
+  "cargo_lock_sha256": "b22ddacef5393ce4382f2036ff77e15ae7cae84d13293208ffe58607cb6ab9fe",
+  "locked_packages": 263,
+  "active_network_changed": false,
+  "full_admission_proof": false,
+  "binaries": {
+    "rld": "821cd27e3510529f8d27bf78a79be91d141998815169ee921feb3585e27585e1",
+    "settlement": "4e8fa41d792013f998e4b6dad556d32f59a72225d484ff9de0a2200a67af7b0e",
+    "admission_stream": "c7f26d3aa77e7a22dbc4198b33a874a8fa13d3dcbe4ba2b5e344b9ab990ac00e"
+  },
+  "replay_networks": [
+    {
+      "backend": "rld-v5-ml-dsa-65-segmented-replay-1",
+      "source_digest": "2582d89057bcce8a816878389bafc5ff9efb4267a99c110f48056cc5989ac82e",
+      "validators": 1,
+      "synchronized_nodes": 2,
+      "height": 0,
+      "issued_RLD": "0",
+      "inventory_keys": 131072,
+      "witness_bytes": 4457362,
+      "prepare_wall_seconds": 56.572,
+      "inventory_check_seconds": 0.217,
+      "tls": {
+        "key_exchange": "X25519MLKEM768",
+        "tls": "1.3",
+        "certificate": "ML-DSA-65",
+        "rsa_only_rejected": [
+          "client",
+          "server"
+        ],
+        "classical_only_rejected": [
+          "client",
+          "server"
+        ],
+        "wrong_pin_rejected": true
+      },
+      "signed_hellos_verified": 2,
+      "peer_bindings_checked": 0,
+      "admission_signatures_verified": 2,
+      "negative_checks": 4
+    },
+    {
+      "backend": "rld-v5-ml-dsa-65-segmented-replay-1",
+      "source_digest": "2582d89057bcce8a816878389bafc5ff9efb4267a99c110f48056cc5989ac82e",
+      "validators": 4,
+      "synchronized_nodes": 5,
+      "height": 0,
+      "issued_RLD": "0",
+      "inventory_keys": 524288,
+      "witness_bytes": 17827252,
+      "prepare_wall_seconds": 54.186,
+      "inventory_check_seconds": 0.608,
+      "tls": {
+        "key_exchange": "X25519MLKEM768",
+        "tls": "1.3",
+        "certificate": "ML-DSA-65",
+        "rsa_only_rejected": [
+          "client",
+          "server"
+        ],
+        "classical_only_rejected": [
+          "client",
+          "server"
+        ],
+        "wrong_pin_rejected": true
+      },
+      "signed_hellos_verified": 5,
+      "peer_bindings_checked": 12,
+      "admission_signatures_verified": 5,
+      "negative_checks": 10
+    }
+  ],
+  "public_test_inventories": [
+    {
+      "profile": "RLD-V5-ORDER-2",
+      "count": 131073,
+      "context": "0475bcec71f44ee6eb116ad81cd844a3dd8da601ed0a620dfe9982ae4746d4c1",
+      "stream_sha256": "1d9bbfc317bdd42fbdf1ecab8d80651fcd21866dd3c4e7fe3680d50c46188b69",
+      "vk_sha256": "8b53de510c38fd5a07ba0ae53df10b290032a92219e71753fb5350b43d9cae9b",
+      "claim_sha256": "210886489dfe2f79fe89a5f00337520b0f4a9a2e63e86d1bb51a4dcf0fd4e4be",
+      "ledger_authority": false,
+      "full_admission_proof": false,
+      "validators": 1,
+      "test_currency": "1464ced34e78701d657a778e65b090fd43b4f5d01b45617a3c461e527ca2ff87",
+      "test_domain": "5dcab9e339a807c20a1607bfb9a3d7c1c2ad1b8af2e0a3d4cf4ad848c51713ae",
+      "test_configuration": "c5fc1bd80033514d402df0d42c64ed693058d86794fc915d444af1f7acff1b25",
+      "cbor_sha256": "9fc1caed3b8f8d4808255e123700cae168192f86bd13aac2c894a8e19dc3c76b",
+      "cbor_bytes": 4457362,
+      "independent_encoder_matching": true,
+      "controls_rejected": 9,
+      "unrelated_8196_proof_rejected": true
+    },
+    {
+      "profile": "RLD-V5-ORDER-2",
+      "count": 524292,
+      "context": "8b24c4a2874ed3db7cfcd083e8680b842e38eba03935ff3558485dd11f540353",
+      "stream_sha256": "e0016a971fdd9d262157642a3c6da20a0f5565cc47af29934c10cb82793da7fd",
+      "vk_sha256": "727da353eb0a8e71db814c7e7c27c15307056378964840c246a251709dbff7fe",
+      "claim_sha256": "de2d908f125046acedf2cccf3c46f52505198562c020066a28b5aeb466e1bb2b",
+      "ledger_authority": false,
+      "full_admission_proof": false,
+      "validators": 4,
+      "test_currency": "cfc1796abbd206a7a62b5eb2cd955eea1818c45debfd12991bcc98af580d0bcd",
+      "test_domain": "5dcab9e339a807c20a1607bfb9a3d7c1c2ad1b8af2e0a3d4cf4ad848c51713ae",
+      "test_configuration": "acc6c4c64baf2440e0a9bc6e95e70799e57c725c4dac6a73239cc9632c002c72",
+      "cbor_sha256": "b35e2207c1bb7af94f6a3bf6c1f80bd5d9775b6bc850dbc6d66102c6ba0a08cf",
+      "cbor_bytes": 17827252,
+      "independent_encoder_matching": true,
+      "controls_rejected": 9,
+      "unrelated_8196_proof_rejected": true
+    }
+  ]
+}
