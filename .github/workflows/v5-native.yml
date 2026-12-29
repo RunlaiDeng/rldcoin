@@ -29,29 +29,46 @@ jobs:
           set -euo pipefail
           export LAB="$RUNNER_TEMP/native"
           echo "LAB=$LAB" >> "$GITHUB_ENV"
-          python3 -I -B tools/v5/native/stage.py "$LAB" --resolve
+          python3 -I -B tools/v5/native/test_stage.py -v
+          python3 -I -B tools/v5/native/stage.py "$LAB"
+          mkdir -p "$LAB/crates/protocol/examples"
+          cp tools/v5/adapter/admission_stream.rs "$LAB/crates/protocol/examples/"
           cd "$LAB"
           cargo fetch --locked
           cargo tree --locked --offline --workspace > "$RUNNER_TEMP/tree"
-          ! grep -Ei 'risc0|risc-zero|r0vm|rld-prover' "$RUNNER_TEMP/tree"
+          ! grep -Ei 'risc0|risc-zero|r0vm|rld-prover|ed25519-dalek' "$RUNNER_TEMP/tree"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-graph
           path: ${{ runner.temp }}/native/Cargo.lock
           if-no-files-found: error
+      - name: Test canonical journal and all key slots
+        run: |
+          set -euo pipefail
+          cd "$LAB"
+          cargo build --release --locked --offline -p rld-protocol --example admission_stream
+          a=target/release/examples/admission_stream
+          for n in 1 4; do
+            d="$RUNNER_TEMP/fixture$n"
+            "$a" fixture "$n" "$d"
+            read -r cur domain cfg < "$d/pins"
+            "$a" export "$d/admission.cbor" "$cur" "$domain" "$cfg" "$d/ids.bin"
+            python3 -I -B "$GITHUB_WORKSPACE/tools/v5/adapter/check.py" "$a" "$d" "$n"
+          done
       - name: Verify ML-DSA and replay boundaries
         run: |
           cd "$LAB"
           cargo test --release --locked --offline -p rld-protocol --lib pq::tests
           cargo test --release --locked --offline -p rld-protocol --lib longrun_tests
+          cargo test --release --locked --offline -p rld-node --lib transport::receipt_tests
           cargo test --release --locked --offline -p rld --bin rld builder::tests::v5_
           cargo build --release --locked --offline -p rld --bin rld --example settlement
       - name: Collect isolated replay binaries
         run: |
           mkdir "$RUNNER_TEMP/host"
           cd "$RUNNER_TEMP/host"
-          cp "$LAB"/target/release/{rld,examples/settlement} .
-          sha256sum rld settlement > SHA256SUMS
+          cp "$LAB"/target/release/{rld,examples/settlement,examples/admission_stream} .
+          sha256sum rld settlement admission_stream > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-host

@@ -1,6 +1,7 @@
 """Stage a local V5 segmented replay host without a guest, VM or external prover."""
 import argparse
 from collections import Counter
+from hashlib import sha256
 import json
 from pathlib import Path
 import shutil
@@ -12,6 +13,20 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from runtime import stage as replay
 from runtime.stage import ROOT, replace, section
+
+
+# Cargo 1.98 resolves these optional edges away with the prover removed.
+# This is the exact graph from the locked Linux build, including all targets.
+LOCK_SHA256 = "b22ddacef5393ce4382f2036ff77e15ae7cae84d13293208ffe58607cb6ab9fe"
+REMOVED = {
+    "rld-protocol": ("bincode", "risc0-zkvm", "ed25519-dalek"),
+    "rld-node": ("ed25519-dalek",),
+    "bytes": ("serde",),
+    "digest": ("const-oid",),
+    "indexmap 2.14.2": ("serde", "serde_core"),
+    "lazy_static": ("spin",),
+    "num-traits": ("libm",),
+}
 
 
 def packages(raw):
@@ -30,9 +45,12 @@ def prune(raw):
     graph = packages(raw)
     header, *blocks = raw.rstrip().split("\n\n")
     blocks = dict(zip(graph, blocks, strict=True))
-    for dep in ("bincode", "risc0-zkvm"):
-        graph["rld-protocol"]["dependencies"].remove(dep)
-        blocks["rld-protocol"] = blocks["rld-protocol"].replace(f' "{dep}",\n', "")
+    for key, edges in REMOVED.items():
+        for dep in edges:
+            graph[key]["dependencies"].remove(dep)
+            blocks[key] = blocks[key].replace(f' "{dep}",\n', "")
+        if not graph[key]["dependencies"]:
+            blocks[key] = blocks[key].removesuffix("\ndependencies = [\n]")
     keep, pending = set(), ["rld"]
     while pending:
         key = pending.pop()
@@ -60,7 +78,7 @@ def audit_lock(original, candidate):
     graph = packages(candidate)
     for p in graph.values():
         if identity(p) not in reviewed or p["name"].startswith("risc0") or p["name"] in (
-                "rld-prover", "rld-methods", "bincode"):
+                "rld-prover", "rld-methods", "bincode", "ed25519", "ed25519-dalek", "curve25519-dalek"):
             raise ValueError(f"unexpected dependency {p['name']}")
     if {p["name"] for p in graph.values() if "source" not in p} != {"rld", "rld-protocol", "rld-node"}:
         raise ValueError("unexpected workspace")
@@ -68,7 +86,9 @@ def audit_lock(original, candidate):
         raise ValueError("missing ML-DSA")
 
 
-def host(out):
+def _host(out):
+    if out.resolve(strict=True).is_relative_to(ROOT):
+        raise ValueError("expected a staging directory outside the checkout")
     src = out / "crates/protocol/src"
     proof = src / "proof.rs"
     section(proof, "use bincode::Options;", "pub struct Verifier", "\n")
@@ -110,6 +130,15 @@ def host(out):
     section(service, "        let proof_task =", "        tasks\n    })\n    .await", "")
     proofs.unlink()
     shutil.rmtree(proofs.with_suffix(""))
+    # The complete repository also has a transport acknowledgement fixture.
+    # Exercise the same acknowledgement logic with the actual V5 signatures.
+    fixture = service.parent / "transport/receipt_tests.rs"
+    if fixture.exists():
+        replace(fixture, "use ed25519_dalek::{Signer, SigningKey};", "use rld_protocol::pq;")
+        replace(fixture, "Id(SigningKey::from_bytes(&[2; 32]).verifying_key().to_bytes())",
+                "pq::public(&[2; 32])")
+        section(fixture, "    let key = SigningKey::from_bytes(", "    ack\n}",
+                '    ack.signature = pq::sign(&[2; 32], &ack_bytes(&ack), [9; 32]).unwrap();\n')
     with (out / "crates/cli/src/v5_tests.rs").open("a") as suite:
         suite.write("\n" + (HERE / "tests.rs").read_text())
 
@@ -119,10 +148,13 @@ def stage(out, *, resolve=False):
     replay.stage(out, long_run=True)
     profile = out / "spec/EXECUTABLE_PROFILE.json"
     profile.unlink()
-    host(out)
+    _host(out)
     manifest = out / "Cargo.toml"
     replace(manifest, ', "crates/prover", "methods"', "")
     replace(manifest, 'exclude = ["methods/guest"]\n', "")
+    section(manifest, "ed25519-dalek = ", "argon2 = ", "")
+    for crate in ("protocol", "node"):
+        replace(out / "crates" / crate / "Cargo.toml", "ed25519-dalek.workspace = true\n", "")
     section(manifest, 'risc0-zkvm = ', "[profile.release]", "\n")
     replace(out / "crates/protocol/Cargo.toml", "risc0-zkvm.workspace = true\nbincode.workspace = true\n", "")
     shutil.rmtree(out / "crates/prover")
@@ -136,15 +168,17 @@ def stage(out, *, resolve=False):
     shutil.copyfile(ROOT / "crates/node/build.rs", out / "crates/node/build.rs")
 
     lock = out / "Cargo.lock"
-    candidate = prune(lock.read_text())
-    audit_lock(candidate, candidate)
+    reviewed = lock.read_text()
+    candidate = prune(reviewed)
+    audit_lock(reviewed, candidate)
     lock.write_text(candidate)
+    if sha256(lock.read_bytes()).hexdigest() != LOCK_SHA256:
+        raise ValueError("review changed replay lock before building")
     if resolve:
-        # Cargo can drop additional optional edges once prover features are
-        # gone. Only an exact subset of the reviewed pins may be used.
-        subprocess.run(["cargo", "metadata", "--format-version", "1"], cwd=out,
+        subprocess.run(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=out,
                        stdout=subprocess.DEVNULL, check=True)
-        audit_lock(candidate, lock.read_text())
+        if lock.read_bytes() != candidate.encode():
+            raise ValueError("unexpected dependency change during locked resolution")
     original = json.loads((ROOT / "spec/EXECUTABLE_PROFILE.json").read_bytes())
     original["source_files"] = [f for f in original["source_files"]
                                 if not f["path"].startswith("methods/") or f["path"] == "methods/binding.rs"]
@@ -154,6 +188,6 @@ def stage(out, *, resolve=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--resolve", action="store_true", help="let Cargo trim optional edges before binding")
+    parser.add_argument("--resolve", action="store_true", help="check the exact graph with cargo metadata --locked")
     args = parser.parse_args()
     print(stage(args.out, resolve=args.resolve))
