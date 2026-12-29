@@ -30,6 +30,7 @@ struct Tip {
     currency: Id,
     height: u64,
     checkpoint: Id,
+    mining_proposer: bool,
     latest_execution_receipt: Option<u64>,
 }
 
@@ -96,16 +97,18 @@ impl Follower {
             .body(bytes)
             .send()
             .await?;
-        check_ack(&bounded_response(response).await?, id)
+        check_ack(&limited_response(response, 4096).await?, id)
     }
 
-    async fn fetch(&self, path: &str) -> Result<Vec<u8>> {
+    async fn fetch(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
         let url = format!("{}{path}", self.peer.endpoint);
-        bounded_response(self.client.get(url).send().await?).await
+        limited_response(self.client.get(url).send().await?, limit).await
     }
 
     async fn refresh(&self, shared: &SharedState) -> Result<Option<Id>> {
-        let tip: Tip = serde_json::from_slice(&self.fetch("/v1/status").await?)?;
+        let status = self.fetch("/v1/status", 65536).await?;
+        let tip: Tip = serde_json::from_slice(&status)?;
+        let available = tip.mining_proposer.then_some(tip.checkpoint);
         let lock = || {
             shared
                 .lock()
@@ -139,17 +142,26 @@ impl Follower {
                 || tip.latest_execution_receipt != Some(tip.height)
                 || s.node.core.proofs.last_sequence() == Some(tip.height)
             {
-                return Ok(Some(tip.checkpoint));
+                return Ok(available);
             }
         }
-        let bytes = self.fetch("/v1/certified").await?;
+        let bytes = self
+            .fetch("/v1/certified", rld_protocol::MAX_CAPSULE)
+            .await?;
         let cert: Certified = decode(&bytes, rld_protocol::MAX_CAPSULE)?;
         ensure!(cert.header.id() == tip.checkpoint, "receipt head mismatch");
-        let mut s = lock()?;
-        if s.node.core.proofs.last_sequence() != Some(tip.height) {
-            s.node.certificate(cert)?;
-        }
-        Ok(Some(tip.checkpoint))
+        let shared = shared.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut s = shared
+                .lock()
+                .map_err(|_| anyhow::anyhow!("node unavailable"))?;
+            if s.node.core.proofs.last_sequence() != Some(tip.height) {
+                s.node.certificate(cert)?;
+            }
+            Ok(())
+        })
+        .await??;
+        Ok(available)
     }
 
     pub(super) async fn run(self, shared: SharedState) {
@@ -179,7 +191,8 @@ mod tests {
     fn upstream_confirmation_is_exact_and_queue_only() {
         let id = Id::digest(b"mint");
         let ack = |operation: Id, queued: bool, settled: bool| {
-            let msg = serde_json::json!({ "operation": operation, "queued": queued, "settled": settled });
+            let msg =
+                serde_json::json!({ "operation": operation, "queued": queued, "settled": settled });
             serde_json::to_vec(&msg).unwrap()
         };
         assert!(check_ack(&ack(id, true, false), id).is_ok());

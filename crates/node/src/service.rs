@@ -202,7 +202,7 @@ async fn job<T: Send + 'static>(
 }
 
 async fn status(AxumState(s): AxumState<SharedState>) -> ApiResult<Response> {
-    job(s,|s|Ok(axum::Json(serde_json::json!({"protocol":rld_protocol::PROTOCOL,"currency":s.node.core.state.currency,"domain":s.node.core.state.domain,"height":s.node.core.state.sequence,"checkpoint":s.node.core.head,"journal_head":s.node.journal_tip(),"mining_upstream_configured":s.mining.is_some(),"mining_upstream_synced":mining::synced(s),"queued":s.node.core.pending.len(),"latest_execution_receipt":s.node.core.proofs.last_sequence(),"unresolved_controllers":s.node.core.unresolved_controller_count()?,"last_error":s.node.last_error,"last_contact_error":s.last_contact_error,"state_index_error":s.node.state_index_error(),"mint_correspondence_storage":match s.node.core.mint_certificates.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"mint_storage":match s.node.core.mint_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"utxo_storage":match s.node.core.utxo_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"controller_storage":match s.node.core.controller_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"service_storage":match s.node.core.service_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"definition_storage":match s.node.core.definition_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"permanent_storage":match s.node.core.permanent_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"applied_storage":match s.node.core.applied_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"receipt_storage":match s.node.core.proofs.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"native_history":match s.node.core.history.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"executable_source_digest":crate::executable_source_digest(),"runtime_security_qualified":false,"physical_stellar_route_qualified":false})).into_response())).await
+    job(s,|s|Ok(axum::Json(serde_json::json!({"protocol":rld_protocol::PROTOCOL,"currency":s.node.core.state.currency,"domain":s.node.core.state.domain,"height":s.node.core.state.sequence,"checkpoint":s.node.core.head,"journal_head":s.node.journal_tip(),"mining_proposer":s.node.accepts_mining(),"mining_upstream_configured":s.mining.is_some(),"mining_upstream_synced":mining::synced(s),"queued":s.node.core.pending.len(),"latest_execution_receipt":s.node.core.proofs.last_sequence(),"unresolved_controllers":s.node.core.unresolved_controller_count()?,"last_error":s.node.last_error,"last_contact_error":s.last_contact_error,"state_index_error":s.node.state_index_error(),"mint_correspondence_storage":match s.node.core.mint_certificates.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"mint_storage":match s.node.core.mint_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"utxo_storage":match s.node.core.utxo_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"controller_storage":match s.node.core.controller_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"service_storage":match s.node.core.service_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"definition_storage":match s.node.core.definition_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"permanent_storage":match s.node.core.permanent_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"applied_storage":match s.node.core.applied_storage.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"receipt_storage":match s.node.core.proofs.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"native_history":match s.node.core.history.status(){Ok(status)=>serde_json::to_value(status)?,Err(error)=>serde_json::json!({"observation_available":false,"error":error.to_string()})},"executable_source_digest":crate::executable_source_digest(),"runtime_security_qualified":false,"physical_stellar_route_qualified":false})).into_response())).await
 }
 async fn routes(AxumState(s): AxumState<SharedState>) -> ApiResult<Response> {
     job(s, |s| Ok(wire(&s.advertisements))).await
@@ -337,8 +337,9 @@ async fn work(
     let after = page.after.as_deref().map(WorkCursor::parse).transpose()?;
     let limit = work_pages::validate_limit(page.limit)?;
     job(s, move |s| {
-        if s.mining.is_some() && !mining::synced(s) {
-            return Ok(ApiError::PreAdmissionBusy("mining upstream not synchronized").into_response());
+        if !s.node.accepts_mining() && !mining::synced(s) {
+            let busy = ApiError::PreAdmissionBusy("no synchronized mining proposer");
+            return Ok(busy.into_response());
         }
         let state = &s.node.core.state;
         let currency = &s.node.core.initial.currency;
@@ -414,6 +415,12 @@ async fn submit(
             s.node.validate_relay_mint(&op)?;
             Ok((op.id(), Some(follower.clone())))
         } else {
+            if headers.contains_key(mining::HOP) {
+                ensure!(matches!(&op.command, Command::Mint(_)), "mint relay only");
+            }
+            if matches!(&op.command, Command::Mint(_)) {
+                ensure!(s.node.accepts_mining(), "no current mining proposer");
+            }
             Ok((s.node.submit(op)?, None))
         }
     })
@@ -421,7 +428,10 @@ async fn submit(
     if let Some(follower) = relay {
         follower.submit(body.bytes, id).await?;
     }
-    Ok(axum::Json(serde_json::json!({"operation":id,"queued":true,"settled":false})).into_response())
+    Ok(
+        axum::Json(serde_json::json!({"operation":id,"queued":true,"settled":false}))
+            .into_response(),
+    )
 }
 async fn candidate(AxumState(s): AxumState<SharedState>, body: IngressBody) -> ApiResult<Response> {
     let payload: rld_protocol::consensus::Payload = decode(&body.bytes, rld_protocol::MAX_CAPSULE)?;
@@ -638,27 +648,23 @@ pub fn peer_client(peer: &Peer) -> Result<reqwest::Client> {
         .timeout(Duration::from_secs(10))
         .build()?)
 }
-async fn bounded_response(mut response: reqwest::Response) -> Result<Vec<u8>> {
+async fn bounded_response(response: reqwest::Response) -> Result<Vec<u8>> {
+    limited_response(response, rld_protocol::MAX_CAPSULE).await
+}
+async fn limited_response(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     ensure!(
         response.status().is_success(),
         "peer HTTP status {}",
         response.status()
     );
     ensure!(
-        response
-            .content_length()
-            .is_none_or(|n| n <= rld_protocol::MAX_CAPSULE as u64),
+        response.content_length().is_none_or(|n| n <= limit as u64),
         "peer response size"
     );
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        ensure!(
-            bytes
-                .len()
-                .checked_add(chunk.len())
-                .is_some_and(|n| n <= rld_protocol::MAX_CAPSULE),
-            "peer response bytes"
-        );
+        let total = bytes.len().checked_add(chunk.len());
+        ensure!(total.is_some_and(|n| n <= limit), "peer response bytes");
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
@@ -743,11 +749,17 @@ async fn sync_blocks(shared: SharedState, peer: &Peer, client: &reqwest::Client)
     .await?;
     let blocks: Vec<Committed> = decode(&bytes, rld_protocol::MAX_CAPSULE)?;
     ensure!(blocks.len() <= 16, "sync block count");
-    let mut s = shared
-        .lock()
-        .map_err(|_| anyhow::anyhow!("node unavailable"))?;
-    for block in blocks {
-        s.node.accept_block(block)?;
+    if !blocks.is_empty() {
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut s = shared
+                .lock()
+                .map_err(|_| anyhow::anyhow!("node unavailable"))?;
+            for block in blocks {
+                s.node.accept_block(block)?;
+            }
+            Ok(())
+        })
+        .await??;
     }
     Ok(())
 }

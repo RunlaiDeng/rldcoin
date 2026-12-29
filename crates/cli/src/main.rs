@@ -586,6 +586,9 @@ enum ControllerCommand {
 }
 #[derive(ClapArgs)]
 struct MineArgs {
+    /// Exit after the first submission attempt, including an uncertain reply
+    #[arg(long)]
+    stop_after_submit: bool,
     /// Read a single password line and stop when the parent closes stdin
     #[arg(long, requires = "password_stdin")]
     stop_on_stdin_eof: bool,
@@ -2054,7 +2057,10 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn certified_view(api: &Api, currency: &Currency) -> Result<(rld_protocol::state::State, Id)> {
+async fn certified_view(
+    api: &Api,
+    currency: &Currency,
+) -> Result<(rld_protocol::state::State, Id)> {
     let state: rld_protocol::state::State =
         decode(&get(api, "/v1/state").await?, rld_protocol::MAX_CAPSULE)?;
     let p: Certified = decode(&get(api, "/v1/certified").await?, rld_protocol::MAX_CAPSULE)?;
@@ -2766,6 +2772,9 @@ async fn mine(args: MineArgs) -> Result<()> {
                     authorizations: vec![],
                 };
                 let id = op.id();
+                if args.stop_after_submit {
+                    eprintln!("Submitting Mint: {id}; outcome pending");
+                }
                 match submit_operation_for_queue(&client, &submit_url, &op).await {
                     Ok(_) => println!(
                         "Node acknowledged mint queueing: {id}; reward requires certified inclusion"
@@ -2773,6 +2782,9 @@ async fn mine(args: MineArgs) -> Result<()> {
                     Err(error) => eprintln!(
                         "Queue acknowledgement not confirmed for {id}: {error}; check the certified outcome"
                     ),
+                }
+                if args.stop_after_submit {
+                    return Ok(());
                 }
             }
         }

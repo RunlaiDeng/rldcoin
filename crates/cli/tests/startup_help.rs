@@ -488,3 +488,60 @@ fn profile_requires_exact_prover_output_and_a_successful_exit() {
     }
     fs::remove_dir_all(&directory).unwrap();
 }
+
+#[test]
+fn remote_drafts_require_explicit_research_checkpoint_and_local_payment() {
+    let mut fixture = PublicDescriptor::new();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let valid = Id([3; 32]).to_string();
+    let zero = Id::ZERO.to_string();
+    fs::write(
+        fixture.path.join("request.json"),
+        json!({"kind": "settle_archive", "service": valid}).to_string(),
+    )
+    .unwrap();
+    for (purpose, domain, height, head, reason) in [
+        ("research", &zero, "1", &valid, "explicit domain"),
+        ("research", &valid, "0", &valid, "explicit domain"),
+        ("research", &valid, "1", &zero, "explicit domain"),
+        ("research", &valid, "1", &valid, "only local payments"),
+        ("monetary", &valid, "1", &valid, "research currency"),
+    ] {
+        fixture.currency.network = purpose.into();
+        fixture.write();
+        let result = Command::new(env!("CARGO_BIN_EXE_rld"))
+            .current_dir(&fixture.path)
+            .args([
+                "wallet",
+                "remote-draft",
+                "--node",
+                &endpoint,
+                "--currency",
+                "currency.json",
+                "--domain",
+                domain,
+                "--height",
+                height,
+                "--checkpoint",
+                head,
+                "--request",
+                "request.json",
+                "--output",
+                "unsigned.json",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(error.contains(reason), "{error}");
+        assert!(result.stdout.is_empty());
+        assert!(!fixture.path.join("unsigned.json").exists());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+}
