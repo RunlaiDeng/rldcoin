@@ -48,7 +48,14 @@ def verify(work, binary):
         msg = (b"\x85" + label(b"RLD-DOMAIN-ADMISSION") + label(b"RLD-PAYMENT-CTRL-5")
                + ident(config["currency"]) + b"\x82" + ident(owner["key"]) + ident(owner["nonce"])
                + path.read_bytes())
-    context = b"RLD-V5-RESEARCH-REPLAY-MLDSA65-CBOR5"
+    profiles = {
+        sha256(b"RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1").hexdigest():
+            b"RLD-V5-RESEARCH-REPLAY-MLDSA65-CBOR5",
+        sha256(b"RLD-V5-MLDSA65-SUCCINCT-HEIGHT-POOL-PBFT-1").hexdigest():
+            b"RLD-V5-RESEARCH-SUCCINCT-MLDSA65-CBOR5",
+    }
+    check(config["signature_profile"] in profiles)
+    context = profiles[config["signature_profile"]]
     names = ["owner", *(f"v{i + 1}" for i in range(len(ids)))]
     for name in names:
         signed = read(name + ".sig")

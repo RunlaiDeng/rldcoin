@@ -16,7 +16,8 @@ jobs:
       CARGO_BUILD_JOBS: '4'
       CMAKE_BUILD_PARALLEL_LEVEL: '4'
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
-      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
@@ -30,6 +31,7 @@ jobs:
           set -euo pipefail
           echo "LAB=$RUNNER_TEMP/succinct" >> "$GITHUB_ENV"
           python3 -I -B tools/v5/runtime/succinct.py "$RUNNER_TEMP/succinct"
+          python3 -I -B tools/v5/runtime/external.py "$RUNNER_TEMP/succinct"
           cargo fetch --locked --manifest-path methods/guest/Cargo.toml
           cd "$RUNNER_TEMP/succinct"
           cargo fetch --locked
@@ -64,27 +66,38 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ env.LAB }}/target
-          key: v5-succinct-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          key: v5-external-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            v5-succinct-${{ hashFiles('Cargo.lock') }}-
+            v5-external-${{ hashFiles('Cargo.lock') }}-
+      - name: Install the pinned CPU prover
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/r0vm.tgz"
+          curl --fail --show-error --silent --location --retry 2 \
+            --connect-timeout 15 --max-time 180 --max-filesize 53396192 \
+            --proto '=https' --proto-redir '=https' --output "$archive" \
+            https://github.com/risc0/risc0/releases/download/v3.2.0/cargo-risczero-x86_64-unknown-linux-gnu.tgz
+          python3 -I -B tools/v5/runtime/external.py --archive "$archive" --install "$RUNNER_TEMP/r0vm"
       - name: Build prover independently and compare the two guest pairs
         run: |
           set -euo pipefail
           cd "$LAB"
-          cargo build --locked --offline -p rld-prover
-          python3 -I -B tools/pin-executable-profile.py --prover target/debug/rld-prover --second "$RUNNER_TEMP/second" --candidate "$RUNNER_TEMP/reviewed.json"
+          cargo build --release --locked --offline -p rld-prover
+          python3 -I -B tools/pin-executable-profile.py --prover target/release/rld-prover --second "$RUNNER_TEMP/second" --candidate "$RUNNER_TEMP/reviewed.json"
           test ! -e spec/EXECUTABLE_PROFILE.json
           cp "$RUNNER_TEMP/reviewed.json" spec/EXECUTABLE_PROFILE.json
-          python3 -I -B tools/pin-executable-profile.py --prover target/debug/rld-prover --second "$RUNNER_TEMP/second"
-          cargo test --locked --offline -p rld-prover
-          cargo test --locked --offline -p rld-protocol --lib pq::tests
-          cargo test --locked --offline -p rld-protocol --lib packed::tests
-          cargo test --locked --offline -p rld --bin rld builder::tests::v5_
-          cargo build --locked --offline -p rld --bin rld
-          ./target/debug/rld profile --prover "$LAB/target/debug/rld-prover"
+          python3 -I -B tools/pin-executable-profile.py --prover target/release/rld-prover --second "$RUNNER_TEMP/second"
+          cargo test --release --locked --offline -p rld-prover
+          cargo test --release --locked --offline -p rld-protocol --lib pq::tests
+          cargo test --release --locked --offline -p rld-protocol --lib packed::tests
+          cargo test --release --locked --offline -p rld --bin rld builder::tests::v5_
+          cargo build --release --locked --offline -p rld --bin rld
+          ./target/release/rld profile --prover "$LAB/target/release/rld-prover"
           mkdir "$RUNNER_TEMP/checked"
-          cp target/debug/{rld,rld-prover} spec/EXECUTABLE_PROFILE.json "$RUNNER_TEMP/second"/{build.json,native.elf,controller.elf} "$RUNNER_TEMP/checked/"
+          cp "$RUNNER_TEMP/r0vm" target/release/{rld,rld-prover} spec/EXECUTABLE_PROFILE.json "$RUNNER_TEMP/second"/{build.json,native.elf,controller.elf} "$RUNNER_TEMP/checked/"
           cd "$RUNNER_TEMP/checked"
+          ./rld-prover admission-modes
+          if RISC0_DEV_MODE=1 ./rld-prover admission-modes; then exit 1; fi
           echo "$GITHUB_SHA" >revision.txt
           sha256sum * >SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
