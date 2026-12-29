@@ -21,7 +21,7 @@ def measure(folder, stream, workers):
     if rem or not 1025 <= n <= 524293:
         raise ValueError("inventory size")
     count = n - 1
-    run = dict(kind="RLD-V5-ORDER-2", full_admission=False, cost_target_evaluated=False,
+    run = dict(full_admission=False, cost_target_evaluated=False,
                source="precomputed ordered key IDs", count=count, threads=workers,
                binaries={p.name: digest(p) for p in (prover, verify)},
                stream_sha256=digest(stream), stream_bytes=stream.stat().st_size, stages={})
@@ -42,7 +42,11 @@ def measure(folder, stream, workers):
             cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
             run["stages"][label] = dict(wall_ns=elapsed, cpu_ns=round(cpu*1e9))
             print(label, round(elapsed/1e9, 3), result.stdout.decode().strip(), file=sys.stderr, flush=True)
-        run.update(key_sha256=digest(key), claim_sha256=digest(claim),
+        profile, _, rest = result.stdout.decode().strip().partition(" ")
+        if (profile not in ("RLD-V5-ORDER-1", "RLD-V5-ORDER-2")
+                or rest != f"verified {count} commitments. No ledger authorization."):
+            raise ValueError("unrecognized verifier result")
+        run.update(kind=profile, key_sha256=digest(key), claim_sha256=digest(claim),
                    proof_sha256=digest(receipt), proof_bytes=receipt.stat().st_size,
                    key_bytes=key.stat().st_size, claim_bytes=claim.stat().st_size,
                    verified=True, peak_child_rss_kib=after.ru_maxrss)

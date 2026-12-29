@@ -5,6 +5,8 @@ on:
     branches: [verify/v5-rld-prover]
     paths:
       - 'tools/v5/recursive/**'
+      - 'tools/v5/order_policy.py'
+      - 'tools/v5/test_order_policy.py'
       - 'tools/v5/evidence/order-8196/**'
       - '.github/workflows/v5-rld.yml'
 permissions:
@@ -50,6 +52,7 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/python" -m pip install --only-binary=:all: -r ../requirements.txt
+          RLD_ORDER_BIN_DIR="$PWD/target/release" "$RUNNER_TEMP/venv/bin/python" -B -m unittest discover -s .. -p test_order_policy.py -v
           mkdir "$RUNNER_TEMP/sample"
           "$RUNNER_TEMP/venv/bin/python" -I -B sample.py "$RUNNER_TEMP/ids" 1024
           bin="$PWD/target/release"

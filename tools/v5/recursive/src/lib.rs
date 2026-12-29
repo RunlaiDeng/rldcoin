@@ -44,7 +44,7 @@ fn builder(kind: u32, count: usize) -> Builder {
     b
 }
 
-// Exact-length 32-bit limbs, most significant first. The externally anchored
+// The context uses eight 32-bit limbs, most significant first. The externally anchored
 // context is SHA-256 of the canonical RLD admission journal.
 pub struct Stream {
     context: Context<F>,

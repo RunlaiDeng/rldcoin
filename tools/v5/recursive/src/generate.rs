@@ -212,6 +212,7 @@ mod tests {
         let mut rows = keys(1);
         rows[1] = rows[0];
         assert!(leaf.prove(ctx, 0, &rows).is_err());
+        rows = keys(1);
         rows.swap(1, 2);
         assert!(leaf.prove(ctx, 0, &rows).is_err());
     }
