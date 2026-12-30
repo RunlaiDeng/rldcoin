@@ -5,6 +5,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      apple_silicon:
+        description: Use an Apple Silicon runner for the macOS build
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -13,7 +18,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-2022]
+        os:
+          - ubuntu-24.04
+          - windows-2022
+          - ${{ inputs.apple_silicon && 'macos-latest' || 'macos-26-intel' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
