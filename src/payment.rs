@@ -4,7 +4,9 @@ use crate::{CAP, valid_id, wallet::verify_payment};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+
+mod accounts;
+pub use accounts::Accounts;
 
 mod decimal {
     use serde::{Deserialize, Deserializer, Serializer, de::Error};
@@ -21,8 +23,6 @@ mod decimal {
         Ok(value)
     }
 }
-
-pub type Accounts = BTreeMap<String, Account>;
 
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

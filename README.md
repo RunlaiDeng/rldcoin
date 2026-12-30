@@ -1,78 +1,96 @@
 # Rldcoin
 
-**Open proof-of-work research network. No monetary mainnet.** Anyone can run a
-full node, independently replay the ledger and mine to an address they choose.
-There is no validator roster, administrator key, registration service, mandatory
-treasury or authority that signs upgrades. Research balances have no real value.
+Open proof of work with independent full nodes. **This distribution is for testing.
+No monetary mainnet or test balance conversion.** The public testnet profile is
+available. A multi-host launch and the 30-day public observation are pending.
+There is no administrator key, validator roster, special treasury, registration
+service or trusted source of consensus updates.
 
-[中文运行手册](docs/OPERATIONS.zh-CN.md) · [Consensus and transport](spec/OPEN_POW.md) · [Process trial](tools/network_trial.py)
+[节点手册](docs/OPERATIONS.zh-CN.md) · [部署与观测](docs/TESTNET.zh-CN.md) ·
+[测试与内部复核](docs/READINESS.zh-CN.md) · [Protocol](spec/OPEN_POW.md)
 
-## Start a node
+## Join or run locally
 
-Build with Rust 1.98.0 and a native C/C++ toolchain with CMake. From a checkout:
-
-```sh
-cargo build --locked --release --bin rld
-target/release/rld network
-target/release/rld wallet --wallet my.wallet
-target/release/rld node --data var/a --listen 127.0.0.1:9736
-```
-
-To mine, append `--mine-to <public-address>` to the node command. The node never
-needs a spending key or wallet password. Keep encrypted wallet backups outside
-the chain directory. The first address is created locally, without registration.
-
-In another terminal start a second independent node and check its view:
+Use Rust 1.98.0, a native C/C++ toolchain and CMake. From the repository root:
 
 ```sh
-target/release/rld node --data var/b --listen 127.0.0.1:9737 --seed 127.0.0.1:9736
+cargo build --release --locked --bin rld
+target/release/rld --testnet network
+python3 clients/open_node.py --testnet
 ```
 
-For remote peers, listen on a reachable interface and supply one or more
-reachable `--seed host:port` endpoints obtained independently. There are no
-built-in operators or hosted seed services. A fresh node without any contact
-will operate in isolation. Peers exchange validated contact hints and verify
-all work and payments locally. Confirmations can be reorganized.
+In a verified package, use the extracted binary and `python3 open_node.py --testnet`
+(Python 3.10+ with Tk). A validator needs neither a balance nor a wallet.
+The desktop storage checkbox opts in to keeping the latest 86,400 heights of
+block bodies. Leave it unchecked on archive nodes.
 
-The optional Chinese desktop console runs with Python 3.10+ and Tk via
-`python3 clients/open_node.py`. In a packaged build run `python3 open_node.py`
-next to the extracted executable. On Unix set the extracted binary executable
-with `chmod +x rld`. See OPERATIONS.zh-CN.md for payments and recovery.
+Supply a reachable peer to join an existing chain. There are no invented defaults
+or mandatory operators. Without an initial contact a new node works in isolation.
+Addresses can be obtained from different people. Repeat `--seed host:port` or
+`--seed-file local.json`. Only direct contacts or verified gossip establish
+connections. Operators have no authority over transaction validity.
 
-## Economics and interoperability
+```sh
+target/release/rld --testnet node --data var/public --seed "${PEER:?supply a peer IP or DNS name and port}"
+```
 
-- Zero initial allocation. The lifetime limit is **4,096,000,000 RLD**,
-  with 10²⁴ atomic units per RLD. One slot opens per second. Each block can
-  consume at most one available slot for 1 RLD. Unused slots remain available.
-- The miner of the accepted block receives all included fees. Mining and
-  transfers remain possible after the last issuance. Ordinary nodes volunteer.
-- ML-DSA-65 authorizes spending. TLS 1.3 uses X25519MLKEM768 and proof of
-  possession of ephemeral ML-DSA-65 peer keys. Peer identity confers no authority.
-- Same-network offline histories support delayed delivery. Transfers between
-  separate domains, bridges, compact ledger proofs and real funds are disabled.
+For a local rehearsal, start a node and then a second one in another terminal:
 
-## Verification
+```sh
+target/release/rld --testnet node --data var/a --listen 127.0.0.1:9736
+target/release/rld --testnet node --data var/b --listen 127.0.0.1:9737 --seed 127.0.0.1:9736
+```
+
+To mine test coins, create an encrypted wallet locally with
+`rld --testnet wallet --wallet test.wallet` and add `--mine-to PUBLIC_ADDRESS`
+to the node command. Keep encrypted wallet backups separate from the ledger.
+The mining service never needs the spending key. Confirmations are probabilistic.
+
+## What is verified
+
+- Zero allocation, 4,096,000,000 RLD lifetime limit, 10²⁴ atoms per RLD.
+  One issuance slot opens per second. Each accepted block can use at most
+  one for 1 RLD. All fees go to the miner, including after subsidy exhaustion.
+- ML-DSA-65 authorizes payments. Peer sessions use TLS 1.3, X25519MLKEM768 and
+  ephemeral ML-DSA-65 peer keys. Spending keys are separate.
+- The testnet accepts up to 64 payments and 800 KiB per block. Existing
+  `open-research` and development IDs keep 32 and 400 KiB. Omitting the
+  network option selects the original research profile.
+- All received blocks are verified locally. Atomic disk snapshots accelerate
+  restart. Use `inspect` for stopped-node state and `audit` for independent
+  full replay on an unpruned store. Old open-PoW journals migrate on first
+  open. Back up the directory first and never alternate client versions.
+- Same-network archives support delayed delivery. Cross-domain settlement,
+  automatic monetary launch and balances migrating across networks are disabled.
+
+## Reproduce
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets --no-deps -- -D warnings
-cargo test --locked --all-targets
+cargo clippy --locked --release --all-targets --no-deps -- -D warnings
+cargo test --locked --release --all-targets
 python3 -B -m unittest discover -s clients
+python3 -B tools/soak_test.py
 python3 -B tools/network_trial.py
-python3 -B tools/network_trial.py --full-cost
+python3 -B tools/stability_trial.py
+python3 -B tools/recovery_trial.py
+python3 -B tools/package.py
+python3 -IB tools/verify_release.py target/distribute
 ```
 
-The first trial uses an isolated development network for multi-page reorgs.
-The second mines on the default research parameters with disposable local
-processes and no external peers. Both use real wallets, signatures and TLS.
+The following optional local tests exercise production-cost work or longer
+synthetic histories. They use temporary storage and never dial external peers.
+
+```sh
+python3 -B tools/window_trial.py
+cargo run --release --locked --example payment_capacity
+cargo run --release --locked --example storage_trial -- 50000
+```
 
 ## History
 
-The previous signed-committee network, measurements, desktop application,
-deployment descriptors and workflows are preserved under
-[legacy/committee](legacy/committee/README.md) for historical replay. Its
-[white paper](legacy/committee/spec/WHITEPAPER.md) describes the old system.
-That tree is outside the root build, CI and distribution. The new genesis,
-account rules, wallet format and keys are distinct. Never point a new node at
-legacy storage or import legacy balances. The exact previous checkout is
-[15980d78](https://github.com/RunlaiDeng/rldcoin/tree/15980d7862a90c589871ec314fb952e1ccc505f5).
+The [previous committee prototype](legacy/committee/README.md) and its
+[paper](legacy/committee/spec/WHITEPAPER.md) are historical. They are outside
+the root build, CI and distribution. Never use those balances, keys or storage
+as input to a live node. Original open PoW source at
+[e9510af1](https://github.com/RunlaiDeng/rldcoin/tree/e9510af1ce155a34cb9f7ba550cf5bd3bd2a76f8).

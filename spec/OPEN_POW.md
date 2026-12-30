@@ -13,8 +13,9 @@ The initial state is empty. The public network ID doubles as the genesis
 parent ID. [The genesis encoding](../src/pow.rs) hashes a protocol domain
 separator, network name, test-mode flag, start, Argon2 costs, time and resource
 parameters, issuance budget and atom scale. It has no dependency on a binary
-digest, package manager, public key or machine identity. The public domain
-starts at Unix second 1798588800. A separately named development domain using
+digest, package manager, public key or machine identity. Both the research and test domains use Unix second 1798588800 as
+their slot origin. This parameter does not establish that a public service
+ran from that date. A separately named development domain using
 reduced costs can never satisfy the public network ID, even with the same name
 and start. There is no mode that creates monetary balances at genesis.
 
@@ -22,8 +23,9 @@ Identifiers are SHA-256 digests represented as 64 lowercase hex characters.
 Fixed-width integers in commitments are big-endian. Text uses a u64 byte
 length followed by the bytes. The block digest covers the protocol tag,
 network, parent, height, Unix seconds, required difficulty, miner, state root,
-ordered payment count and IDs, and a u64 nonce. The block has at most 32
-payments and the normalized compact JSON representation is at most 400 KiB.
+ordered payment count and IDs, and a u64 nonce. On open-research and legacy dev domains the limits are 32 payments
+and 400 KiB of normalized compact JSON per block. Open-testnet-1, the rehearsal
+and the mainnet plan bind 64 payments and 800 KiB in their genesis IDs.
 Unknown fields are rejected. The wire JSON is not used for signing. Account
 commitments include issued atoms, sorted addresses, balances and spend nonces.
 The entire post-state must sum exactly to issuance.
@@ -88,11 +90,33 @@ A seed can introduce peers but cannot name a valid tip. Sync uses block
 locators, fork cursors, bounded pages and a pending payment inventory.
 Connection limits are local resource controls and impose no global node cap.
 
-The journal is append-only with an atomically published local head. Cold
-start checks its committed prefix and revalidates all recorded transitions.
-It does not trust a peer's state snapshot. Full accounts and block history
-are memory-resident and are not pruned. Replaying unbounded history and
-large numbers of branches remains a scaling constraint.
+Up to 32 explicit contacts can be resolved from multiple DNS names
+and local network-bound lists. Testnet and rehearsal clients wait for a
+successful exchange with a known, locally verified tip when starting a miner
+with bootstrap contacts. A peer cannot authorize a new state. Up to four
+expanded non-empty blocks fit one page, with up to 64 blocks during empty
+catch-up. The previous eight-block research format remains interoperable.
+
+A local redb transaction updates the body, fork record, best-height index,
+account changes, pending pool and tip together. The persistent fork records
+contain the parent and reversible account deltas. The 16 MiB database cache
+is separate from the current account state, pending payments and PoW memory.
+The ordered account map shares unchanged leaves across snapshots. Checking a
+state root still visits all accounts. CPU cost grows with active state.
+
+A normal restart loads only locally committed state. It checks network and
+genesis, the active tip, account commitment and amount conservation, pending
+signatures and the last block against the restored parent. This assumes local
+storage integrity, without importing a peer-supplied database. Full audit
+replays the selected chain and all forks and compares the results with the
+stored snapshot. Recover a damaged store by independently syncing a fresh one.
+
+Pruning is a local, explicit option. It discards signed block bodies while
+retaining all heights, chainwork and reversible changes. A heavier fork can
+still replace the selected chain below the watermark. A pruned node may need
+other peers to resubmit a detached payment. It cannot serve the deleted prefix,
+export a full history or audit from genesis. Rebuild from an archive to recover
+those capabilities. Disk usage for indexes and undo data continues to grow.
 
 A versioned `rld-open-pow-branch-v1` archive carries the network ID, height,
 tip and one block per line. A disconnected receiver can independently replay
@@ -102,10 +126,30 @@ Other domains cannot import its spending rights, and receipt of a file is
 never authority to issue, refund or unlock money. Cross-domain settlement
 and instant interstellar delivery are not implemented.
 
+## Public profiles and upgrade procedure
+
+The testnet genesis parent is
+`17de0fa7768f711175ee0476ba89dd90f68ea5176bb972bcf79666f62a50abc0`.
+Its empty state root is
+`8c373c0285551673e76bff66e6e7ba9d4c3d18a88e8b0b37789e1fa3a08a0565`.
+The Python package verifier reconstructs both values independently of Rust.
+The research, test, rehearsal and planned monetary domains are distinct.
+A future monetary release must publish the proposed Unix start and the
+matching independently reproducible network ID before launch. A read-only
+`mainnet-plan --start UNIX_SECONDS` produces these parameters for discussion.
+A rehearsal uses `--mainnet-candidate UNIX_SECONDS` on its own network.
+No schedule is selected here. The test distribution refuses activation.
+Production builds require both public compile-time values RLD_MAINNET_START
+and RLD_MAINNET_ID to agree. They confer no signing or upgrade authority.
+A new ruleset needs published vectors and voluntary client adoption. There
+is no automatic transition of research balances.
+
 ## Evidence and scope
 
-[Tests](../src/pow/tests.rs) cover release boundaries, fee-only operation on
-a synthetic capped prefix, time rules, commitments and work. The process
-trial launches disposable nodes on one host. It does not test a geographically
-distributed network, long disconnections at scale, an independent implementation
-or public economic sustainability. This code is a research implementation.
+[Tests](../src/pow/tests.rs) cover schedule boundaries, fee-only operation on
+a synthetic capped prefix, commitments, work and profile separation.
+[Stability tests](../tests/stability.rs) cover eight development difficulty
+windows and signed blocks. Process trials use disposable peers on one host.
+[Observation](../tools/soak.py) requires independent public endpoints and
+elapsed time. No local trial establishes geography, public uptime, future
+miner economics or the feasibility of millennia of unattended operation.

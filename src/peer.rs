@@ -29,8 +29,11 @@ use std::{
 use tls::Identity;
 
 const BLOCKS: usize = 8;
+// At most eight legacy or four expanded non-empty blocks. Only extend a batch
+// when its previous chunks were empty blocks, each under 1 KiB on the wire.
+const CATCHUP_BLOCKS: usize = 64;
 const CONTROL: usize = 96 * 1024;
-const PAGE: usize = BLOCKS * MAX_BLOCK_BYTES + MAX_TX * 12 * 1024 + 4096;
+const PAGE: usize = BLOCKS * MAX_BLOCK_BYTES + MAX_TX * 12 * 1024 + 4096 + CATCHUP_BLOCKS * 1024;
 const INBOUND: usize = 8;
 const OUTBOUND: usize = 4;
 
@@ -59,6 +62,10 @@ struct Query {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Page {
+    // Present on the new profiles only. The reported tip never selects a
+    // branch. A local check merely tells the miner when it can begin work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tip: Option<String>,
     blocks: Vec<Block>,
     payments: Vec<Payment>,
     hints: Vec<SocketAddr>,
@@ -85,6 +92,7 @@ fn read<T: DeserializeOwned>(stream: &mut impl Read, limit: usize) -> Result<T> 
 }
 
 struct Shared {
+    extended: bool,
     identity: Identity,
     network: String,
     chain: Arc<Mutex<Chain>>,
@@ -126,6 +134,10 @@ impl Shared {
         })
     }
 
+    fn page_chunk(&self) -> usize {
+        if self.extended { BLOCKS / 2 } else { BLOCKS }
+    }
+
     fn page(&self, addr: SocketAddr, query: Query) -> Result<Page> {
         ensure!(
             (1..=MAX_LOCATOR).contains(&query.locator.len())
@@ -142,7 +154,24 @@ impl Shared {
         let hints = self.book().hints(addr);
         let known: HashSet<_> = query.known.into_iter().collect();
         let chain = self.chain()?;
-        let blocks = chain.after(&query.locator, BLOCKS);
+        let chunk = self.page_chunk();
+        let mut blocks = chain.after(&query.locator, chunk);
+        if self.extended {
+            while blocks.len() < CATCHUP_BLOCKS
+                && !blocks.is_empty()
+                && blocks.len().is_multiple_of(chunk)
+                && blocks[blocks.len() - chunk..]
+                    .iter()
+                    .all(|b| b.transactions.is_empty())
+            {
+                let last = blocks.last().context("empty sync batch")?.id();
+                let next = chain.after(&[last], chunk);
+                if next.is_empty() {
+                    break;
+                }
+                blocks.extend(next);
+            }
+        }
         let mut payments = Vec::new();
         let mut offset = 0;
         for (index, id) in chain.pool_ids().iter().enumerate().skip(query.offset) {
@@ -155,6 +184,7 @@ impl Shared {
             }
         }
         Ok(Page {
+            tip: self.extended.then(|| chain.tip().id.clone()),
             blocks,
             payments,
             hints,
@@ -164,16 +194,27 @@ impl Shared {
 
     fn receive(&self, addr: SocketAddr, query: Query, page: Page) -> Result<bool> {
         ensure!(
-            page.blocks.len() <= BLOCKS
+            page.blocks.len()
+                <= (if self.extended {
+                    CATCHUP_BLOCKS
+                } else {
+                    BLOCKS
+                })
+                && (if self.extended {
+                    page.tip.as_deref().is_some_and(valid_id)
+                } else {
+                    page.tip.is_none()
+                })
                 && page.payments.len() <= MAX_TX
                 && page.hints.len() <= HINTS
                 && page.offset <= MAX_POOL,
             "invalid inventory page"
         );
-        let more = page.blocks.len() == BLOCKS || page.payments.len() == MAX_TX;
+        let more = page.blocks.len() >= self.page_chunk() || page.payments.len() == MAX_TX;
         let mut cursor = Cursor {
             block: None,
             offset: page.offset,
+            caught_up: false,
         };
         for block in page.blocks {
             ensure!(
@@ -195,6 +236,9 @@ impl Shared {
         for tx in page.payments {
             let _ = self.chain()?.submit(tx);
         }
+        if let Some(tip) = page.tip {
+            cursor.caught_up = self.chain()?.contains(&tip);
+        }
         self.book().learn(addr, page.hints, cursor);
         Ok(more)
     }
@@ -214,7 +258,7 @@ impl Shared {
         };
         let other = read(&mut stream, CONTROL)?;
         let page = self.page(addr, other)?;
-        let more = page.blocks.len() == BLOCKS || page.payments.len() == MAX_TX;
+        let more = page.blocks.len() >= self.page_chunk() || page.payments.len() == MAX_TX;
         send(&mut stream, &page, PAGE)?;
         Ok(self.receive(addr, query, read(&mut stream, PAGE)?)? || more)
     }
@@ -264,7 +308,8 @@ impl Shared {
             "network": self.network, "height": tip.height, "tip": tip.id,
             "state_root": tip.state_root, "total_work": tip.total_work.to_string(),
             "issued": tip.issued.to_string(), "next_difficulty": tip.next_difficulty,
-            "accounts": chain.accounts().len(),
+            "accounts": chain.accounts().len(), "locator": chain.locator(),
+            "storage_bytes": chain.storage_bytes(), "pruned_through": chain.pruned_through(),
             "address": address, "balance": account.balance.to_string(), "nonce": account.nonce,
             "pending": chain.pool_ids().len(), "peers": peers
         }))
@@ -323,6 +368,14 @@ impl Peer {
     pub fn peers(&self) -> Vec<SocketAddr> {
         self.shared.book().peers()
     }
+    /// At least one reachable peer's current tip has been checked locally.
+    /// This is a startup hint, never a condition of block validity.
+    pub fn caught_up(&self) -> bool {
+        self.shared.book().caught_up()
+    }
+    pub fn refresh_seeds(&self, seeds: Vec<SocketAddr>) -> Result<()> {
+        self.shared.book().set_seeds(seeds)
+    }
 }
 
 impl Drop for Peer {
@@ -347,12 +400,18 @@ pub fn start(
     let local = listener.local_addr()?;
     let advertise = advertise.unwrap_or(local);
     let book = Book::new(local, advertise, seeds)?;
-    let network = chain
-        .lock()
-        .map_err(|_| anyhow::anyhow!("chain unavailable"))?
-        .net()
-        .id();
+    let (network, extended) = {
+        let lock = chain
+            .lock()
+            .map_err(|_| anyhow::anyhow!("chain unavailable"))?;
+        let net = lock.net();
+        (
+            net.id(),
+            net.is_testnet() || net.is_candidate() || net.is_mainnet(),
+        )
+    };
     let shared = Arc::new(Shared {
+        extended,
         identity: Identity::new()?,
         network,
         chain,

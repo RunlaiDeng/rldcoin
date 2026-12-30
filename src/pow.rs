@@ -51,7 +51,8 @@ pub struct Block {
     pub nonce: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Tip {
     pub id: String,
     pub height: u64,
@@ -68,14 +69,14 @@ fn add_text(hash: &mut Sha256, text: &str) {
     hash.update(text.as_bytes());
 }
 
-fn state_root(network: &str, accounts: &Accounts, issued: u128) -> Result<String> {
+pub(crate) fn state_root(network: &str, accounts: &Accounts, issued: u128) -> Result<String> {
     let mut hash = Sha256::new();
     hash.update(b"RLD-OPEN-STATE-1");
     add_text(&mut hash, network);
     hash.update(issued.to_be_bytes());
     hash.update((accounts.len() as u64).to_be_bytes());
     let mut sum = 0u128;
-    for (address, account) in accounts {
+    for (address, account) in accounts.iter() {
         add_text(&mut hash, address);
         hash.update(account.balance.to_be_bytes());
         hash.update(account.nonce.to_be_bytes());
@@ -115,6 +116,96 @@ impl Block {
 }
 
 impl Network {
+    /// Public testing uses the production work parameters with its own
+    /// genesis parent. A dev network with the same name always has a different ID.
+    pub fn testnet() -> Self {
+        Self {
+            domain: "open-testnet-1".into(),
+            start: START,
+            dev: false,
+        }
+    }
+
+    /// Exercise a scheduled start without assigning a launch date or ever
+    /// allowing rehearsal history to become a monetary chain.
+    pub fn candidate(start: u64) -> Result<Self> {
+        Self::scheduled("mainnet-rehearsal-1", start)
+    }
+
+    fn scheduled(domain: &str, start: u64) -> Result<Self> {
+        ensure!(
+            start > 0 && start.checked_add((CAP / ATOMS - 1) as u64).is_some(),
+            "invalid issuance schedule"
+        );
+        Ok(Self {
+            domain: domain.into(),
+            start,
+            dev: false,
+        })
+    }
+
+    /// Compute the canonical production genesis for review. Creating a plan
+    /// never activates a network. Work and validation require a matching build.
+    pub fn mainnet_plan(start: u64) -> Result<Self> {
+        Self::scheduled("open-mainnet-1", start)
+    }
+
+    /// These public constants identify a release, not a signing key or a
+    /// remotely changeable setting. Ordinary test builds have neither pin.
+    pub fn mainnet() -> Result<Self> {
+        Self::from_pins(
+            option_env!("RLD_MAINNET_START"),
+            option_env!("RLD_MAINNET_ID"),
+        )
+    }
+
+    fn from_pins(start: Option<&str>, expected: Option<&str>) -> Result<Self> {
+        let (Some(start), Some(expected)) = (start, expected) else {
+            anyhow::bail!("monetary mainnet is disabled in this build")
+        };
+        let net = Self::mainnet_plan(start.parse()?)?;
+        ensure!(
+            start == net.start.to_string() && net.id() == expected,
+            "compiled mainnet genesis mismatch"
+        );
+        Ok(net)
+    }
+
+    fn require_launch(&self, now: u64) -> Result<()> {
+        if self.is_mainnet() {
+            ensure!(now >= self.start, "mainnet start pending");
+            ensure!(
+                *self == Self::mainnet()?,
+                "mainnet plan does not match this build"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn is_mainnet(&self) -> bool {
+        !self.dev && self.domain == "open-mainnet-1"
+    }
+
+    pub fn is_testnet(&self) -> bool {
+        !self.dev && self.domain == "open-testnet-1"
+    }
+
+    pub fn is_candidate(&self) -> bool {
+        !self.dev && self.domain == "mainnet-rehearsal-1"
+    }
+
+    pub fn directory(&self) -> String {
+        if self.dev {
+            format!("dev-{}", self.id())
+        } else if self.is_candidate() || self.is_mainnet() {
+            format!("{}-{}", self.domain, self.start)
+        } else if self.is_testnet() {
+            self.domain.clone()
+        } else {
+            "open-pow".into()
+        }
+    }
+
     /// A separate, deliberately cheap test universe. No runtime parameter can
     /// select these costs for an open-research header.
     pub fn dev(name: &str, start: u64) -> Result<Self> {
@@ -147,6 +238,19 @@ impl Network {
         if self.dev { 4 } else { 64 }
     }
 
+    // The existing research chain and development fixtures keep their original
+    // genesis IDs. Every new profile commits both expanded limits in genesis.
+    pub fn max_transactions(&self) -> usize {
+        if self.is_testnet() || self.is_candidate() || self.is_mainnet() {
+            2 * MAX_TX
+        } else {
+            MAX_TX
+        }
+    }
+    pub fn max_block_bytes(&self) -> usize {
+        self.max_transactions() * (MAX_BLOCK_BYTES / MAX_TX)
+    }
+
     pub fn id(&self) -> String {
         let mut hash = Sha256::new();
         hash.update(RULES);
@@ -161,8 +265,8 @@ impl Network {
             FUTURE_SECONDS,
             self.initial_difficulty(),
             MAX_DIFFICULTY,
-            MAX_TX as u64,
-            MAX_BLOCK_BYTES as u64,
+            self.max_transactions() as u64,
+            self.max_block_bytes() as u64,
         ] {
             hash.update(n.to_be_bytes());
         }
@@ -240,8 +344,8 @@ impl Network {
             "invalid miner or state root"
         );
         ensure!(
-            block.transactions.len() <= MAX_TX
-                && serde_json::to_vec(block)?.len() <= MAX_BLOCK_BYTES,
+            block.transactions.len() <= self.max_transactions()
+                && serde_json::to_vec(block)?.len() <= self.max_block_bytes(),
             "block exceeds limits"
         );
         Ok(())
@@ -255,7 +359,12 @@ impl Network {
         block: &Block,
         now: u64,
     ) -> Result<Tip> {
+        self.require_launch(now)?;
         self.shape(parent, block)?;
+        ensure!(
+            !self.is_candidate() || now >= self.start,
+            "candidate start pending"
+        );
         ensure!(
             block.timestamp <= now.saturating_add(FUTURE_SECONDS),
             "future block"
@@ -274,12 +383,12 @@ impl Network {
             .total_work
             .checked_add(u128::from(block.difficulty))
             .context("work overflow")?;
-        let window_start = if (block.height - 1) % WINDOW == 0 {
+        let window_start = if (block.height - 1).is_multiple_of(WINDOW) {
             block.timestamp
         } else {
             parent.window_start
         };
-        let next_difficulty = if block.height % WINDOW == 0 {
+        let next_difficulty = if block.height.is_multiple_of(WINDOW) {
             retarget(block.difficulty, block.timestamp - window_start)
         } else {
             block.difficulty
@@ -317,6 +426,7 @@ impl Network {
         transactions: Vec<Payment>,
         timestamp: u64,
     ) -> Result<Job> {
+        self.require_launch(crate::now())?;
         let mut block = Block {
             network: self.id(),
             parent: parent.id.clone(),

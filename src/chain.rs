@@ -1,21 +1,24 @@
-//! Fully verified fork tree. Only the best tip and pending overlay keep complete
-//! balances. Side branches store reversible deltas for the accounts they touch.
+//! Fully verified fork tree. History, height indexes and undo data live on disk.
+//! Only the working account view and bounded pending pool stay resident.
+mod disk;
 mod journal;
 use crate::{
     payment::{Account, Accounts, Payment},
-    pow::{Block, MAX_TX, Network, Tip},
+    pow::{Block, MAX_TX, Network, Tip, state_root},
 };
 use anyhow::{Context, Result, ensure};
+use disk::Disk;
 use journal::Journal;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     path::Path,
 };
 
 pub const MAX_POOL: usize = 32 * MAX_TX;
 pub const MAX_LOCATOR: usize = 74;
 
+// Reader for the original research network journal.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Event {
@@ -23,194 +26,227 @@ enum Event {
     Payment(Payment),
 }
 
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Change {
     key: String,
     before: Option<Account>,
     after: Option<Account>,
 }
 
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Entry {
     tip: Tip,
-    block: Option<Block>, // Genesis is an anchor, never a mined block.
+    parent: String,
     changes: Vec<Change>,
+}
+
+#[derive(Default)]
+struct Pool {
+    pending: Vec<Payment>,
+    ids: HashMap<String, usize>,
+    projected: Accounts,
 }
 
 pub struct Chain {
     network: Network,
-    entries: HashMap<String, Entry>,
-    best: Vec<String>,
+    disk: Disk,
+    tip: Tip,
     balances: Accounts,
-    confirmed: HashSet<String>,
-    pending: Vec<Payment>,
-    pending_ids: HashMap<String, usize>,
-    projected: Accounts,
-    journal: Option<Journal>, // Absent only during the initial replay.
+    pool: Pool,
+    // One verified branch view accelerates consecutive pages of a long fork.
+    // It shares unchanged account leaves and never retains block bodies.
+    side: Option<(String, Accounts)>,
 }
 
 impl Chain {
+    /// Explicit audit: re-execute all transactions and work, including forks.
     pub fn open(dir: &Path, net: Network, now: u64) -> Result<Self> {
-        let genesis = net.genesis();
-        let id = genesis.id.clone();
-        let first = Entry {
-            tip: genesis,
-            block: None,
-            changes: vec![],
-        };
-        let mut chain = Self {
-            network: net,
-            entries: HashMap::from([(id.clone(), first)]),
-            best: vec![id],
-            balances: Accounts::default(),
-            confirmed: HashSet::new(),
-            pending: vec![],
-            pending_ids: HashMap::new(),
-            projected: Accounts::default(),
-            journal: None,
-        };
-        let network = chain.network.id();
-        let journal = Journal::open(dir, &network, |data| {
-            match serde_json::from_slice(data)? {
-                Event::Block(block) => {
-                    ensure!(!chain.contains(&block.id()), "repeated block in journal");
-                    chain.insert(block, now)?;
-                }
-                Event::Payment(tx) => ensure!(chain.submit(tx)?, "repeated payment in journal"),
-            }
-            Ok(())
-        })?;
-        chain.journal = Some(journal);
+        let chain = Self::open_fast(dir, net, now)?;
+        chain.audit(now)?;
         Ok(chain)
+    }
+
+    /// Load only locally committed accounts. Never install a peer snapshot.
+    pub fn open_fast(dir: &Path, net: Network, now: u64) -> Result<Self> {
+        Disk::open_chain(dir, net, now)
+    }
+
+    pub fn storage_bytes(&self) -> u64 {
+        self.disk.size()
+    }
+
+    pub fn pruned_through(&self) -> u64 {
+        self.disk.pruned
+    }
+
+    pub fn prune_incremental(&mut self, keep: u64) -> Result<u64> {
+        ensure!(
+            keep >= crate::pow::WINDOW,
+            "retain at least one difficulty window"
+        );
+        self.disk.prune_to(self.tip.height.saturating_sub(keep))
+    }
+
+    pub fn prune(&mut self, keep: u64) -> Result<u64> {
+        let removed = self.prune_incremental(keep)?;
+        self.disk.compact()?;
+        Ok(removed)
     }
 
     pub fn net(&self) -> &Network {
         &self.network
     }
-
     pub fn tip(&self) -> &Tip {
-        &self.entries[self.best.last().expect("genesis")].tip
+        &self.tip
     }
-
     pub fn accounts(&self) -> &Accounts {
         &self.balances
     }
-
     pub fn pool(&self) -> Vec<Payment> {
-        self.pending.clone()
+        self.pool.pending.clone()
     }
-
+    pub fn block_payments(&self) -> Vec<Payment> {
+        self.pool
+            .pending
+            .iter()
+            .take(self.network.max_transactions())
+            .cloned()
+            .collect()
+    }
     pub fn pool_ids(&self) -> Vec<String> {
-        let mut ids = vec![String::new(); self.pending.len()];
-        for (id, &position) in &self.pending_ids {
-            ids[position].clone_from(id);
+        let mut ids = vec![String::new(); self.pool.ids.len()];
+        for (id, &pos) in &self.pool.ids {
+            ids[pos].clone_from(id);
         }
         ids
     }
-
     pub fn payment(&self, id: &str) -> Option<Payment> {
-        self.pending_ids.get(id).map(|&i| self.pending[i].clone())
+        self.pool
+            .ids
+            .get(id)
+            .map(|&pos| self.pool.pending[pos].clone())
     }
 
     pub fn block(&self, id: &str) -> Option<Block> {
-        self.entries.get(id)?.block.clone()
+        let entry = self.disk.entry(id).ok()?;
+        self.disk.body(&entry.tip).ok()
     }
 
     pub fn contains(&self, id: &str) -> bool {
-        self.entries.contains_key(id)
+        self.disk.has(id).unwrap_or(false)
     }
 
     pub fn locator(&self) -> Vec<String> {
-        self.locator_from(&self.tip().id)
+        self.locator_from(&self.tip.id)
     }
 
-    /// Include the side-branch cursor while downloading a longer competing fork.
     pub fn locator_from(&self, id: &str) -> Vec<String> {
-        let Some(mut entry) = self.entries.get(id) else {
-            return vec![];
-        };
+        self.try_locator(id).unwrap_or_default()
+    }
+
+    fn try_locator(&self, id: &str) -> Result<Vec<String>> {
+        let mut entry = self.disk.entry(id)?;
         let mut result = Vec::new();
-        let mut step = 1usize;
+        let mut step = 1u64;
         loop {
             result.push(entry.tip.id.clone());
             if entry.tip.height == 0 {
-                break;
+                return Ok(result);
             }
             if result.len() >= 10 {
                 step = step.saturating_mul(2);
             }
-            let target = entry.tip.height.saturating_sub(step as u64);
+            let target = entry.tip.height.saturating_sub(step);
             while entry.tip.height > target {
-                if self.active(&entry.tip) {
-                    entry = &self.entries[&self.best[target as usize]];
+                if self.disk.active(&entry.tip)? {
+                    entry = self.disk.entry(&self.disk.at(target)?)?;
+                    ensure!(entry.tip.height == target, "locator index mismatch");
                     break;
                 }
-                entry = &self.entries[&entry.block.as_ref().expect("non-genesis").parent];
+                entry = self.disk.parent(&entry)?;
             }
         }
-        result
     }
 
-    /// Return the selected branch, in height order, after the newest shared entry.
+    /// Never send a page with gaps. A pruned node cannot serve genesis sync.
     pub fn after(&self, locator: &[String], limit: usize) -> Vec<Block> {
-        let Some(height) = locator
+        let common = locator
             .iter()
-            .filter_map(|id| self.entries.get(id))
-            .filter(|entry| self.active(&entry.tip))
-            .map(|entry| entry.tip.height as usize)
-            .max()
-        else {
-            return Vec::new();
-        };
-        self.best[height + 1..]
-            .iter()
-            .take(limit)
-            .filter_map(|id| self.block(id))
-            .collect()
-    }
-
-    fn active(&self, tip: &Tip) -> bool {
-        self.best.get(tip.height as usize) == Some(&tip.id)
-    }
-
-    /// Build the requested parent view from reversible per-block deltas.
-    /// The normal extension path only needs a working copy of the current state.
-    fn parent_view<'a>(&'a self, mut parent: &'a Entry) -> (Accounts, usize, Vec<String>) {
-        let mut path = vec![];
-        while !self.active(&parent.tip) {
-            path.push(parent.tip.id.clone());
-            parent = &self.entries[&parent.block.as_ref().expect("fork block").parent];
+            .filter_map(|id| self.disk.entry(id).ok())
+            .filter(|e| self.disk.active(&e.tip).unwrap_or(false))
+            .map(|e| e.tip.height)
+            .max();
+        let Some(h) = common else { return vec![] };
+        if h < self.disk.pruned || h >= self.tip.height {
+            return vec![];
         }
-        let common = parent.tip.height as usize;
-        let mut accounts = self.balances.clone();
-        for id in self.best[common + 1..].iter().rev() {
-            for change in &self.entries[id].changes {
-                change.restore(&mut accounts, change.before);
+        let mut blocks = Vec::new();
+        for height in (h + 1..=self.tip.height).take(limit) {
+            let Some(block) = self.disk.at(height).ok().and_then(|id| self.block(&id)) else {
+                break;
+            };
+            if block.height != height {
+                break;
             }
+            blocks.push(block);
+        }
+        blocks
+    }
+
+    fn fork_path(&self, parent: &Entry) -> Result<(u64, Vec<String>)> {
+        if parent.tip.id == self.tip.id {
+            return Ok((self.tip.height, vec![]));
+        }
+        let mut path = Vec::new();
+        let mut cursor = self.disk.entry(&parent.tip.id)?;
+        while !self.disk.active(&cursor.tip)? {
+            path.push(cursor.tip.id.clone());
+            cursor = self.disk.parent(&cursor)?;
         }
         path.reverse();
-        for id in &path {
-            for change in &self.entries[id].changes {
-                change.restore(&mut accounts, change.after);
-            }
-        }
-        (accounts, common, path)
+        Ok((cursor.tip.height, path))
     }
 
-    /// Validate side branches too. A tie goes to the lexicographically smaller
-    /// canonical block ID, independent of delivery order or local timestamps.
-    pub fn insert(&mut self, block: Block, now: u64) -> Result<bool> {
-        let id = block.id();
-        if self.contains(&id) {
-            return Ok(false);
+    /// Undo to the common ancestor and apply the other branch. These reversible
+    /// deltas survive body pruning, so pruning does not confer finality.
+    fn parent_view(&self, parent: &Entry) -> Result<Accounts> {
+        if parent.tip.id == self.tip.id {
+            return Ok(self.balances.clone());
+        }
+        if let Some((id, view)) = &self.side
+            && *id == parent.tip.id
+        {
+            return Ok(view.clone());
+        }
+        let (common, path) = self.fork_path(parent)?;
+        let mut accounts = self.balances.clone();
+        for height in (common..self.tip.height).rev() {
+            let entry = self.disk.entry(&self.disk.at(height + 1)?)?;
+            entry.apply_delta(&mut accounts, false)?;
+        }
+        for id in &path {
+            self.disk.entry(id)?.apply_delta(&mut accounts, true)?;
         }
         ensure!(
-            block.transactions.len() <= MAX_TX,
+            state_root(&self.network.id(), &accounts, parent.tip.issued)? == parent.tip.state_root,
+            "branch account state mismatch"
+        );
+        Ok(accounts)
+    }
+
+    fn verify_entry(
+        &self,
+        parent: &Tip,
+        balances: &mut Accounts,
+        block: &Block,
+        now: u64,
+    ) -> Result<Entry> {
+        ensure!(
+            block.transactions.len() <= self.network.max_transactions(),
             "block transaction limit"
         );
-        let parent = self
-            .entries
-            .get(&block.parent)
-            .context("unknown block parent")?;
-        let (mut balances, common, mut path) = self.parent_view(parent);
         let mut keys = BTreeSet::from([block.miner.clone()]);
         for tx in &block.transactions {
             keys.insert(tx.sender.clone());
@@ -224,131 +260,188 @@ impl Chain {
                 after: None,
             })
             .collect();
-        let tip = self
-            .network
-            .verify(&parent.tip, &mut balances, &block, now)?;
-        ensure!(tip.id == id, "verified block ID mismatch");
+        let tip = self.network.verify(parent, balances, block, now)?;
         for change in &mut changes {
             change.after = balances.get(&change.key).copied();
         }
-        let best = self.tip();
-        let wins =
-            tip.total_work > best.total_work || (tip.total_work == best.total_work && id < best.id);
-        if let Some(store) = &mut self.journal {
-            store.append(&serde_json::to_vec(&Event::Block(block.clone()))?)?;
+        Ok(Entry {
+            tip,
+            parent: block.parent.clone(),
+            changes,
+        })
+    }
+
+    pub fn insert(&mut self, block: Block, now: u64) -> Result<bool> {
+        let id = block.id();
+        if self.disk.has(&id)? {
+            return Ok(false);
         }
-        self.entries.insert(
-            id.clone(),
-            Entry {
-                tip,
-                block: Some(block),
-                changes,
-            },
-        );
+        let parent = self
+            .disk
+            .entry(&block.parent)
+            .context("unknown block parent")?;
+        let mut balances = self.parent_view(&parent)?;
+        let entry = self.verify_entry(&parent.tip, &mut balances, &block, now)?;
+        ensure!(entry.tip.id == id, "verified block ID mismatch");
+        let wins = better(&entry.tip, &self.tip);
         if wins {
+            let (common, mut path) = self.fork_path(&parent)?;
+            let mut touched = BTreeSet::new();
+            let mut detached = Vec::new();
+            for h in common..self.tip.height {
+                let old = self.disk.entry(&self.disk.at(h + 1)?)?;
+                touched.extend(old.changes.iter().map(|c| c.key.clone()));
+                if old.tip.height > self.disk.pruned && detached.len() < MAX_POOL {
+                    detached.extend(
+                        self.disk
+                            .body(&old.tip)?
+                            .transactions
+                            .into_iter()
+                            .take(MAX_POOL - detached.len()),
+                    );
+                }
+            }
+            for key in &path {
+                touched.extend(self.disk.entry(key)?.changes.into_iter().map(|c| c.key));
+            }
+            touched.extend(entry.changes.iter().map(|c| c.key.clone()));
             path.push(id);
-            let detached = self.best.split_off(common + 1);
-            for old in &detached {
-                for tx in &self.entries[old]
-                    .block
-                    .as_ref()
-                    .expect("detached block")
-                    .transactions
-                {
-                    self.confirmed.remove(&tx.id());
-                }
-            }
-            for new in &path {
-                for tx in &self.entries[new]
-                    .block
-                    .as_ref()
-                    .expect("attached block")
-                    .transactions
-                {
-                    self.confirmed.insert(tx.id());
-                }
-            }
-            self.best.extend(path);
+            // Appending an empty block adds only a miner credit. No pending
+            // debit can become invalid. Keep all signatures and pool rows intact.
+            let simple = common == self.tip.height && block.transactions.is_empty();
+            let mut projected = self.pool.projected.clone();
+            let pool = if simple {
+                crate::payment::credit(
+                    &mut projected,
+                    &block.miner,
+                    entry.tip.issued - self.tip.issued,
+                )?;
+                None
+            } else {
+                Some(Pool::rebuild(
+                    &self.network.id(),
+                    &balances,
+                    detached,
+                    &self.pool.pending,
+                ))
+            };
+            let transition = disk::Transition {
+                common,
+                path: &path,
+                accounts: &balances,
+                touched,
+                pool: pool.as_ref(),
+            };
+            self.disk.persist(&entry, &block, Some(transition))?;
+            self.side = None;
+            self.tip = entry.tip;
             self.balances = balances;
-            self.rebuild_pool(&detached);
+            if let Some(pool) = pool {
+                self.pool = pool
+            } else {
+                self.pool.projected = projected;
+            }
+        } else {
+            self.disk.persist(&entry, &block, None)?;
+            self.side = Some((id, balances));
         }
         Ok(wins)
     }
 
-    /// Restore detached payments oldest first, including their dependencies,
-    /// before admitting the old pool. Never queue payments already spent by the
-    /// new branch. A retry pass lets a later credit unlock an earlier payment.
-    /// Above MAX_POOL, later detached payments remain in their archived blocks
-    /// and can be submitted again once a slot opens.
-    fn rebuild_pool(&mut self, detached: &[String]) {
-        let previous = std::mem::take(&mut self.pending);
-        self.projected.clone_from(&self.balances);
-        self.pending_ids.clear();
-        let network = self.net().id();
-        let mut candidates: Vec<_> = detached
-            .iter()
-            .flat_map(|id| {
-                &self.entries[id]
-                    .block
-                    .as_ref()
-                    .expect("detached block")
-                    .transactions
-            })
-            .chain(previous.iter())
-            .collect();
+    pub fn submit(&mut self, tx: Payment) -> Result<bool> {
+        let id = tx.id();
+        if self.pool.ids.contains_key(&id) {
+            return Ok(false);
+        }
+        if self
+            .balances
+            .get(&tx.sender)
+            .is_some_and(|a| a.nonce >= tx.nonce)
+        {
+            tx.verify(&self.network.id())?;
+            return Ok(false);
+        }
+        ensure!(self.pool.pending.len() < MAX_POOL, "payment pool full");
+        let mut state = self.pool.projected.clone();
+        tx.apply(&self.network.id(), &mut state)?;
+        self.disk.pending(self.pool.pending.len(), &tx)?;
+        self.pool.projected = state;
+        self.pool.ids.insert(id, self.pool.pending.len());
+        self.pool.pending.push(tx);
+        Ok(true)
+    }
+}
+
+fn better(tip: &Tip, other: &Tip) -> bool {
+    tip.total_work > other.total_work || (tip.total_work == other.total_work && tip.id < other.id)
+}
+
+impl Pool {
+    fn rebuild(
+        network: &str,
+        balances: &Accounts,
+        mut candidates: Vec<Payment>,
+        previous: &[Payment],
+    ) -> Self {
+        let mut pool = Self {
+            projected: balances.clone(),
+            ..Self::default()
+        };
+        candidates.extend_from_slice(previous);
         loop {
-            let count = self.pending.len();
-            candidates.retain(|&tx| {
-                if self.pending.len() == MAX_POOL {
+            let count = pool.pending.len();
+            candidates.retain(|tx| {
+                if pool.pending.len() == MAX_POOL {
                     return false;
                 }
-                let sender = self.projected.get(&tx.sender).copied().unwrap_or_default();
+                let sender = pool.projected.get(&tx.sender).copied().unwrap_or_default();
                 if tx.nonce <= sender.nonce {
                     return false;
                 }
-                if tx.nonce != sender.nonce + 1 || sender.balance < tx.amount + tx.fee {
+                if tx.nonce != sender.nonce + 1
+                    || tx
+                        .amount
+                        .checked_add(tx.fee)
+                        .is_none_or(|v| sender.balance < v)
+                {
                     return true;
                 }
-                if tx.apply(&network, &mut self.projected).is_ok() {
-                    self.pending_ids.insert(tx.id(), self.pending.len());
-                    self.pending.push(tx.clone());
+                if tx.apply(network, &mut pool.projected).is_ok() {
+                    pool.ids.insert(tx.id(), pool.pending.len());
+                    pool.pending.push(tx.clone());
                 }
                 false
             });
-            if self.pending.len() == count
-                || self.pending.len() == MAX_POOL
+            if pool.pending.len() == count
+                || pool.pending.len() == MAX_POOL
                 || candidates.is_empty()
             {
                 break;
             }
         }
-    }
-
-    pub fn submit(&mut self, tx: Payment) -> Result<bool> {
-        let id = tx.id();
-        if self.confirmed.contains(&id) || self.pending_ids.contains_key(&id) {
-            return Ok(false);
-        }
-        ensure!(self.pending.len() < MAX_POOL, "payment pool full");
-        let mut state = self.projected.clone();
-        tx.apply(&self.network.id(), &mut state)?;
-        if let Some(store) = &mut self.journal {
-            store.append(&serde_json::to_vec(&Event::Payment(tx.clone()))?)?;
-        }
-        self.projected = state;
-        self.pending_ids.insert(id, self.pending.len());
-        self.pending.push(tx);
-        Ok(true)
+        pool
     }
 }
 
-impl Change {
-    fn restore(&self, accounts: &mut Accounts, value: Option<Account>) {
-        if let Some(account) = value {
-            accounts.insert(self.key.clone(), account);
-        } else {
-            accounts.remove(&self.key);
+impl Entry {
+    fn apply_delta(&self, accounts: &mut Accounts, forward: bool) -> Result<()> {
+        for change in &self.changes {
+            let (from, to) = if forward {
+                (change.before, change.after)
+            } else {
+                (change.after, change.before)
+            };
+            ensure!(
+                accounts.get(&change.key).copied() == from,
+                "invalid account delta"
+            );
+            if let Some(account) = to {
+                accounts.insert(change.key.clone(), account);
+            } else {
+                accounts.remove(&change.key);
+            }
         }
+        Ok(())
     }
 }
 
