@@ -1,5 +1,5 @@
 use super::{Policy, check, credit, history, prefix, replay_state};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use rld_protocol::{
     codec::{Amount, Blob, Id, encode, hash, tagged},
     crypto, model::*, pq,
