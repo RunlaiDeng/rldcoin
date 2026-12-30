@@ -13,3 +13,8 @@ AGENTS.md
 /legacy/committee/target/
 __pycache__/
 *.pyc
+*.redb
+*.db
+*.db-journal
+*.db-shm
+*.db-wal

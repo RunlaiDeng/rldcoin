@@ -18,8 +18,8 @@ def wait(console, ready):
         time.sleep(0.02)
 
 
-def trial(root, folder):
-    console = Console(root, SimpleNamespace(rld=binary(), seed=[], data=folder))
+def trial(root, folder, testnet):
+    console = Console(root, SimpleNamespace(rld=binary(), seed=[], data=folder, testnet=testnet))
     try:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -41,9 +41,10 @@ def trial(root, folder):
 
 
 if __name__ == "__main__":
-    window = tk.Tk()
-    try:
-        with tempfile.TemporaryDirectory() as folder:
-            trial(window, Path(folder))
-    finally:
-        window.destroy()
+    for use_testnet in (False, True):
+        window = tk.Tk()
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                trial(window, Path(folder), use_testnet)
+        finally:
+            window.destroy()

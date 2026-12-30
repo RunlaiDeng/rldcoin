@@ -15,6 +15,7 @@ const CAPACITY: usize = 64;
 pub(super) struct Cursor {
     pub block: Option<String>,
     pub offset: usize,
+    pub caught_up: bool,
 }
 
 struct Entry {
@@ -71,14 +72,49 @@ impl Book {
             entries: BTreeMap::new(),
             progress: VecDeque::new(),
         };
-        for seed in seeds {
-            ensure!(
-                !seed.ip().is_unspecified() && !seed.ip().is_multicast() && seed.port() > 0,
-                "bad bootstrap endpoint"
-            );
-            book.add(seed, true);
-        }
+        book.set_seeds(seeds)?;
         Ok(book)
+    }
+
+    // Refresh only operator-provided contacts. Previously successful peers
+    // can remain ordinary neighbors after the seed list changes.
+    pub fn set_seeds(&mut self, seeds: Vec<SocketAddr>) -> Result<()> {
+        ensure!(
+            seeds.len() <= CAPACITY / 2
+                && seeds
+                    .iter()
+                    .all(|s| !s.ip().is_unspecified() && !s.ip().is_multicast() && s.port() > 0),
+            "bad bootstrap endpoints"
+        );
+        self.entries.retain(|addr, entry| {
+            let old = entry.seed;
+            entry.seed = seeds.contains(addr);
+            !old || entry.seed || entry.busy || entry.verified
+        });
+        for seed in seeds {
+            if self.entries.contains_key(&seed) || seed == self.listen || seed == self.advertise {
+                continue;
+            }
+            if self.entries.len() == CAPACITY {
+                let victim = self
+                    .entries
+                    .iter()
+                    .filter(|(_, e)| !e.seed && !e.busy)
+                    .min_by_key(|(_, e)| e.verified)
+                    .map(|(&addr, _)| addr);
+                if let Some(addr) = victim {
+                    self.entries.remove(&addr);
+                }
+            }
+            self.add(seed, true);
+        }
+        Ok(())
+    }
+
+    pub fn caught_up(&self) -> bool {
+        self.entries.iter().any(|(&addr, entry)| {
+            entry.verified && entry.failures == 0 && self.cursor(addr).caught_up
+        })
     }
 
     pub fn eligible(listen: SocketAddr, addr: SocketAddr) -> bool {

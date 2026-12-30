@@ -1,4 +1,4 @@
-"""Optional local console for the Rldcoin research node. Python 3.10+ with Tk."""
+"""Optional local console for the Rldcoin research and public test networks. Python 3.10+ with Tk."""
 import argparse
 import ipaddress
 import json
@@ -12,6 +12,10 @@ import threading
 # Import Tk only when launching the UI, so the adapter can be tested headlessly.
 FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 DEFAULT_DATA = Path.home() / ".rldcoin" / "open-pow"
+TESTNET_DATA = DEFAULT_DATA.parent / "open-testnet-1"
+TESTNET = "17de0fa7768f711175ee0476ba89dd90f68ea5176bb972bcf79666f62a50abc0"
+RESEARCH = "85faf483a864762b553692f2d6ab8f08dcbddbb9eb6f23d882552945d0f3e0eb"
+KEEP = 86_400
 
 
 def binary():
@@ -56,13 +60,17 @@ def endpoint(text, *, seed=False, local=False):
     return f"{host}:{int(port)}"
 
 
-def node_args(exe, data, listen, seeds, recipient=None):
+def node_args(exe, data, listen, seeds, recipient=None, *, testnet=False, seed_files=(), prune=False):
     if not data.strip():
         raise ValueError("请选择专用节点目录。")
-    cmd = [str(exe), "node", "--data", str(Path(data).expanduser().resolve()),
+    cmd = [str(exe), *(["--testnet"] if testnet else []), "node", "--data", str(Path(data).expanduser().resolve()),
            "--listen", endpoint(listen.strip())]
     for peer in dict.fromkeys(re.findall(r"[^,，\s]+", seeds)):
         cmd += ["--seed", endpoint(peer, seed=True)]
+    for path in seed_files:
+        cmd += ["--seed-file", str(Path(path).expanduser().resolve())]
+    if prune:
+        cmd += ["--prune-keep", str(KEEP)]
     if recipient is not None:
         cmd += ["--mine-to", address(recipient)]
     return cmd
@@ -122,7 +130,11 @@ class Console:
         self.child = self.peer = self.network = None
         self.busy = self.wallet_busy = self.closing = self.stopping = False
         self.results = queue.SimpleQueue()
-        root.title("Rldcoin  ·  开放工作量研究网")
+        self.testnet = tk.BooleanVar(value=getattr(args, "testnet", False))
+        self.prune = tk.BooleanVar(value=False)
+        self.seed_files = list(getattr(args, "seed_file", []))
+        self.banner = tk.StringVar()
+        root.title("Rldcoin  ·  开放工作量全节点")
         root.minsize(760, 500)
         style = ttk.Style(root)
         if "clam" in style.theme_names():
@@ -135,12 +147,13 @@ class Console:
         top.pack(fill="x")
         tk.Label(top, text="Rldcoin   /   本地节点", fg="white", bg="#103439",
                  font=("TkDefaultFont", 17, "bold")).pack(side="left")
-        tk.Label(top, text="研究网   ·   无真实币值", fg="#ffda93", bg="#103439").pack(side="right")
+        tk.Label(top, textvariable=self.banner, fg="#ffda93", bg="#103439").pack(side="right")
         body = ttk.Frame(root, padding=(24, 16))
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
-        self.data = tk.StringVar(value=str(args.data))
-        self.listen = tk.StringVar(value="127.0.0.1:9736")
+        self.data = tk.StringVar(value=str(args.data or (TESTNET_DATA if self.testnet.get() else DEFAULT_DATA)))
+        self.listen = tk.StringVar(value="0.0.0.0:9736" if self.testnet.get() else "127.0.0.1:9736")
+        self.set_banner()
         self.seeds = tk.StringVar(value=", ".join(args.seed))
         self.recipient = tk.StringVar()
         self.mining = tk.BooleanVar(value=False)
@@ -157,8 +170,13 @@ class Console:
         choose = ttk.Button(body, text="选择目录", command=self.choose)
         choose.grid(row=0, column=2, padx=(10, 0))
         self.locked.append(choose)
+        lists = ttk.Button(body, text="节点清单", command=self.choose_lists)
+        lists.grid(row=2, column=2, padx=(10, 0))
+        self.locked.append(lists)
         ttk.Button(body, text="复制地址", command=self.copy).grid(row=3, column=2, padx=(10, 0))
-        ttk.Label(body, text="引导节点用逗号分隔，可填 主机名:端口。留空时需等待其他节点主动连接。",
+        self.seed_hint = tk.StringVar()
+        self.update_lists()
+        ttk.Label(body, textvariable=self.seed_hint,
                   style="Hint.TLabel").grid(row=4, column=1, sticky="w", pady=3)
         bar = ttk.Frame(body)
         bar.grid(row=5, columnspan=3, sticky="ew", pady=(12, 14))
@@ -170,7 +188,16 @@ class Console:
         check = ttk.Checkbutton(bar, text="同时挖矿，奖励发往上方地址", variable=self.mining)
         check.pack(side="right")
         self.locked.append(check)
-        ttk.Separator(body).grid(row=6, columnspan=3, sticky="ew")
+        modes = ttk.Frame(body)
+        modes.grid(row=6, columnspan=3, sticky="ew", pady=(0, 8))
+        for text, var, command in [
+            ("公开测试网", self.testnet, self.switch_network),
+            ("节省空间，仅保留最近 86,400 个高度的区块正文", self.prune, self.confirm_prune),
+        ]:
+            toggle = ttk.Checkbutton(modes, text=text, variable=var, command=command)
+            toggle.pack(side="left", padx=(0, 18))
+            self.locked.append(toggle)
+
         actions = ttk.Frame(body)
         actions.grid(row=7, columnspan=3, sticky="ew", pady=(14, 8))
         self.start_button = ttk.Button(actions, text="启动全节点", style="Primary.TButton", command=self.start)
@@ -181,7 +208,7 @@ class Console:
         self.refresh_button.pack(side="right")
         self.state = tk.StringVar(value="已停止")
         ttk.Label(actions, textvariable=self.state).pack(side="left", padx=6)
-        self.metrics = tk.StringVar(value="启动后自动刷新。停机时可离线重放已存在的账本。")
+        self.metrics = tk.StringVar(value="启动后自动刷新。停机时可离线读取本地账本。")
         self.balance = tk.StringVar(value="余额待查询")
         self.note = tk.StringVar(value="钱包请单独备份。启动节点和挖矿都不需要钱包密码。")
         ttk.Label(body, textvariable=self.balance, font=("TkDefaultFont", 15, "bold")).grid(
@@ -194,6 +221,47 @@ class Console:
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self.drain)
         root.after(5000, self.periodic)
+
+    def set_banner(self):
+        name = "公开测试网" if self.testnet.get() else "研究网"
+        self.banner.set(f"{name}   ·   无真实币值")
+
+    def update_lists(self):
+        count = len(self.seed_files)
+        self.seed_hint.set(f"已选 {count} 份清单。可另填主机名和端口，多个引导地址用逗号分隔。")
+
+    def choose_lists(self):
+        from tkinter import filedialog, messagebox
+        paths = filedialog.askopenfilenames(parent=self.root, title="选择当前网络的引导节点清单",
+                                           filetypes=[("JSON", "*.json")])
+        if paths:
+            self.seed_files = list(paths)
+        elif self.seed_files and messagebox.askyesno("节点清单", "清空已选清单？", parent=self.root):
+            self.seed_files.clear()
+        self.update_lists()
+
+    def switch_network(self):
+        self.set_banner()
+        self.data.set(str(TESTNET_DATA if self.testnet.get() else DEFAULT_DATA))
+        self.listen.set("0.0.0.0:9736" if self.testnet.get() else "127.0.0.1:9736")
+        self.seeds.set("")
+        self.seed_files.clear()
+        self.update_lists()
+        self.prune.set(False)
+        self.mining.set(False)
+        self.recipient.set("")
+        self.metrics.set("已切换账本目录，请核对监听地址，并填写本网络的引导节点。")
+        self.note.set("0.0.0.0 将监听所有 IPv4 接口。仅限本机时请改为 127.0.0.1。")
+
+    def confirm_prune(self):
+        from tkinter import messagebox
+        if self.prune.get() and not messagebox.askyesno(
+            "启用自动裁剪",
+            "节点仍会验证每个区块，但会删除旧区块正文。关闭裁剪无法恢复已删除的历史。"
+            "如需从创世重放、导出完整档案或支持新节点从零同步，须重新取得完整历史。继续吗？",
+            parent=self.root, default="no"
+        ):
+            self.prune.set(False)
 
     def controls(self):
         running = self.child is not None
@@ -282,14 +350,15 @@ class Console:
             if recipient:
                 address(recipient)
             cmd = node_args(self.exe, self.data.get(), self.listen.get(), self.seeds.get(),
-                            recipient if self.mining.get() else None)
+                            recipient if self.mining.get() else None,
+                            testnet=self.testnet.get(), seed_files=self.seed_files, prune=self.prune.get())
             child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, creationflags=FLAGS)
         except (ValueError, OSError) as error:
             self.note.set(str(error))
             return
         self.child = child
-        self.state.set("正在重放账本")
+        self.state.set("正在打开账本")
         self.balance.set("余额待查询")
         self.metrics.set("等待本机节点就绪")
         self.note.set("首次同步或重放可能需要一段时间。")
@@ -304,9 +373,15 @@ class Console:
                         continue
                     if isinstance(row, dict) and row.get("event") == "listening":
                         self.results.put((self.ready, (child, row)))
+                    elif isinstance(row, dict) and row.get("event") == "mining_ready":
+                        self.results.put((self.mining_ready, (child, row)))
             child.wait()
             self.results.put((self.exited, (child,)))
         threading.Thread(target=read, daemon=True).start()
+
+    def mining_ready(self, child, row):
+        if self.child is child and not self.stopping and row.get("network") == self.network:
+            self.state.set("挖矿中")
 
     def ready(self, child, row):
         if self.child is not child or self.stopping:
@@ -314,13 +389,13 @@ class Console:
         try:
             self.network = address(row.get("network"))
             self.peer = endpoint(row.get("listen", ""), local=True)
-            if row.get("monetary") is not False:
-                raise ValueError("非研究网")
+            if row.get("monetary") is not False or self.network != (TESTNET if self.testnet.get() else RESEARCH):
+                raise ValueError("所选网络不匹配")
         except (ValueError, AttributeError):
             self.stop()
             return
-        self.state.set("挖矿中" if row.get("mining") else "仅验证")
-        self.note.set(f"本地节点 {self.peer}   ·   研究网 {self.network[:12]}…")
+        self.state.set("等待同步" if row.get("waiting") else "挖矿中" if row.get("mining") else "仅验证")
+        self.note.set(f"本地节点 {self.peer}   ·   网络 {self.network[:12]}…")
         self.controls()
         self.refresh()
 
@@ -362,17 +437,19 @@ class Console:
         child = self.child
         data = self.data.get().strip()
         account = self.recipient.get().strip()
+        testnet = self.testnet.get()
+        cmd = [str(self.exe), *(["--testnet"] if testnet else [])]
         try:
             if account:
                 address(account)
             if self.peer:
-                cmd = [str(self.exe), "status", "--peer", self.peer]
+                cmd += ["status", "--peer", self.peer]
             else:
                 if child is not None:
                     return
-                if not data or not (Path(data).expanduser() / "HEAD").is_file():
+                if not data or not any((Path(data).expanduser() / f).is_file() for f in ("HEAD", "ledger.redb")):
                     raise ValueError("请先启动新节点，或选择已有账本后离线查询。")
-                cmd = [str(self.exe), "audit", "--data", str(Path(data).expanduser().resolve())]
+                cmd += ["inspect", "--data", str(Path(data).expanduser().resolve())]
             if account:
                 cmd += ["--address", account]
         except ValueError as error:
@@ -384,19 +461,28 @@ class Console:
         def done(report):
             self.busy = False
             self.controls()
-            if child is not self.child or account != self.recipient.get().strip() or data != self.data.get().strip():
+            if (testnet != self.testnet.get() or child is not self.child or
+                    account != self.recipient.get().strip() or data != self.data.get().strip()):
                 return
             if isinstance(report, str):
                 self.note.set(report)
                 return
             try:
+                if report["network"] != (TESTNET if testnet else RESEARCH):
+                    raise ValueError
                 if child and (report["network"] != self.network or report.get("address") != (account or None)):
                     raise ValueError
                 peers = len(report["peers"]) if child else "离线"
                 self.metrics.set(f"高度 {report['height']:,}     已联通节点 {peers}     待处理 {report['pending']:,}"
-                                 f"     累计工作量 {int(report['total_work']):,}")
+                                 f"     累计工作量 {int(report['total_work']):,}"
+                                 f"     存储 {report['storage_bytes'] / 2**20:,.1f} MiB")
                 self.balance.set(units(report["balance"]) if account else "填写地址后可查询余额")
-                self.note.set("本地节点报告，每 5 秒刷新。链重组可能改变余额。" if child else "本地完整重放已完成。")
+                note = "本地节点每 5 秒刷新。链重组可能改变余额。" if child else "已读取本地状态，未重放全部历史。"
+                if child and not peers:
+                    note = "尚未成功拨出连接，可能处于孤立分支。请核对引导地址。"
+                if report["pruned_through"]:
+                    note += f" 已裁剪至高度 {report['pruned_through']:,}。"
+                self.note.set(note)
             except (KeyError, ValueError, TypeError):
                 self.note.set("节点返回的数据与本次查询不一致。")
         self.task(lambda: run_json(cmd, timeout=15 if child else 300), done)
@@ -405,7 +491,9 @@ class Console:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rld", type=Path, default=binary())
-    parser.add_argument("--data", type=Path, default=DEFAULT_DATA)
+    parser.add_argument("--data", type=Path)
+    parser.add_argument("--testnet", action="store_true")
+    parser.add_argument("--seed-file", type=Path, action="append", default=[])
     parser.add_argument("--seed", action="append", default=[])
     args = parser.parse_args()
     import tkinter as tk

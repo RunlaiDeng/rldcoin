@@ -1,39 +1,48 @@
 //! Thin local client. Wallet passwords and signing keys never cross the network.
+mod discovery;
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use rld::{
-    ATOMS, CAP, archive,
-    chain::Chain,
-    now,
-    payment::Payment,
-    peer,
-    pow::{MAX_TX, Network},
-    valid_id,
+    ATOMS, CAP, archive, chain::Chain, now, payment::Payment, peer, pow::Network, valid_id,
     wallet::Wallet,
 };
 use serde_json::json;
 use std::{
     fs::File,
     io::{self, BufRead, Read, Write},
-    net::{SocketAddr, ToSocketAddrs},
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
     version,
-    about = "Rldcoin open PoW research network. No monetary mainnet."
+    about = "Rldcoin open PoW research and public test network. No monetary mainnet."
 )]
 struct Cli {
+    /// Use the monetary network only if the binary has an explicit, matching genesis.
+    #[arg(long, global = true, conflicts_with_all = ["devnet", "mainnet_candidate", "testnet", "start"])]
+    mainnet: bool,
+    /// Join the public test network. Test balances have no monetary value.
+    #[arg(long, global = true, conflicts_with_all = ["devnet", "mainnet_candidate"])]
+    testnet: bool,
+    /// Rehearse a candidate genesis at a Unix timestamp. Separate, non-monetary chain.
+    #[arg(
+        long,
+        global = true,
+        conflicts_with = "devnet",
+        value_name = "UNIX_SECONDS"
+    )]
+    mainnet_candidate: Option<u64>,
     /// Explicitly isolated development domain with reduced work costs.
     #[arg(long, global = true)]
     devnet: Option<String>,
-    /// Development slot schedule start (Unix seconds). Included in network ID.
-    #[arg(long, global = true, requires = "devnet")]
+    /// Unix seconds. Only available for --devnet or the read-only mainnet-plan command.
+    #[arg(long, global = true)]
     start: Option<u64>,
     #[command(subcommand)]
     command: Command,
@@ -52,12 +61,14 @@ struct Key {
 #[derive(Args)]
 struct Store {
     /// A dedicated directory. The first open initializes an empty, zero-allocation ledger.
-    #[arg(long, default_value = "var/open-pow")]
-    data: PathBuf,
+    #[arg(long)]
+    data: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print future monetary genesis parameters using --start. Does not open a ledger or join a network.
+    MainnetPlan,
     /// Show the public protocol and domain before joining or signing.
     Network,
     /// Create a fresh ML-DSA-65 spending wallet.
@@ -73,6 +84,12 @@ enum Command {
         /// Optional known peers (hostname:port or IP:port), repeatable.
         #[arg(long)]
         seed: Vec<String>,
+        /// Local JSON contact list bound to this network ID. Repeat for independent sources.
+        #[arg(long)]
+        seed_file: Vec<PathBuf>,
+        /// Opt in to local pruning. Old bodies cannot be served, audited or exported.
+        #[arg(long, value_parser=clap::value_parser!(u64).range(32..))]
+        prune_keep: Option<u64>,
         /// Publicly reachable address, for example when forwarding a port.
         #[arg(long)]
         advertise: Option<SocketAddr>,
@@ -128,6 +145,21 @@ enum Command {
         #[arg(long)]
         address: Option<String>,
     },
+    /// Read a stopped node's local state, including pruned stores. Does not replay history.
+    Inspect {
+        #[command(flatten)]
+        store: Store,
+        #[arg(long)]
+        address: Option<String>,
+    },
+    /// Remove old block bodies from a stopped node. A full replay or export then needs an archive.
+    Prune {
+        #[command(flatten)]
+        store: Store,
+        /// Keep at least this many recent block heights.
+        #[arg(long, value_parser=clap::value_parser!(u64).range(32..))]
+        keep: u64,
+    },
     /// Export the selected chain for delayed delivery (stopped local database).
     Export {
         #[command(flatten)]
@@ -179,23 +211,43 @@ fn print_json(value: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-fn open(path: &Path, net: Network, create: bool) -> Result<Chain> {
-    if !create {
-        ensure!(path.join("HEAD").is_file(), "no existing open PoW database");
+enum Access {
+    Audit,
+    Existing,
+    Create,
+}
+
+impl Store {
+    fn directory(&self, net: &Network) -> PathBuf {
+        self.data
+            .clone()
+            .unwrap_or_else(|| Path::new("var").join(net.directory()))
     }
-    if path.exists() && !path.join("HEAD").exists() && !path.join("LOCK").exists() {
-        ensure!(
-            std::fs::read_dir(path)?.next().is_none(),
-            "select an empty directory for a new PoW ledger"
-        );
+
+    fn open(self, net: Network, mode: Access) -> Result<Chain> {
+        let path = &self.directory(&net);
+        let existing = path.join("HEAD").is_file() || path.join("ledger.redb").is_file();
+        if !matches!(mode, Access::Create) {
+            ensure!(existing, "no existing open PoW database");
+        }
+        if path.exists() && !existing && !path.join("LOCK").exists() {
+            ensure!(
+                std::fs::read_dir(path)?.next().is_none(),
+                "select an empty directory for a new PoW ledger"
+            );
+        }
+        match mode {
+            Access::Audit => Chain::open(path, net, now()),
+            _ => Chain::open_fast(path, net, now()),
+        }
     }
-    Chain::open(path, net, now())
 }
 
 fn summary(c: &Chain, address: Option<&str>) -> Result<serde_json::Value> {
     let t = c.tip();
     let mut value = json!({"network":c.net().id(),"height":t.height,"tip":t.id,"state_root":t.state_root,
         "issued":t.issued.to_string(),"total_work":t.total_work.to_string(),"next_difficulty":t.next_difficulty,
+        "storage_bytes":c.storage_bytes(),"pruned_through":c.pruned_through(),
         "pending":c.pool_ids().len(),"accounts":c.accounts().len()});
     if let Some(address) = address {
         ensure!(valid_id(address), "invalid account");
@@ -220,10 +272,13 @@ fn mine(chain: &Mutex<Chain>, address: &str, limit: Option<u64>) -> Result<()> {
     while limit.is_none_or(|n| won < n) {
         let (network, parent, accounts, transactions) = {
             let c = lock(chain)?;
-            let mut txs = c.pool();
-            txs.truncate(MAX_TX);
+            let txs = c.block_payments();
             (c.net().clone(), c.tip().clone(), c.accounts().clone(), txs)
         };
+        ensure!(
+            !(network.is_candidate() || network.is_mainnet()) || now() >= network.start(),
+            "network start pending"
+        );
         let timestamp = now().max(parent.timestamp);
         ensure!(
             timestamp <= now().saturating_add(rld::pow::FUTURE_SECONDS),
@@ -252,29 +307,6 @@ fn mine(chain: &Mutex<Chain>, address: &str, limit: Option<u64>) -> Result<()> {
 
 // The peer cache contains untrusted contact hints, never votes, keys or checkpoints.
 // Its loss or corruption cannot affect full local replay.
-fn contacts(path: &Path, listen: SocketAddr, seeds: Vec<String>) -> Result<Vec<SocketAddr>> {
-    let mut peers = vec![];
-    for endpoint in seeds {
-        match endpoint.to_socket_addrs() {
-            Ok(addrs) => peers.extend(addrs.take(32)),
-            Err(e) => eprintln!("Skipping unavailable peer {endpoint}: {e}"),
-        }
-    }
-    peers.sort_unstable();
-    peers.dedup();
-    ensure!(peers.len() <= 32, "at most 32 explicit peer addresses");
-    if let Ok(file) = File::open(path) {
-        if let Ok(hints) = serde_json::from_reader(file.take(4096)) {
-            for hint in peer::cached_seeds(listen, hints) {
-                if peers.len() < 32 && !peers.contains(&hint) {
-                    peers.push(hint);
-                }
-            }
-        }
-    }
-    Ok(peers)
-}
-
 fn cache_contacts(path: &Path, hints: &[SocketAddr]) -> Result<()> {
     let tmp = path.with_extension(format!("tmp-{:016x}", rand::random::<u64>()));
     let file = File::create_new(&tmp)?;
@@ -285,19 +317,49 @@ fn cache_contacts(path: &Path, hints: &[SocketAddr]) -> Result<()> {
     Ok(())
 }
 
+fn network_report(net: &Network, plan: bool) -> Result<()> {
+    print_json(&json!({
+        "network":net.id(), "domain":net.domain(), "start":net.start(),
+        "development":net.is_dev(), "monetary":net.is_mainnet() && !plan,
+        "plan_only":plan, "testnet":net.is_testnet(), "candidate":net.is_candidate(),
+        "genesis_parent":net.id(), "genesis_state":net.genesis().state_root, "genesis_allocation":"0",
+        "max_transactions":net.max_transactions(), "max_block_bytes":net.max_block_bytes(),
+        "atoms_per_rld":ATOMS.to_string(), "issuance_cap_atoms":CAP.to_string(),
+        "mining":"Argon2id", "initial_difficulty":net.genesis().next_difficulty,
+        "target_seconds":rld::pow::INTERVAL, "window":rld::pow::WINDOW,
+        "spending":"ML-DSA-65", "transport":"TLS1.3/X25519MLKEM768/ML-DSA-65"
+    }))
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let net = match cli.devnet {
-        Some(name) => Network::dev(&name, cli.start.unwrap_or(Network::default().start()))?,
-        None => Network::default(),
+    let planning = matches!(cli.command, Command::MainnetPlan);
+    ensure!(
+        cli.start.is_none() || cli.devnet.is_some() || planning,
+        "--start requires --devnet or mainnet-plan"
+    );
+    let net = match (
+        cli.devnet,
+        cli.testnet,
+        cli.mainnet_candidate,
+        cli.mainnet,
+        planning,
+    ) {
+        (None, false, None, false, true) => Network::mainnet_plan(
+            cli.start
+                .ok_or_else(|| anyhow::anyhow!("mainnet-plan requires --start"))?,
+        )?,
+        (Some(name), false, None, false, false) => {
+            Network::dev(&name, cli.start.unwrap_or(Network::default().start()))?
+        }
+        (None, true, None, false, false) => Network::testnet(),
+        (None, false, Some(time), false, false) => Network::candidate(time)?,
+        (None, false, None, true, false) => Network::mainnet()?,
+        (None, false, None, false, false) => Network::default(),
+        _ => anyhow::bail!("select only one network"),
     };
     match cli.command {
-        Command::Network => print_json(&json!({"network":net.id(),"domain":net.domain(),
-            "start":net.start(),"development":net.is_dev(),"monetary":false,
-            "atoms_per_rld":ATOMS.to_string(),"issuance_cap_atoms":CAP.to_string(),
-            "mining":"Argon2id","initial_difficulty":net.genesis().next_difficulty,
-            "target_seconds":rld::pow::INTERVAL,"window":rld::pow::WINDOW,
-            "spending":"ML-DSA-65","transport":"TLS1.3/X25519MLKEM768/ML-DSA-65"})),
+        Command::Network | Command::MainnetPlan => network_report(&net, planning),
         Command::Wallet(key) => {
             let wallet = Wallet::create(&key.wallet, key.password(true)?.as_bytes())?;
             print_json(&json!({"address":wallet.address()}))
@@ -332,16 +394,31 @@ fn main() -> Result<()> {
             print_json(&json!({"relayed":id,"confirmed":false}))
         }
         Command::Audit { store, address } => {
-            let c = open(&store.data, net, false)?;
+            let c = store.open(net, Access::Audit)?;
             print_json(&summary(&c, address.as_deref())?)
         }
         Command::Mine { store, to, blocks } => {
             ensure!(valid_id(&to), "invalid mining address");
-            let c = open(&store.data, net, true)?;
+            let c = store.open(net, Access::Create)?;
             mine(&Mutex::new(c), &to, Some(blocks))
         }
+        Command::Inspect { store, address } => {
+            let c = store.open(net, Access::Existing)?;
+            print_json(&summary(&c, address.as_deref())?)
+        }
+        Command::Prune { store, keep } => {
+            let mut c = store.open(net, Access::Existing)?;
+            let removed = c.prune(keep)?;
+            let mut report = summary(&c, None)?;
+            report["removed_bodies"] = json!(removed);
+            print_json(&report)
+        }
         Command::Export { store, out } => {
-            let c = open(&store.data, net, false)?;
+            let c = store.open(net, Access::Existing)?;
+            ensure!(
+                c.pruned_through() == 0,
+                "export requires an unpruned archive"
+            );
             archive::export(&c, &out)?;
             print_json(&summary(&c, None)?)
         }
@@ -350,7 +427,7 @@ fn main() -> Result<()> {
             input,
             expected_tip,
         } => {
-            let mut c = open(&store.data, net, true)?;
+            let mut c = store.open(net, Access::Create)?;
             archive::import(&mut c, &input, &expected_tip, now())?;
             print_json(&summary(&c, None)?)
         }
@@ -365,6 +442,8 @@ fn main() -> Result<()> {
             store,
             listen,
             seed,
+            seed_file,
+            prune_keep,
             advertise,
             mine_to,
             blocks,
@@ -373,23 +452,53 @@ fn main() -> Result<()> {
                 mine_to.as_deref().is_none_or(valid_id),
                 "invalid mining address"
             );
-            let chain = Arc::new(Mutex::new(open(&store.data, net.clone(), true)?));
-            let cache = store.data.join("peers.json");
-            let seeds = contacts(&cache, listen, seed)?;
-            let bootstrap = !seeds.is_empty();
-            let node = peer::start(Arc::clone(&chain), listen, seeds, advertise)?;
+            let sources = discovery::Sources {
+                network: net.id(),
+                listen,
+                manual: seed,
+                files: seed_file,
+            };
+            let mut seeds = sources.resolve()?;
+            let cache = store.directory(&net).join("peers.json");
+            let chain = Arc::new(Mutex::new(store.open(net.clone(), Access::Create)?));
+            discovery::add_cache(&cache, listen, &mut seeds);
+            let bootstrap = sources.configured() || !seeds.is_empty();
+            ensure!(
+                !net.is_mainnet() || mine_to.is_none() || bootstrap,
+                "online mainnet mining requires a bootstrap contact"
+            );
+            let wait_sync =
+                bootstrap && (net.is_testnet() || net.is_candidate() || net.is_mainnet());
+            let wait_time = (net.is_candidate() || net.is_mainnet()) && now() < net.start();
+            let node = Arc::new(peer::start(Arc::clone(&chain), listen, seeds, advertise)?);
+            if !bootstrap {
+                eprintln!(
+                    "No bootstrap peers. Until contacted this node runs in isolation and local blocks may be replaced."
+                );
+            }
+            let waiting = mine_to.is_some() && (wait_sync || wait_time);
             print_json(
                 &json!({"event":"listening","listen":node.local_addr(),"network":net.id(),
-                             "mining":mine_to.is_some(),"monetary":false}),
+                         "domain":net.domain(), "bootstrap":bootstrap, "waiting":waiting,
+                         "mining":mine_to.is_some() && !waiting,"monetary":net.is_mainnet()}),
             )?;
             let mut worker = mine_to.map(|address| {
+                let mining_node = Arc::clone(&node);
+                let chain = Arc::clone(&chain);
                 thread::spawn(move || {
-                    if bootstrap {
+                    if waiting {
+                        while now() < net.start() || (wait_sync && !mining_node.caught_up()) {
+                            thread::sleep(Duration::from_millis(250));
+                        }
+                        print_json(&json!({"event":"mining_ready","network":net.id()}))?;
+                    } else if bootstrap {
                         thread::sleep(Duration::from_secs(2));
                     }
+                    drop(mining_node);
                     mine(&chain, &address, blocks)
                 })
             });
+            let mut refresh = Instant::now();
             let mut last_saved = Vec::new();
             loop {
                 if worker.as_ref().is_some_and(thread::JoinHandle::is_finished) {
@@ -398,6 +507,23 @@ fn main() -> Result<()> {
                         .expect("worker")
                         .join()
                         .map_err(|_| anyhow::anyhow!("mining stopped unexpectedly"))??;
+                }
+                if let Some(keep) = prune_keep {
+                    let mut c = lock(&chain)?;
+                    let cutoff = c.pruned_through().saturating_add(keep).saturating_add(64);
+                    if c.tip().height > cutoff {
+                        let removed = c.prune_incremental(keep)?;
+                        print_json(&json!({"event":"pruned","removed_bodies":removed,
+                                          "pruned_through":c.pruned_through()}))?;
+                    }
+                }
+                if sources.configured() && refresh.elapsed() >= Duration::from_secs(60) {
+                    match sources.resolve() {
+                        Ok(peers) if !peers.is_empty() => node.refresh_seeds(peers)?,
+                        Ok(_) => eprintln!("No seed answers, retaining existing contacts."),
+                        Err(e) => eprintln!("Could not refresh seed list: {e}"),
+                    }
+                    refresh = Instant::now();
                 }
                 let hints = peer::cached_seeds(node.local_addr(), node.peers());
                 if !hints.is_empty() && hints != last_saved {

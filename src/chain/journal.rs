@@ -7,16 +7,21 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 const MAX_EVENT: usize = 8 << 20;
 
 pub(super) struct Journal {
-    dir: PathBuf,
+    #[cfg(test)]
+    dir: std::path::PathBuf,
+    #[cfg(test)]
     file: File,
+    #[cfg(test)]
     size: u64,
+    #[cfg(test)]
     hash: [u8; 32],
+    #[cfg(test)]
     ready: bool,
     // Drop the log handle before releasing the writer lock.
     _lock: File,
@@ -161,14 +166,20 @@ impl Journal {
         );
         Ok(Self {
             _lock: lock,
+            #[cfg(test)]
             dir,
+            #[cfg(test)]
             file,
+            #[cfg(test)]
             size,
+            #[cfg(test)]
             hash,
+            #[cfg(test)]
             ready: true,
         })
     }
 
+    #[cfg(test)]
     pub(super) fn append(&mut self, data: &[u8]) -> Result<()> {
         ensure!(self.ready, "reopen the journal after a write failure");
         ensure!(!data.is_empty() && data.len() <= MAX_EVENT, "event size");

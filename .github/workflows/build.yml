@@ -50,7 +50,14 @@ jobs:
         run: xvfb-run -a python -B clients/console_trial.py
       - name: Join, sync, mine, relay, interrupt and reorganize independent processes
         run: python -B tools/network_trial.py
-      - name: Package the research client and checksums
+      - name: Verify continuity accounting and ledger recovery on disposable data
+        run: |
+          python -B tools/soak_test.py
+          python -B tools/recovery_trial.py
+      - name: Partition eight loopback development nodes, rejoin and replay
+        if: runner.os == 'Linux'
+        run: python -B tools/stability_trial.py
+      - name: Package the research and public testnet clients with checksums
         run: python -B tools/package.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

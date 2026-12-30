@@ -1,12 +1,7 @@
 //! Transport one selected branch between disconnected nodes of the same network.
 //! The recipient supplies a tip ID through a separate channel. Neither a file
 //! nor that ID determines the winning branch: ordinary work selection still runs.
-use crate::{
-    chain::Chain,
-    payment::Accounts,
-    pow::{Block, MAX_BLOCK_BYTES},
-    valid_id,
-};
+use crate::{chain::Chain, payment::Accounts, pow::Block, valid_id};
 use anyhow::{Context, Result, ensure};
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -47,6 +42,10 @@ fn read_line<T: DeserializeOwned>(input: &mut impl BufRead, limit: usize) -> Res
 /// Write the header, then exactly one block at each height 1..=height.
 /// The destination must be new. Interrupted exports are rejected on import.
 pub fn export(chain: &Chain, path: &Path) -> Result<()> {
+    ensure!(
+        chain.pruned_through() == 0,
+        "full export requires unpruned history"
+    );
     let tip = chain.tip();
     let header = Header {
         format: FORMAT.into(),
@@ -107,6 +106,7 @@ fn scratch(dir: &Path) -> Result<File> {
 /// later insertion of verified blocks may be resumed by importing the file again.
 pub fn import(chain: &mut Chain, path: &Path, expected_tip: &str, now: u64) -> Result<()> {
     ensure!(valid_id(expected_tip), "invalid expected tip");
+    let max_bytes = chain.net().max_block_bytes();
     let mut source = BufReader::new(File::open(path)?);
     ensure!(
         source.get_ref().metadata()?.is_file(),
@@ -128,7 +128,7 @@ pub fn import(chain: &mut Chain, path: &Path, expected_tip: &str, now: u64) -> R
     let mut staged = None;
     let mut missing = 0u64;
     for height in 1..=header.height {
-        let block: Block = read_line(&mut source, MAX_BLOCK_BYTES)
+        let block: Block = read_line(&mut source, max_bytes)
             .with_context(|| format!("reading archive height {height}"))?;
         tip = chain
             .net()
@@ -160,7 +160,7 @@ pub fn import(chain: &mut Chain, path: &Path, expected_tip: &str, now: u64) -> R
         file.rewind()?;
         let mut input = BufReader::new(file);
         for _ in 0..missing {
-            chain.insert(read_line(&mut input, MAX_BLOCK_BYTES)?, now)?;
+            chain.insert(read_line(&mut input, max_bytes)?, now)?;
         }
     }
     Ok(())
@@ -233,12 +233,13 @@ mod tests {
         assert_eq!(receiver.accounts(), sender.accounts());
         assert_eq!(receiver.accounts()[&payee.address()].balance, ATOMS / 4);
         assert!(receiver.pool().is_empty());
-        let journal = dir.0.join("receiver/events");
-        let before = fs::read(&journal)?;
+        let before = receiver.committed_rows()?;
         import(&mut receiver, &file, &sender.tip().id, NOW)?;
-        assert_eq!(fs::read(journal)?, before);
+        assert_eq!(receiver.committed_rows()?, before);
         drop(receiver);
-        assert_eq!(dir.open("receiver")?.tip(), sender.tip());
+        let reopened = dir.open("receiver")?;
+        assert_eq!(reopened.tip(), sender.tip());
+        assert_eq!(reopened.committed_rows()?, before);
         Ok(())
     }
 
@@ -255,10 +256,12 @@ mod tests {
         export(&source, &file)?;
         let mut receiver = dir.open("receiver")?;
         let genesis = receiver.tip().clone();
+        let before = receiver.committed_rows()?;
         let mut other = Chain::open(&dir.0.join("other"), Network::dev("foreign", 1)?, NOW)?;
         assert!(import(&mut other, &file, &id, NOW).is_err());
         assert!(!other.contains(&first));
         assert!(import(&mut receiver, &file, &first, NOW).is_err());
+        assert_eq!(receiver.committed_rows()?, before);
 
         let good = fs::read_to_string(&file)?;
         let records = good.lines().collect::<Vec<_>>();
@@ -283,8 +286,10 @@ mod tests {
             assert!(!receiver.contains(&first));
             assert_eq!(receiver.tip(), &genesis);
             assert!(receiver.accounts().is_empty());
-            assert_eq!(fs::metadata(dir.0.join("receiver/events"))?.len(), 0);
+            assert_eq!(receiver.committed_rows()?, before);
         }
+        drop(receiver);
+        assert_eq!(dir.open("receiver")?.committed_rows()?, before);
         Ok(())
     }
 

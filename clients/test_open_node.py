@@ -42,6 +42,17 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(app.endpoint("0.0.0.0:9736", local=True), "127.0.0.1:9736")
         self.assertEqual(app.endpoint("[::]:9736", local=True), "[::1]:9736")
 
+    def test_testnet_console_seeds_and_pruning_are_opt_in(self):
+        with tempfile.TemporaryDirectory() as name:
+            seed_file = Path(name) / "test network.json"
+            args = app.node_args("rld", name, "0.0.0.0:9736", "", testnet=True,
+                                 seed_files=[seed_file], prune=True)
+            self.assertEqual(args[1:3], ["--testnet", "node"])
+            self.assertEqual(args[-4:], ["--seed-file", str(seed_file.resolve()),
+                                         "--prune-keep", str(app.KEEP)])
+            self.assertNotIn("--mine-to", args)
+            self.assertNotEqual(app.TESTNET_DATA, app.DEFAULT_DATA)
+
     def test_invalid_arguments(self):
         for addr in ("", "-help", "a" * 63, "G" * 64, "0" * 64, None):
             with self.assertRaises(ValueError):
@@ -106,6 +117,58 @@ class ConsoleTests(unittest.TestCase):
 
 @unittest.skipUnless(app.binary().is_file(), "build rld to run CLI integration")
 class NativeTests(unittest.TestCase):
+    def test_mainnet_plan_does_not_open_storage_or_activate_mainnet(self):
+        exe = str(app.binary())
+        with tempfile.TemporaryDirectory() as folder:
+            plan = subprocess.run([exe, "mainnet-plan", "--start", "1900000000"], cwd=folder,
+                                  capture_output=True, timeout=20, check=True)
+            row = json.loads(plan.stdout)
+            self.assertTrue(row["plan_only"])
+            self.assertFalse(row["monetary"])
+            self.assertEqual(row["domain"], "open-mainnet-1")
+            self.assertEqual(row["network"], row["genesis_parent"])
+            self.assertEqual(row["genesis_allocation"], "0")
+            default = subprocess.run([exe, "--mainnet", "network"], cwd=folder,
+                                     capture_output=True, timeout=20)
+            self.assertNotEqual(default.returncode, 0)
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_profiles_are_bound_to_network_and_ledger(self):
+        exe = str(app.binary())
+        research = app.run_json([exe, "network"])
+        public = app.run_json([exe, "--testnet", "network"])
+        candidate = app.run_json([exe, "--mainnet-candidate", "1900000000", "network"])
+        self.assertEqual(public["network"], app.TESTNET)
+        self.assertEqual(research["network"], app.RESEARCH)
+        self.assertTrue(candidate["candidate"])
+        self.assertEqual(len({r["network"] for r in [public, research, candidate]}), 3)
+        for net in (research, public, candidate):
+            self.assertFalse(net["monetary"])
+            self.assertEqual(net["issuance_cap_atoms"], str(4_096_000_000 * 10**24))
+            self.assertEqual(net["genesis_allocation"], "0")
+        for flags in (["--testnet", "--devnet", "local"], ["--testnet", "--start", "1"],
+                      ["--testnet", "--mainnet-candidate", "1900000000"]):
+            with self.assertRaises(ValueError):
+                app.run_json([exe, *flags, "network"])
+
+    def test_stopped_pruned_database_reports_scope_and_rejects_other_profiles(self):
+        with tempfile.TemporaryDirectory() as name:
+            exe = str(app.binary())
+            args = [exe, "--devnet", "trim", "--start", "100"]
+            subprocess.run([*args, "mine", "--to", ACCOUNT, "--data", name, "--blocks", "36"],
+                           stdout=subprocess.DEVNULL, check=True, timeout=60)
+            before = app.run_json([*args, "audit", "--data", name])
+            pruned = app.run_json([*args, "prune", "--data", name, "--keep", "32"])
+            self.assertEqual(pruned["pruned_through"], 4)
+            self.assertEqual(pruned["removed_bodies"], 4)
+            after = app.run_json([*args, "inspect", "--data", name])
+            self.assertEqual(before["state_root"], after["state_root"])
+            self.assertEqual(before["tip"], after["tip"])
+            with self.assertRaises(ValueError):
+                app.run_json([exe, "--testnet", "inspect", "--data", name])
+            with self.assertRaises(ValueError):
+                app.run_json([*args, "audit", "--data", name])
+
     def test_real_encrypted_wallet_round_trip(self):
         with tempfile.TemporaryDirectory() as name:
             path = Path(name) / "wallet.rld"

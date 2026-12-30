@@ -163,3 +163,139 @@ fn no_authority_or_extra_mint_fields() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn public_testnet_rehearsal_and_research_never_share_history() -> Result<()> {
+    let testnet = Network::testnet();
+    let rehearsal = Network::candidate(1_900_000_000)?;
+    assert_eq!(
+        testnet.id(),
+        "17de0fa7768f711175ee0476ba89dd90f68ea5176bb972bcf79666f62a50abc0"
+    );
+    assert_eq!(
+        rehearsal.id(),
+        "7e57918e2b6c7885c2720e875106c21a6532d3cb2a031194a552e2814697556f"
+    );
+    let domains = [
+        Network::default(),
+        Network::dev(testnet.domain(), testnet.start())?,
+        Network::dev(rehearsal.domain(), rehearsal.start())?,
+        Network::candidate(testnet.start())?,
+        rehearsal,
+        testnet,
+    ];
+    let sender = Wallet::generate();
+    let recipient = Wallet::generate().address();
+    for (i, net) in domains.iter().enumerate() {
+        let parent = net.genesis();
+        assert_eq!(parent.issued, 0);
+        assert_eq!(parent.id, net.id());
+        assert_eq!(parent.total_work, 0);
+        if !net.is_dev() {
+            assert_eq!(net.costs(), (65536, 3));
+            assert_eq!(parent.next_difficulty, 64);
+        }
+        let payment = sender.pay(&net.id(), &recipient, 123, 1, 1)?;
+        let job = net.job(&parent, &Accounts::new(), &recipient, vec![], net.start())?;
+        if net.is_candidate() {
+            let error = net
+                .verify(&parent, &mut Accounts::new(), &job.block, net.start() - 1)
+                .unwrap_err();
+            assert_eq!(error.to_string(), "candidate start pending");
+        }
+        for other in &domains[..i] {
+            assert_ne!(other.id(), net.id());
+            assert_ne!(other.directory(), net.directory());
+            assert!(payment.verify(&other.id()).is_err());
+            assert!(other.shape(&other.genesis(), &job.block).is_err());
+        }
+    }
+    assert!(Network::candidate(0).is_err());
+    assert!(Network::candidate(u64::MAX).is_err());
+    Ok(())
+}
+
+#[test]
+fn monetary_plan_is_reviewable_but_needs_two_matching_build_pins() -> Result<()> {
+    // Offline test fixture only. No date in this test represents a launch.
+    let time = "1900000000";
+    let plan = Network::mainnet_plan(time.parse()?)?;
+    let id = "790e3703f387675ce96ab1b6b5b15afc7cc3e869f7211842a3c58bdd677b7884";
+    assert_eq!(plan.id(), id);
+    assert_eq!(plan.genesis().issued, 0);
+    assert_eq!(Network::from_pins(Some(time), Some(id))?, plan);
+    assert!(Network::from_pins(None, None).is_err());
+    assert!(Network::from_pins(None, Some(id)).is_err());
+    assert!(Network::from_pins(Some(time), None).is_err());
+    assert!(Network::from_pins(Some("1900000001"), Some(id)).is_err());
+    assert!(Network::from_pins(Some("01900000000"), Some(id)).is_err());
+    assert!(Network::from_pins(Some(time), Some(&Network::testnet().id())).is_err());
+    assert!(plan.require_launch(plan.start() - 1).is_err());
+    for other in [
+        Network::default(),
+        Network::testnet(),
+        Network::dev(plan.domain(), plan.start())?,
+        Network::candidate(plan.start())?,
+        Network::mainnet_plan(plan.start() + 1)?,
+    ] {
+        assert_ne!(plan.id(), other.id());
+        assert_ne!(plan.directory(), other.directory());
+    }
+    if option_env!("RLD_MAINNET_START").is_none() || option_env!("RLD_MAINNET_ID").is_none() {
+        assert!(Network::mainnet().is_err());
+        assert!(plan.require_launch(plan.start()).is_err());
+        assert!(
+            plan.job(
+                &plan.genesis(),
+                &Accounts::new(),
+                &"ab".repeat(32),
+                vec![],
+                plan.start()
+            )
+            .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn expanded_profiles_fit_sixty_four_authorizations() -> Result<()> {
+    let net = Network::testnet();
+    assert_eq!(
+        (net.max_transactions(), net.max_block_bytes()),
+        (64, 800 * 1024)
+    );
+    assert_eq!(
+        (
+            Network::default().max_transactions(),
+            Network::default().max_block_bytes()
+        ),
+        (32, 400 * 1024)
+    );
+    let signer = Wallet::generate();
+    let to = Wallet::generate().address();
+    let mut accounts = Accounts::new();
+    accounts.insert(
+        signer.address(),
+        Account {
+            balance: ATOMS,
+            nonce: 0,
+        },
+    );
+    let mut parent = net.genesis();
+    parent.issued = ATOMS;
+    parent.height = 1;
+    parent.state_root = state_root(&net.id(), &accounts, ATOMS)?;
+    let mut payments = Vec::new();
+    for nonce in 1..=64 {
+        payments.push(signer.pay(&net.id(), &to, 10, 1, nonce)?);
+    }
+    let job = net.job(&parent, &accounts, &to, payments.clone(), net.start() + 1)?;
+    assert!(serde_json::to_vec(&job.block)?.len() <= net.max_block_bytes());
+    payments.push(signer.pay(&net.id(), &to, 10, 1, 65)?);
+    assert!(
+        net.job(&parent, &accounts, &to, payments, net.start() + 1)
+            .is_err()
+    );
+    Ok(())
+}

@@ -145,67 +145,105 @@ fn detached_payments_restore_in_order_and_invalid_descendants_leave_the_pool() {
 }
 
 #[test]
-fn interrupted_append_discards_only_unpublished_tail_and_detects_committed_damage() {
+fn legacy_journal_recovers_interrupted_tail_and_migrates_once() {
     let d = Directory::new();
     let net = network();
-    let mut c = d.open(&net);
-    assert!(Chain::open(&d.0, net.clone(), NOW).is_err());
+    let source = Directory::new();
+    let mut c = source.open(&net);
+    assert!(Chain::open(&source.0, net.clone(), NOW).is_err());
     let miner = "1".repeat(64);
-    let mut wrong = mine(&c, &miner, vec![], START);
-    wrong.parent = "2".repeat(64);
-    assert!(c.insert(wrong, NOW).is_err());
-    assert_eq!(c.tip(), &net.genesis());
-    c.insert(mine(&c, &miner, vec![], START), NOW).unwrap();
-    let expected = c.tip().clone();
-    drop(c);
-    let log = d.0.join("events");
-    let size = fs::metadata(&log).unwrap().len();
+    let one = mine(&c, &miner, vec![], START);
+    c.insert(one.clone(), NOW).unwrap();
+    let mut log = Journal::open(&d.0, &net.id(), |_| Ok(())).unwrap();
+    log.append(&serde_json::to_vec(&Event::Block(one)).unwrap())
+        .unwrap();
+    drop(log);
+    let legacy = d.0.join("events");
+    let bytes = fs::read(&legacy).unwrap();
     fs::write(d.0.join("HEAD.next"), b"stage").unwrap();
     fs::OpenOptions::new()
         .append(true)
-        .open(&log)
+        .open(&legacy)
         .unwrap()
         .write_all(b"partial")
         .unwrap();
-    let mut recovered = d.open(&net);
-    assert_eq!(recovered.tip(), &expected);
-    assert_eq!(fs::metadata(&log).unwrap().len(), size);
+    let mut migrated = d.open(&net);
+    assert_eq!(migrated.tip(), c.tip());
+    assert_eq!(migrated.accounts(), c.accounts());
+    assert_eq!(fs::read(&legacy).unwrap(), bytes);
     assert!(!d.0.join("HEAD.next").exists());
-    let next = mine(&recovered, &miner, vec![], START + 1);
-    let next_id = next.id();
-    assert!(recovered.insert(next, NOW).unwrap());
-    drop(recovered);
-    // A crash after staging but before the first log byte needs no truncate.
-    fs::write(d.0.join("HEAD.next"), b"stage").unwrap();
-    let reopened = d.open(&net);
-    assert_eq!(reopened.tip().id, next_id);
-    drop(reopened);
-    assert!(!d.0.join("HEAD.next").exists());
-    assert!(Chain::open(&d.0, Network::dev("other", START).unwrap(), NOW).is_err());
-    let size = fs::metadata(&log).unwrap().len();
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&log)
-        .unwrap()
-        .set_len(size - 1)
+    let next = mine(&migrated, &miner, vec![], START + 1);
+    migrated.insert(next.clone(), NOW).unwrap();
+    drop(migrated);
+    assert_eq!(d.open(&net).tip().id, next.id());
+    assert!(Chain::open_fast(&d.0, Network::default(), NOW).is_err());
+    let mut log = Journal::open(&d.0, &net.id(), |_| Ok(())).unwrap();
+    log.append(&serde_json::to_vec(&Event::Block(next)).unwrap())
         .unwrap();
-    assert!(Chain::open(&d.0, net, NOW).is_err());
+    drop(log);
+    assert!(Chain::open_fast(&d.0, net, NOW).is_err());
 }
 
 #[test]
-fn intact_journal_with_invalid_block_cannot_replace_native_verification() {
-    let d = Directory::new();
-    let n = network();
-    let chain = d.open(&n);
-    let mut bad = mine(&chain, &"a".repeat(64), vec![], START);
-    bad.difficulty += 1;
-    drop(chain);
-    let mut journal = Journal::open(&d.0, &n.id(), |_| Ok(())).unwrap();
-    journal
-        .append(&serde_json::to_vec(&Event::Block(bad)).unwrap())
-        .unwrap();
-    drop(journal);
-    assert!(Chain::open(&d.0, n, NOW).is_err());
+fn legacy_damaged_or_invalid_history_never_publishes_a_snapshot() {
+    let net = network();
+    let source = Directory::new();
+    let c = source.open(&net);
+    for truncated in [true, false] {
+        let d = Directory::new();
+        let mut block = mine(&c, &"a".repeat(64), vec![], START);
+        if !truncated {
+            block.difficulty += 1;
+        }
+        let mut log = Journal::open(&d.0, &net.id(), |_| Ok(())).unwrap();
+        log.append(&serde_json::to_vec(&Event::Block(block)).unwrap())
+            .unwrap();
+        drop(log);
+        if truncated {
+            let events = d.0.join("events");
+            let size = events.metadata().unwrap().len();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(events)
+                .unwrap()
+                .set_len(size - 1)
+                .unwrap();
+        }
+        assert!(Chain::open_fast(&d.0, net.clone(), NOW).is_err());
+        assert!(!d.0.join("ledger.redb").exists());
+    }
+}
+
+#[test]
+fn pruned_fork_below_retained_history_is_not_final() -> Result<()> {
+    let (dir, other) = (Directory::new(), Directory::new());
+    let net = network();
+    let (mut x, mut y) = (dir.open(&net), other.open(&net));
+    for i in 1..=80 {
+        x.insert(mine(&x, &"1".repeat(64), vec![], START + 10 * i), NOW)?;
+    }
+    let tip = x.tip().clone();
+    assert!(x.prune(31).is_err());
+    assert_eq!(x.prune(32)?, 48);
+    assert_eq!(x.prune(32)?, 0);
+    assert!(x.after(&[net.id()], 100).is_empty());
+    assert_eq!(x.after(&[x.disk.at(48)?], 100).len(), 32);
+    assert!(crate::archive::export(&x, &dir.0.join("partial")).is_err());
+    assert!(!dir.0.join("partial").exists());
+    drop(x);
+    assert!(Chain::open(&dir.0, net.clone(), NOW).is_err());
+    let mut x = Chain::open_fast(&dir.0, net.clone(), NOW)?;
+    assert_eq!(x.tip(), &tip);
+    for i in 1..=64 {
+        let block = mine(&y, &"2".repeat(64), vec![], START + i);
+        y.insert(block.clone(), NOW)?;
+        x.insert(block, NOW)?;
+    }
+    assert_eq!(x.tip(), y.tip());
+    assert_eq!(x.accounts(), y.accounts());
+    drop(x);
+    assert_eq!(Chain::open_fast(&dir.0, net, NOW)?.tip(), y.tip());
+    Ok(())
 }
 
 #[test]
@@ -233,4 +271,47 @@ fn pool_capacity_and_duplicate_identity_survive_replay() {
     c.insert(mine(&c, &payee, vec![first], START + 1), NOW)
         .unwrap();
     assert!(c.submit(next).unwrap());
+}
+
+#[test]
+fn empty_extension_does_not_rewrite_or_lose_the_pool() -> Result<()> {
+    let dir = Directory::new();
+    let n = network();
+    let owner = Wallet::generate();
+    let addr = owner.address();
+    let mut c = dir.open(&n);
+    c.insert(mine(&c, &addr, vec![], START), NOW)?;
+    let tx = owner.pay(&n.id(), &"2".repeat(64), ATOMS - 1, 1, 1)?;
+    c.submit(tx.clone())?;
+    c.insert(mine(&c, &addr, vec![], START + 1), NOW)?;
+    let next = owner.pay(&n.id(), &"3".repeat(64), ATOMS - 1, 1, 2)?;
+    assert!(c.submit(next.clone())?);
+    drop(c);
+    let restored = dir.open(&n);
+    assert_eq!(restored.pool(), [tx, next]);
+    assert_eq!(restored.pool.projected[&addr].balance, 0);
+    Ok(())
+}
+
+#[test]
+fn new_best_tip_before_pruning_watermark_restarts_and_advances() -> Result<()> {
+    let (a, b) = (Directory::new(), Directory::new());
+    let n = network();
+    let (mut x, mut y) = (a.open(&n), b.open(&n));
+    for i in 1..=140 {
+        x.insert(mine(&x, &"1".repeat(64), vec![], START + 30 * i), NOW)?;
+    }
+    x.prune_incremental(32)?;
+    for i in 1..=80 {
+        let block = mine(&y, &"2".repeat(64), vec![], START + i);
+        y.insert(block.clone(), NOW)?;
+        x.insert(block, NOW)?;
+    }
+    assert_eq!(x.tip(), y.tip());
+    assert!(x.tip().height < x.pruned_through());
+    drop(x);
+    let mut x = Chain::open_fast(&a.0, n, NOW)?;
+    assert_eq!(x.tip(), y.tip());
+    assert!(x.insert(mine(&x, &"3".repeat(64), vec![], START + 81), NOW)?);
+    Ok(())
 }

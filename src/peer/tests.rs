@@ -156,6 +156,7 @@ fn one_way_contacts_can_push_competing_forks_across_pages() -> Result<()> {
     let p = start(a.clone(), "127.0.0.1:0".parse()?, vec![], None)?;
     // A manual, outbound-only exchange bypasses the automatic dial scheduler.
     let remote = Shared {
+        extended: false,
         identity: Identity::new()?,
         network: net.id(),
         chain: b,
@@ -173,5 +174,73 @@ fn one_way_contacts_can_push_competing_forks_across_pages() -> Result<()> {
     assert!(p.peers().is_empty());
     remote.sync(p.local_addr())?;
     wait(|| *a.lock().unwrap().tip() == best);
+    Ok(())
+}
+
+#[test]
+fn live_seed_refresh_requires_verified_tip_before_mining() -> Result<()> {
+    let lab = Lab::new()?;
+    let network = Network::testnet();
+    let local = "127.0.0.1:0".parse()?;
+    let seed = start(lab.open("a", &network)?, local, vec![], None)?;
+    let node = start(lab.open("b", &network)?, local, vec![], None)?;
+    assert!(!node.caught_up());
+    node.refresh_seeds(vec![seed.local_addr()])?;
+    wait(|| node.caught_up());
+    let view = status(node.local_addr(), &network.id(), None)?;
+    assert_eq!(view["locator"], json!([network.id()]));
+    assert_eq!(view["pruned_through"], 0);
+    assert!(
+        view["storage_bytes"]
+            .as_u64()
+            .is_some_and(|bytes| bytes > 0)
+    );
+    node.refresh_seeds(vec![])?;
+    assert!(node.peers().contains(&seed.local_addr()));
+    Ok(())
+}
+
+#[test]
+fn extended_catchup_stays_bounded_and_does_not_trust_tip_claims() -> Result<()> {
+    let lab = Lab::new()?;
+    // Use a dev chain only here to exercise multi-page wire logic cheaply.
+    let net = Network::dev("wire-pages", 1000)?;
+    let a = lab.open("a", &net)?;
+    let b = lab.open("b", &net)?;
+    let miner = "ab".repeat(32);
+    for i in 1..=70 {
+        mine(&a, &miner, 1000 + i * 10)?;
+    }
+    let shared =
+        |chain: Arc<Mutex<Chain>>, addr: SocketAddr, other: SocketAddr| -> Result<Shared> {
+            Ok(Shared {
+                extended: true,
+                identity: Identity::new()?,
+                network: net.id(),
+                chain,
+                book: Mutex::new(Book::new(addr, addr, vec![other])?),
+                port: addr.port(),
+                stop: AtomicBool::new(false),
+            })
+        };
+    let one = "127.0.0.1:9911".parse()?;
+    let two = "127.0.0.1:9912".parse()?;
+    let first = shared(a.clone(), one, two)?;
+    let second = shared(b.clone(), two, one)?;
+    let page = first.page(two, second.query(one)?)?;
+    assert_eq!(page.blocks.len(), CATCHUP_BLOCKS);
+    let query = second.query(one)?;
+    assert!(second.receive(one, query, page)?);
+    second.book().finish(one, Ok(true));
+    assert!(!second.book().caught_up());
+    let mut page = first.page(two, second.query(one)?)?;
+    assert_eq!(page.blocks.len(), 6);
+    page.tip = Some("11".repeat(32));
+    second.receive(one, second.query(one)?, page)?;
+    assert_eq!(*second.chain()?.tip(), *first.chain()?.tip());
+    assert!(!second.book().caught_up());
+    let page = first.page(two, second.query(one)?)?;
+    second.receive(one, second.query(one)?, page)?;
+    assert!(second.book().caught_up());
     Ok(())
 }
