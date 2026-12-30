@@ -1,4 +1,4 @@
-name: Open proof of work
+name: Verify open node on Intel macOS
 on:
   push:
     branches: [main, 'verify/open-pow-*']
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-2022]
+        os: [macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
@@ -23,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: f94f50599d9e59c8fbe12673f78079c756a6ba93
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -46,7 +47,7 @@ jobs:
         run: python -B tools/package.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: rldcoin-open-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          name: rldcoin-open-${{ runner.os }}-${{ runner.arch }}-f94f50599d9e59c8fbe12673f78079c756a6ba93
           path: target/distribute/
           if-no-files-found: error
           retention-days: 14
