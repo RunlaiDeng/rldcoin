@@ -3,7 +3,14 @@ on:
   workflow_dispatch:
   push:
     branches: [verify/v5-rld-prover]
-    paths: ['tools/v5/link/*.py', 'tools/v5/link/*.rs', '.github/workflows/v5-link.yml']
+    paths:
+      - 'tools/v5/link/**'
+      - 'tools/v5/combined/**'
+      - 'tools/v5/membership/**'
+      - 'tools/v5/bridge/**'
+      - 'tools/v5/shards/**'
+      - 'tools/v5/evidence/link-524292/**'
+      - '.github/workflows/v5-link.yml'
 permissions:
   contents: read
 env:
@@ -38,3 +45,64 @@ jobs:
           name: link-tools
           path: bin
           retention-days: 7
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Build local replay, roster and key exporters
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/host"
+          v=tools/v5
+          python3 -I -B "$v/native/stage.py" "$d"
+          python3 -I -B "$v/transitions/install.py" "$d"
+          python3 -I -B "$v/transitions/install_export.py" "$d"
+          cp "$v/membership/export.rs" "$d/crates/protocol/examples/inventory_path.rs"
+          cp "$v/adapter/admission_stream.rs" "$d/crates/protocol/examples/"
+          (cd "$d" && cargo +1.98.0 build --release --locked -p rld-protocol --example admission_stream --example inventory_path --example flow_export)
+          mkdir host
+          cp "$d"/target/release/examples/{admission_stream,inventory_path,flow_export} host/
+          (cd host && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: link-host
+          path: host
+          retention-days: 5
+  replay:
+    needs: [compile, host]
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: link-tools
+          path: bin
+      - uses: actions/download-artifact@v4
+        with:
+          name: link-host
+          path: host
+      - name: Reconstruct the public inputs, rebuild the verifier and reject a synthetic ledger
+        run: |
+          set -euo pipefail
+          (cd bin && sha256sum -c SHA256SUMS && chmod +x rld-*)
+          (cd host && sha256sum -c SHA256SUMS && chmod +x admission_stream inventory_path flow_export)
+          root="$RUNNER_TEMP/inventory"
+          host/admission_stream fixture 4 "$root"
+          python3 -I -B tools/v5/link/test_history.py bin host "$root/admission.cbor"
+          python3 -I -B tools/v5/link/reproduce.py bin host "$root/admission.cbor" --out "$RUNNER_TEMP/fresh"
+          if test -d tools/v5/evidence/link-524292; then
+            cd tools/v5/evidence/link-524292
+            sha256sum -c SHA256SUMS
+            cmp vk "$RUNNER_TEMP/fresh/vk"
+            cmp claim "$RUNNER_TEMP/fresh/claim"
+            "$GITHUB_WORKSPACE/bin/rld-link-check" "$RUNNER_TEMP/fresh/vk" "$RUNNER_TEMP/fresh/claim" proof
+          fi
