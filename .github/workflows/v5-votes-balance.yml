@@ -1,0 +1,40 @@
+name: V5 joint balance and voter proofs
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/settlement_proof/joint.rs', 'tools/v5/settlement_proof/rld-*', 'tools/v5/settlement_proof/stage.py', '.github/workflows/v5-votes-balance.yml']
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      RAYON_NUM_THREADS: '4'
+      RUST_MIN_STACK: '33554432'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Compile a locally pinned joint verification key
+        run: |
+          set -euo pipefail
+          python3 -I -B tools/v5/settlement_proof/stage.py "$RUNNER_TEMP/arith"
+          cd "$RUNNER_TEMP/arith"
+          cargo +1.98.0 build --release --locked --bin rld-settlement --bin rld-settlement-check --workspace
+          mkdir "$GITHUB_WORKSPACE/bin"
+          cp target/release/{rld-settlement,rld-settlement-check} "$GITHUB_WORKSPACE/bin/"
+          cd "$GITHUB_WORKSPACE/bin"
+          ./rld-settlement key vk
+          sha256sum rld-* vk > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: joint-vote-tools
+          path: bin
+          retention-days: 5
