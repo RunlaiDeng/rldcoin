@@ -1,26 +1,48 @@
 # Rldcoin
 
-**Rldcoin is a digital mine and mint.** Miners propose blocks through open
-proof of work. Every full node independently checks how many new units a
-block may issue, who can transfer existing units, and whether the balances
-add up. No operator has a mint key.
+**A peer-to-peer currency for interstellar payments.**
 
-**Rldcoin 定位为数字世界的矿山和制币工厂。** 矿工提供工作量，每个全节点独立核对
-发行、转账和余额。零售支付、数字现金、星际结算和 AI 代理由独立程序开发。
+**面向星际支付的点对点货币。**
+
+Rldcoin aims to let people on distant worlds send RLD directly to one another
+and verify each payment for themselves. Today, anyone can run a node, mine
+test RLD and verify transfers within a single network.
+
+Rldcoin 的愿景是让身处不同星球的人直接收付 RLD，并能独立验证每笔转账。
+目前任何人都可以运行节点、挖矿和验证同一网络内的转账。星际支付仍是长期目标。
+主网尚未上线，测试余额没有货币价值，也不能兑换为主网资产。
 
 **Testing only.** No monetary mainnet or test balance conversion. The public
 testnet profile is available. A multi-host launch and 30-day public observation
 are pending. There is no administrator key, validator roster, special treasury,
 registration service or trusted source of consensus updates.
 
+[Website](https://rldcoin.com/) · [White paper](https://rldcoin.com/whitepaper) ·
 [节点手册](docs/OPERATIONS.zh-CN.md) · [部署与观测](docs/TESTNET.zh-CN.md) ·
 [测试与内部复核](docs/READINESS.zh-CN.md) · [Protocol](spec/OPEN_POW.md)
 
+## Eight design goals · 八项设计目标
+
+| # | [Design goals](https://rldcoin.com/#goals) | 设计目标 |
+| --- | --- | --- |
+| 1 | Make the rules as simple as possible to understand, implement and verify. | 极致的简单性。 |
+| 2 | Maximize decentralization so anyone can participate without permission. | 极致的去中心化。 |
+| 3 | Minimize the cost of running a full node on ordinary hardware. | 极低的节点运行成本。 |
+| 4 | Preserve enough history to rebuild the ledger from one surviving complete archive. | 极强的数据生存能力，即使只剩一个完整归档节点也能恢复账本。 |
+| 5 | Keep the economic model stable over the long term. | 长期稳定的经济模型。 |
+| 6 | Resist quantum attacks and allow cryptographic algorithms to evolve. | 抗量子及密码算法演进能力。 |
+| 7 | Keep the network running even if the founders stop maintaining it. | 无需创始人持续维护也能自主运行。 |
+| 8 | Let anyone build new payment systems on RLD. | 允许未来任何人基于 RLD 创造新的支付系统。 |
+
 ## What belongs in the base
 
-The base implements mining, bounded issuance, signed account transfers,
-fork selection and recoverable history. Fees move existing units to the
-miner. Every build uses the same rules, addresses and genesis identifiers.
+The base protocol acts as a digital mine and mint. Miners propose blocks
+through open proof of work. Each full node checks how much RLD a block may
+issue, verifies signed transfers and calculates balances. No operator has a
+mint key. Fees move existing units to the miner.
+
+The base also defines fork selection and supports ledger recovery.
+Every build uses the same rules, addresses and genesis identifiers.
 The included wallet is an optional local signer. Retail payments, offline
 cash, interstellar settlement and automated agents belong in separate
 applications. No application may credit an account by submitting a receipt.
