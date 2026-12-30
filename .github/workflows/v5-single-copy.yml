@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [verify/v5-rld-prover]
-    paths: ['tools/v5/compact_export/accept.py', 'tools/v5/evidence/committee/four-*.json', 'tools/v5/compact_export/stage.py', 'tools/v5/compact_export/witness.rs', '.github/workflows/v5-single-copy.yml']
+    paths: ['tools/v5/compact_export/receive.py', 'tools/v5/evidence/committee/four-transcript.bin', 'tools/v5/compact_export/accept.py', 'tools/v5/evidence/committee/four-*.json', 'tools/v5/compact_export/stage.py', 'tools/v5/compact_export/witness.rs', '.github/workflows/v5-single-copy.yml']
 permissions:
   contents: read
 jobs:
@@ -50,6 +50,10 @@ jobs:
           py="$RUNNER_TEMP/env/bin/python"
           "$py" -m pip install --only-binary=:all: -r tools/v5/requirements.txt
           e=tools/v5/evidence/committee
+          for arm in reference candidate; do
+            "$py" -I -B tools/v5/compact_export/receive.py "kit/$arm/verify_pair" "$e/four-policy.json" "$RUNNER_TEMP/domains/src" "$RUNNER_TEMP/domains/dst" "$e/four-transcript.bin" > received.json
+            cmp received.json "$e/four-receiver.json"
+          done
           "$py" -I -B tools/v5/compact_export/accept.py kit "$e/four-vector.json" --protected-link > seen.json
           "$py" -I -B - "$e/four-four.json" <<'PY'
           import json,sys
