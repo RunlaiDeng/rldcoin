@@ -7,6 +7,15 @@ fn save(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<()> {
 // enforces the original work profile, reward and dual-domain policy.
 pub(super) fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "legs") {
+        return leg(&args);
+    }
+    if args == ["inventories"] {
+        let c = currency()?;
+        Domain::new(&c, 1, "RLD_PUBLIC_INVENTORY")?;
+        Domain::new(&c, 21, "RLD_DESTINATION_INVENTORY")?;
+        return Ok(());
+    }
     if args == ["sample"] {
         return sample();
     }

@@ -47,15 +47,17 @@ pub fn begin() -> Result<()> {
     })
 }
 
-pub fn finish() -> Result<()> {
+pub fn finish() -> Result<()> { finish_count(7) }
+
+pub fn finish_count(expected: usize) -> Result<()> {
     let session = RUN.with_borrow_mut(std::mem::take);
     let files = session.inputs.context("no active snapshot")?;
     for (name, original) in FILES.into_iter().zip(files) {
         ensure!(read(name)? == original, "inventory changed during verification");
     }
-    ensure!(session.origins.len() == 2 && session.transitions.len() == 7,
-            "expected two complete origins and seven distinct state transitions");
-    eprintln!("validated two origins and seven transitions, reused {} admissions, {} origins, {} transitions",
+    ensure!(session.origins.len() == 2 && session.transitions.len() == expected,
+            "unexpected number of validated origins or transitions");
+    eprintln!("validated two origins and {expected} transitions, reused {} admissions, {} origins, {} transitions",
               session.hits[0], session.hits[1], session.hits[2]);
     Ok(())
 }

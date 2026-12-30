@@ -17,7 +17,7 @@ def stage(out, sample_only=False):
     code = code.replace("#[derive(serde::Deserialize)]", "#[derive(serde::Serialize, serde::Deserialize)]")
     body = (HERE / "mint.rs").read_text()
     if not sample_only:
-        body += '\n' + (HERE / 'settle.rs').read_text() + '\n' + (HERE / 'run.rs').read_text()
+        body += '\n' + (HERE / 'settle.rs').read_text() + '\n' + (HERE / 'legs.rs').read_text() + '\n' + (HERE / 'run.rs').read_text()
     else:
         body += '\npub(super) fn run() -> Result<()> { sample() }\n'
     (examples / "joint/trial.rs").write_text(body)

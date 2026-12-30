@@ -38,6 +38,13 @@ def install(root, mode):
         replace(run, 'return sample();', 'bail!("use the reference tool for sample generation");')
         replace(run, '    let op = mint(&c, &src, nonce)?;',
                 '    crate::session::begin()?;\n    let op = mint(&c, &src, nonce)?;')
+        replace(run, '    let mut s = History::new(&c, &src)?;',
+                '    crate::session::begin()?;\n    let mut s = History::new(&c, &src)?;')
+        replace(run, '    ensure!(bytes.len() <= limit, "oversized leg");',
+                '''    crate::session::finish_count(match mode.as_str() {
+        "s3" => 3, "d1" => 4, "s5" => 6, "d2" => 7, _ => bail!("unknown leg"),
+    })?;
+    ensure!(bytes.len() <= limit, "oversized leg");''')
         replace(run, '    fs::create_dir(dir)?;', '    crate::session::finish()?;\n    fs::create_dir(dir)?;')
     else:
         replace(app, '    println!("{}", check(&p, &c, &source, &destination)?);', '''    crate::session::begin()?;
