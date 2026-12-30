@@ -7,7 +7,10 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent))
-from committee import stage as committee
+import importlib.util
+spec = importlib.util.spec_from_file_location("committee_stage", HERE.parent / "committee/stage.py")
+committee = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(committee)
 from runtime.stage import replace
 from profile_check import check
 
