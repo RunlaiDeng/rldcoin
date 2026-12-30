@@ -14,6 +14,8 @@ CIRCUIT_LOCK = "c5044f16b78e628f18272a3ba30113b823e49f04e1433a51d482a3a7e0e547df
 NATIVE = "rld-v5-ml-dsa-65-segmented-replay-1"
 SCHEME = "RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1"
 REVIEWED = {
+    "import": ("3092d39ed9c915927c2dd39b66607456c5a09281e184b5a85ca76db52172b219",
+               "rld-v5-ml-dsa-65-import-replay-1"),
     "controller": ("ce621172b7219be46c18900be88b28e70da1c8d738e236dc080402535f28aa13",
                    "rld-v5-ml-dsa-65-controller-replay-1"),
     "replay": ("2582d89057bcce8a816878389bafc5ff9efb4267a99c110f48056cc5989ac82e", NATIVE),
