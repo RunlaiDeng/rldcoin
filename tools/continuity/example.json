@@ -1,0 +1,31 @@
+{
+  "policy": {
+    "minimum_service": 100000000000000000000,
+    "minimum_archive": 10000000000000000000,
+    "minimum_work_author": 10000000000000000000,
+    "shares_bps": {"validators": 5000, "archives": 3000, "maintenance": 2000}
+  },
+  "scenario": {
+    "available_supply": 1000000000000000000000000,
+    "existing_locked": 0,
+    "opening": {
+      "validators": 12000000000000000000000,
+      "archives": 7200000000000000000000,
+      "maintenance": 4800000000000000000000
+    },
+    "phases": [
+      {
+        "periods": 12,
+        "transactions": 100,
+        "pledged_bps": 8000,
+        "funding": {"validators": 0, "archives": 0, "maintenance": 0},
+        "costs": {
+          "validators": 4000000000000000000000,
+          "archives": 2400000000000000000000,
+          "maintenance": 1600000000000000000000
+        },
+        "archive_growth": 0
+      }
+    ]
+  }
+}
