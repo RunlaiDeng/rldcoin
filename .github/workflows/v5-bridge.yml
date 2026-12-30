@@ -1,0 +1,67 @@
+name: V5 order and payment binding
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/bridge/*.py', 'tools/v5/bridge/*.rs', '.github/workflows/v5-bridge.yml']
+permissions:
+  contents: read
+env:
+  RAYON_NUM_THREADS: '4'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Build linked circuits and standalone verifiers
+        run: |
+          set -euo pipefail
+          python3 -I -B tools/v5/bridge/install.py "$RUNNER_TEMP/joint"
+          cd "$RUNNER_TEMP/joint"
+          cargo +1.98.0 build --release --locked --workspace
+          cargo +1.98.0 test --release --locked -p rld-inventory --lib bridge:: -- --test-threads=1
+          mkdir -p "$GITHUB_WORKSPACE/bin"
+          cp target/release/{rld-inventory,rld-check,rld-flow,rld-flow-check,rld-bridge,rld-bridge-check} "$GITHUB_WORKSPACE/bin"
+          cd "$GITHUB_WORKSPACE/bin"
+          sha256sum rld-* > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: joint-tools
+          path: bin
+          retention-days: 7
+  verify:
+    needs: compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        validators: [1, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: joint-tools
+          path: bin
+      - name: Link the pinned order and synthetic payment statements
+        env:
+          N: ${{ matrix.validators }}
+        run: |
+          set -euo pipefail
+          (cd bin && sha256sum -c SHA256SUMS && chmod +x rld-*)
+          python3 -I -B tools/v5/bridge/smoke.py "$PWD/bin" "$RUNNER_TEMP/demo" --validators "$N"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: joint-${{ matrix.validators }}
+          path: ${{ runner.temp }}/demo
+          if-no-files-found: error
+          retention-days: 7
