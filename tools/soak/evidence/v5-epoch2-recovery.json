@@ -1,0 +1,156 @@
+{
+  "authority": {
+    "configuration": "ab2f4b2a511702d06628b164bf6da7c01a390640f0cdaae564d0087e37d40a83",
+    "epoch": 2,
+    "first_sequence": 3,
+    "pool_epoch": 2,
+    "remaining_keys": 65536
+  },
+  "backend": "rld-v5-ml-dsa-65-segmented-replay-1",
+  "checkpoint": "8791952bfd6f6c34d03ee91c01e2768c13b70bfd607dd3a9358b62a040a68e7a",
+  "currency": "31d319a74002f59f9b7ecccb612717d7ab3e41772ac54d75a6f7026c5109ed6c",
+  "domain": "3c35983186a70aa8c1eab19ea5a04c8a9df713fcb78826168d4d9361a76dc793",
+  "endpoint": "GET /v1/status",
+  "format": "RLD-V5-LOOPBACK-RECOVERY-1",
+  "height": 2,
+  "hosts": 1,
+  "network": "research",
+  "observers": 1,
+  "phases": {
+    "baseline": {
+      "attempted": 2500,
+      "elapsed_s": 3.908,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-4",
+        "validator"
+      ],
+      "pre_admission_busy": 14,
+      "verified": 2486,
+      "verified_by_node": {
+        "observer": 498,
+        "replica-2": 497,
+        "replica-3": 496,
+        "replica-4": 497,
+        "validator": 498
+      },
+      "verified_latency_ms": {
+        "p50": 23.918,
+        "p95": 37.987,
+        "p99": 50.831
+      },
+      "verified_reads_per_second": 636.16,
+      "workers": 16
+    },
+    "observer_offline": {
+      "attempted": 2000,
+      "elapsed_s": 3.429,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-3",
+        "validator"
+      ],
+      "pre_admission_busy": 33,
+      "verified": 1967,
+      "verified_by_node": {
+        "replica-2": 488,
+        "replica-3": 489,
+        "replica-4": 494,
+        "validator": 496
+      },
+      "verified_latency_ms": {
+        "p50": 26.005,
+        "p95": 44.781,
+        "p99": 59.896
+      },
+      "verified_reads_per_second": 573.64,
+      "workers": 16
+    },
+    "replica-4_offline": {
+      "attempted": 2000,
+      "elapsed_s": 3.253,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-3",
+        "validator"
+      ],
+      "pre_admission_busy": 9,
+      "verified": 1991,
+      "verified_by_node": {
+        "observer": 498,
+        "replica-2": 498,
+        "replica-3": 497,
+        "validator": 498
+      },
+      "verified_latency_ms": {
+        "p50": 24.915,
+        "p95": 39.516,
+        "p99": 50.748
+      },
+      "verified_reads_per_second": 612.01,
+      "workers": 16
+    },
+    "restored": {
+      "attempted": 2500,
+      "elapsed_s": 3.698,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-3",
+        "validator"
+      ],
+      "pre_admission_busy": 19,
+      "verified": 2481,
+      "verified_by_node": {
+        "observer": 498,
+        "replica-2": 498,
+        "replica-3": 495,
+        "replica-4": 496,
+        "validator": 494
+      },
+      "verified_latency_ms": {
+        "p50": 22.583,
+        "p95": 37.625,
+        "p99": 50.066
+      },
+      "verified_reads_per_second": 670.93,
+      "workers": 16
+    }
+  },
+  "process_interruptions": "SIGKILL",
+  "public_replay": {
+    "issued_atomic": "0",
+    "mint_records": 0,
+    "outputs": 0,
+    "retired_atomic": "0",
+    "state_root": "f20c5602cead9234f7c34c0d0d710446a4208f4510b4cd30a18d75a471a1f746",
+    "verified_certificates": 5
+  },
+  "qualification": false,
+  "reopened_stores": 5,
+  "restart": {
+    "all_nodes": {
+      "peer_bindings_checked": 12,
+      "resync_s": 4.898,
+      "signed_hellos_verified": 5
+    },
+    "observer": {
+      "peer_bindings_checked": 12,
+      "resync_s": 2.517,
+      "signed_hellos_verified": 5
+    },
+    "replica-4": {
+      "peer_bindings_checked": 12,
+      "resync_s": 2.648,
+      "signed_hellos_verified": 5
+    }
+  },
+  "source_digest": "68eb70d91d1af70ff92144d8418d689ef15d9fe4ab5d414b88f75e688fb73d74",
+  "startup": {
+    "peer_bindings_checked": 12,
+    "resync_s": 4.971,
+    "signed_hellos_verified": 5
+  },
+  "submitted_operations": 0,
+  "unchanged_transport_identities": 5,
+  "validators": 4
+}

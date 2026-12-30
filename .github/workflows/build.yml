@@ -84,11 +84,12 @@ jobs:
           set -euo pipefail
           pack="$RUNNER_TEMP/linux-tools"
           mkdir "$pack"
-          install -m 0755 target/release/rld target/release/examples/settlement "$pack/"
+          install -m 0755 target/release/rld target/release/examples/settlement target/release/examples/verify_ledger "$pack/"
           cp spec/EXECUTABLE_PROFILE.json "$pack/"
           cd "$pack"
           ./rld profile > host.json
           ./settlement --help > /dev/null
+          ./verify_ledger --help > /dev/null
           python3 -I -B - <<'PY'
           import json
           pin = json.load(open("EXECUTABLE_PROFILE.json"))
@@ -97,9 +98,9 @@ jobs:
               raise ValueError("native binding mismatch")
           PY
           printf '%s\n' "$GITHUB_SHA" > revision.txt
-          sha256sum rld settlement EXECUTABLE_PROFILE.json host.json revision.txt > SHA256SUMS
+          sha256sum rld settlement verify_ledger EXECUTABLE_PROFILE.json host.json revision.txt > SHA256SUMS
           sha256sum --check --strict SHA256SUMS
-          tar -czf "$RUNNER_TEMP/rld-linux-x86_64.tar.gz" rld settlement EXECUTABLE_PROFILE.json host.json revision.txt SHA256SUMS
+          tar -czf "$RUNNER_TEMP/rld-linux-x86_64.tar.gz" rld settlement verify_ledger EXECUTABLE_PROFILE.json host.json revision.txt SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: rld-v5-linux-x86_64-${{ github.sha }}

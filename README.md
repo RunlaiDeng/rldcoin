@@ -50,7 +50,7 @@ cargo test --locked --offline --workspace --all-targets
 ```
 
 The [build workflow](.github/workflows/build.yml) checks all target dependencies
-and packages the native CLI, settlement checker, binding and checksums.
+and packages the native CLI, settlement checker, offline ledger verifier, binding and checksums.
 After reviewing intentional source changes, use
 `python3 -I -B tools/pin-executable-profile.py --write` to generate a new
 research binding. Rebuild all participants and start a separate research domain.
@@ -66,14 +66,19 @@ python3 -I -B tools/v5/runtime/smoke.py --workspace --bin-dir target/release --v
 
 The tests create disposable zero-allocation domains. They verify admission,
 signed contacts, certificate pins and TLS negotiation at height zero.
-The [protocol tests](crates/cli/src/v5_tests.rs) exercise bounded history.
-Separate synthetic tests cover local payments and process restart.
+[Local rehearsals](tools/research-vm/README.zh-CN.md) also cover validator
+handoff and full-history verification. See the [epoch boundary test](crates/protocol/tests/epoch_replay.rs)
+and the [recovery trial](tools/soak/RECOVERY.zh-CN.md) for their precise scope.
 
 ## Scope
 
 - The bootstrap roster has one or four validators. Each segment carries up to
-  16 steps and the fixed key pool limits the ledger to 65,536 steps.
-- The [replay rules](crates/protocol/src/replay.rs) admit Mint, local payments
+  16 steps. Each committee has 65,536 signing positions. A handoff must use
+  the final position or an earlier one. Each new committee needs new keys and
+  its own verified inventory. The absolute ledger height continues across epochs.
+  [Operators must prepare the handoff](docs/operations/EPOCHS.zh-CN.md)
+  before exhausting the old signing pool.
+- The [replay rules](crates/protocol/src/replay.rs) admit handoffs, Mint, local payments
   with local cover and a limited set of service operations. The CLI also contains
   research commands that cannot be committed to this profile.
 - The [cross-domain proof experiments](tools/v5/V5-ROOTS.zh-CN.md) run separately.

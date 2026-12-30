@@ -40,8 +40,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I -B tools/pin-executable-profile.py
-          cargo build --release --locked -p rld --bin rld --example settlement
-          cargo test --release --locked -p rld-protocol --lib
+          cargo build --release --locked -p rld --bin rld --example settlement --example verify_ledger
+          cargo test --release --locked -p rld-protocol --lib --test epoch_replay
           cargo test --release --locked -p rld-node --lib
           cargo test --release --locked -p rld --bin rld builder::tests::v5_
           git -c safe.directory="$GITHUB_WORKSPACE" diff --exit-code
@@ -55,3 +55,21 @@ jobs:
           python3 -B -m unittest discover -s tools/soak -v
           python3 -I -B tools/v5/runtime/smoke.py --workspace --bin-dir target/release --validators 1
           python3 -I -B tools/v5/runtime/smoke.py --workspace --bin-dir target/release --validators 4
+
+      - name: Rotate two committees and independently replay the resulting ledger
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d)
+          trap 'rm -rf "$lab"' EXIT
+          mkdir "$lab/bin"
+          cp target/release/rld target/release/examples/verify_ledger "$lab/bin/"
+          opts=(--bin-dir "$lab/bin" --work "$lab/domain")
+          python3 -I -B tools/research-vm/genesis.py prepare "${opts[@]}" --validators 4 --full-replay
+          python3 -I -B tools/research-vm/genesis.py prove "${opts[@]}"
+          python3 -I -B tools/research-vm/genesis.py init "${opts[@]}"
+          python3 -I -B tools/research-vm/rotate.py "${opts[@]}" --rounds 2
+          python3 -I -B tools/soak/recovery_trial.py "${opts[@]}" --height 2 --epoch 2 --workers 8 --rounds 20
+          genesis="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["genesis"])' "$lab/domain/initialized.json")"
+          checkpoint="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["checkpoint"])' "$lab/domain/rotation.json")"
+          python3 -I -B tools/research-vm/replay_check.py --work "$lab/domain" --verifier "$lab/bin/verify_ledger" --genesis "$genesis" --checkpoint "$checkpoint"

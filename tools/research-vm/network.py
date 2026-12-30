@@ -149,6 +149,34 @@ def signers(record):
     return roles
 
 
+def active_signers(record, rotation):
+    """Resolve only lab-created aliases. The node replays the actual committee
+    and checks vault bindings before any signing capability becomes active."""
+    original = signers(record)
+    if rotation is None:
+        return original
+    epoch = rotation['epoch']
+    require(type(epoch) is int and 0 < epoch < 2**64
+            and set(rotation['signers']) == set(original)
+            and rotation['signers']['observer'] is None
+            and all(rotation[k] == record[k] for k in ('domain', 'currency', 'source_digest')),
+            'Unexpected rotation record')
+    expected = {f'e{epoch}-{name}' for name in validator_names(record['validators'])}
+    resolved = {}
+    for role in original:
+        if role == 'observer':
+            resolved[role] = None
+            continue
+        pair = rotation['signers'][role]
+        require(isinstance(pair, list) and len(pair) == 2 and pair[1] in expected,
+                'Unexpected signer name')
+        expected.remove(pair[1])
+        resolved[role] = (identifier(pair[0]), pair[1])
+    ids = [pair[0] for pair in resolved.values() if pair]
+    require(ids == sorted(set(ids)), 'Unexpected signer order')
+    return resolved
+
+
 def store_args(role):
     return ['--store', role + '/store', '--latest-head', role + '/head.cbor']
 
@@ -310,7 +338,8 @@ def run(lab, args):
     require(all(record[k] == initial[k] for k in keys), 'Wrong initialized research domain')
     password = private_file(work / 'password').read_bytes()
     require(re.fullmatch(rb'[A-Za-z0-9_-]{64}', password), 'Require the temporary test password')
-    roles = signers(record)
+    rotation = work / 'rotation.json'
+    roles = active_signers(record, load(rotation) if os.path.lexists(rotation) else None)
     active = work / 'endpoints.json'
     if os.path.lexists(active):
         private_file(active).unlink()

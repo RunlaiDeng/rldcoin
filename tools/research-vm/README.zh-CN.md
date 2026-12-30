@@ -16,9 +16,9 @@ mkdir -m 700 "$BIN"
 python3 -m venv "$LAB/env"
 PY="$LAB/env/bin/python"
 "$PY" -m pip install --only-binary=:all: -r tools/v5/requirements.txt
-cargo build --release --locked -p rld --bin rld --example settlement
+cargo build --release --locked -p rld --bin rld --example settlement --example verify_ledger
 RELEASE="${CARGO_TARGET_DIR:-target}/release"
-install -m 700 "$RELEASE/rld" "$RELEASE/examples/settlement" "$BIN/"
+install -m 700 "$RELEASE/rld" "$RELEASE/examples/settlement" "$RELEASE/examples/verify_ledger" "$BIN/"
 "$BIN/rld" profile
 RLD_TEST_BIN_DIR="$BIN" "$PY" -B -m unittest discover -s "$VM"
 ```
@@ -93,3 +93,39 @@ wait "$supervisor"
 "$PY" -I -B "$VM/network.py" stop --work "$WORK"
 wait "$supervisor"
 ```
+
+## 分享公开证据和离线复验
+
+将成功运行 `payments.py` 时输出的完整 `VERIFIED_RESEARCH_REPLAY` JSON 保存在私有目录的 `$LAB/result.json` 中。保持报告所指的采集目录原位。先在实验目录外保留一份付款计划的摘要，核对计划中的三位参与者、三笔操作、两笔本金及费用。下例使用与实验相同版本的 `settlement`。导出会在新建的临时目录中再次运行原生验证器，核对成功后才创建 ZIP。
+
+```sh
+sha256sum "$WORK/payments/plan.json"
+ARCHIVE="$LAB/payment-evidence.zip"
+"$PY" -I -B "$VM/payment_evidence.py" --verifier "$BIN/settlement" \
+    --archive "$ARCHIVE" export --work "$WORK" --payment-result "$LAB/result.json"
+```
+
+只分享生成的证据包。它包含公开的准入库存、付款计划、验证人和观察者各自的创世、三个区块、每步到账和支出证据，以及核验所需的状态字段。包内的公钥标识和交易内容对接收者可见。密钥、钱包、口令、服务端证书、连接信息和运行日志留在本机。不要发送整个实验目录。
+
+接收方通过可信的独立渠道取得原始计划摘要 `PLAN_SHA256` 和对应源码版本。在该版本编译 `cargo build --locked --release -p rld --example settlement`，将 `VERIFIER` 设为所构建的可执行文件。下载的 ZIP 只作为数据传入，跳过手动解压。复验无需联网、钱包、节点或重新搜索 nonce。
+
+```sh
+"$PY" -I -B tools/research-vm/payment_evidence.py --verifier "$VERIFIER" \
+    --archive "$ARCHIVE" verify --plan-sha256 "$PLAN_SHA256"
+```
+
+退出码为零且两端的三个检查点相符才表示重放通过。原生账本验证通过后，Python 还会逐端核对第一笔操作 ID、矿工公钥、ML-DSA-65 签名、Argon2id 摘要及目标。报告的 `mint` 字段保留公开 nonce 和工作量参数。报告中的 `expected_spendable_atomic` 按已验证的付款计划和三项费用推算，A 获得两笔工作者分成。导出时，程序会把它与原始付款实验两端实际核验的 `balances_atomic` 逐项比对。另列的服务费和锁定归档费合计只计算一次。证据包无法证明节点由不同机构运营，也不包含主网资格或独立安全审计结论。
+
+## 连续换届与离线复核
+
+从已完成 `init`、尚未轮换的独立域开始。先停止 `network.py`，确认所有节点处于相同的已认证高度且无待处理操作。每次演练在新目录中运行。脚本为每届生成全新的钱包和签名库存，重启本机进程，等待所有节点的检查点一致，再用观察者导出的证书从创世重放。两轮交接可以验证首批接任者有能力批准下一轮。
+
+```bash
+"$PY" -I -B "$VM/rotate.py" --bin-dir "$BIN" --work "$WORK" --rounds 2 > "$LAB/rotation.json"
+"$PY" -I -B "$VM/replay_check.py" --verifier "$BIN/verify_ledger" --work "$WORK" \
+  --genesis "$GENESIS" --checkpoint "$CHECKPOINT"
+```
+
+`GENESIS` 和 `CHECKPOINT` 使用独立留存的创世 ID 和目标检查点 ID。初始记录包含创世 ID，报告内也附有两者以便比对。运行离线检查时只在临时目录里移走公开库存或历史片段，核对程序拒绝缺件并能在恢复后重新验证。原工作目录保持不变。四人域可继续做[进程恢复与压力演练](../soak/RECOVERY.zh-CN.md)。常规网络重启从 `rotation.json` 选择本机密钥别名，最终权限由节点重放结果和签名库绑定决定。
+
+演练脚本要求新旧人数相同，使用本机测试口令。多运营方应各自保管密钥和签署，操作顺序见[换届说明](../../docs/operations/EPOCHS.zh-CN.md)。

@@ -150,6 +150,25 @@ enum HandoffAction {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Build the next public inventory in canonical CBOR from a reviewed draft.
+    Inventory {
+        #[arg(long)]
+        draft: PathBuf,
+        #[arg(long, required = true)]
+        inventory: Vec<PathBuf>,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Verify and archive a successor inventory beside RLD_PUBLIC_INVENTORY.
+    Install {
+        #[arg(long)]
+        draft: PathBuf,
+        #[arg(long)]
+        input: PathBuf,
+        /// Write the bound admission receipt for handoff assembly.
+        #[arg(long)]
+        output: PathBuf,
+    },
     Attest {
         #[command(flatten)]
         key: KeyFile,
@@ -157,9 +176,16 @@ enum HandoffAction {
         draft: PathBuf,
         #[arg(long)]
         new: bool,
+        /// Incoming validator vault. With --password-stdin both vaults must share the password.
+        #[arg(long, required_if_eq("new", "true"), requires = "new")]
+        signer: Option<PathBuf>,
+        /// Separately retained head of the incoming validator vault.
+        #[arg(long, required_if_eq("new", "true"), requires = "new")]
+        signer_head: Option<PathBuf>,
         #[arg(long)]
         output: PathBuf,
     },
+    /// Verify all attestations and include the first quorum in identity order on each side.
     Assemble {
         #[arg(long)]
         draft: PathBuf,
@@ -191,11 +217,99 @@ impl HandoffDraft {
         );
         for config in [&self.previous, &self.next] {
             config.validate()?;
-            ensure!(config.currency == self.currency.id(), "handoff currency");
+            ensure!(
+                config.currency == self.currency.id()
+                    && config.domain == self.currency.bootstrap
+                    && config.limits == self.currency.limits
+                    && config.epoch == config.pool_epoch
+                    && config.first_sequence > config.epoch
+                    && (config.epoch != 0 || config.first_sequence == 1)
+                    && matches!(config.validators.len(), 1 | 4),
+                "handoff currency, domain, limits or validator roster"
+            );
             config.fee_policy.validate_for(&self.currency)?;
         }
-        ensure!(self.previous.domain == self.next.domain, "handoff domain");
+        let (old, new) = (&self.previous, &self.next);
+        ensure!(
+            self.prestate != Id::ZERO
+                && old.initial_anchor == new.initial_anchor
+                && old.custody_profile == new.custody_profile
+                && old.succession == new.succession
+                && old.signature_profile == new.signature_profile
+                && old.epoch.checked_add(1) == Some(new.epoch)
+                && old.pool_epoch.checked_add(1) == Some(new.pool_epoch),
+            "handoff prestate, profiles or epoch"
+        );
+        let height = new
+            .first_sequence
+            .checked_sub(2)
+            .context("handoff position")?;
+        ensure!(
+            rld_protocol::replay::remaining_keys(old, height)? > 0,
+            "no current key for handoff"
+        );
         Ok(())
+    }
+
+    fn quorum(&self, mut signatures: Vec<Signature>, incoming: bool) -> Result<Vec<Signature>> {
+        let (config, tag) = if incoming {
+            (&self.next, "RLD-HANDOFF-ACK")
+        } else {
+            (&self.previous, "RLD-HANDOFF-AUTHORIZATION")
+        };
+        signatures.sort_by_key(|s| s.key);
+        crypto::identity_attestations(
+            config,
+            &signatures,
+            &rld_protocol::codec::tagged(
+                tag,
+                self.currency.id(),
+                &(self.previous.id(), &self.next, self.prestate),
+            ),
+        )?;
+        // Only after authenticating all supplied signatures can we reduce
+        // the sorted list to a deterministic, bounded quorum.
+        signatures.truncate(config.quorum()?);
+        Ok(signatures)
+    }
+
+    fn admission_input(&self, paths: &[PathBuf]) -> Result<Vec<u8>> {
+        self.validate()?;
+        ensure!(
+            paths.len() == self.next.validators.len(),
+            "handoff inventories"
+        );
+        let mut inventories = paths
+            .iter()
+            .map(|p| json::<PublicInventory>(p))
+            .collect::<Result<Vec<_>>>()?;
+        inventories.sort_by_key(|i| i.validator);
+        let witness = AdmissionWitness {
+            currency: self.currency.clone(),
+            configuration: self.next.clone(),
+            inventories,
+        };
+        proof::execute_admission(&witness)?;
+        rld_protocol::codec::encode_bounded(
+            &NativeInput::Admission(Box::new(witness)),
+            rld_protocol::replay::INVENTORY_LIMIT,
+        )
+    }
+
+    fn install(&self, bytes: &[u8]) -> Result<Blob> {
+        self.validate()?;
+        // Check the reviewed target before publishing anything to the archive.
+        let NativeInput::Admission(witness) = decode(bytes, rld_protocol::replay::INVENTORY_LIMIT)?
+        else {
+            bail!("expected a validator inventory")
+        };
+        ensure!(
+            witness.currency == self.currency && witness.configuration == self.next,
+            "inventory differs from handoff draft"
+        );
+        drop(witness);
+        let (_, _, receipt) = rld_protocol::replay::install_inventory(bytes)?;
+        Ok(receipt)
     }
 }
 #[derive(Subcommand)]
@@ -482,13 +596,15 @@ enum NodeCommand {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Export a verified checkpoint as canonical CBOR for independent replay.
     Certificate {
         #[command(flatten)]
         store: StoreArgs,
         #[arg(long)]
         at: u64,
+        /// Instead attach an explicit receipt and write the assembled certificate as JSON.
         #[arg(long)]
-        receipt: PathBuf,
+        receipt: Option<PathBuf>,
         #[arg(long)]
         output: PathBuf,
     },
@@ -997,6 +1113,10 @@ async fn main() -> Result<()> {
             } => {
                 let node = open_node(&store)?;
                 let state = &node.core.state;
+                ensure!(
+                    matches!(inventory.len(), 1 | 4),
+                    "handoff requires one or four validators"
+                );
                 let mut inventories = inventory
                     .iter()
                     .map(|p| json::<PublicInventory>(p))
@@ -1029,35 +1149,87 @@ async fn main() -> Result<()> {
                     next.validators[i].controller_root =
                         crypto::validate_inventory(&next, inv.validator, true, &inv.controller)?;
                 }
-                next.validate()?;
-                next.fee_policy.validate_for(&node.core.initial.currency)?;
-                save(
-                    &output,
-                    &HandoffDraft {
-                        currency: node.core.initial.currency.clone(),
-                        previous: state.configuration.clone(),
-                        prestate: state.root()?,
-                        next,
-                    },
-                )?;
+                let draft = HandoffDraft {
+                    currency: node.core.initial.currency.clone(),
+                    previous: state.configuration.clone(),
+                    prestate: state.root()?,
+                    next,
+                };
+                draft.validate()?;
+                save(&output, &draft)?;
+            }
+            HandoffAction::Inventory {
+                draft,
+                inventory,
+                output,
+            } => {
+                let draft: HandoffDraft = json(&draft)?;
+                private_create(&output, &draft.admission_input(&inventory)?)?;
+            }
+            HandoffAction::Install {
+                draft,
+                input,
+                output,
+            } => {
+                let draft: HandoffDraft = json(&draft)?;
+                let bytes = read_bounded(&input, rld_protocol::replay::INVENTORY_LIMIT)?;
+                let receipt = draft.install(&bytes)?;
+                private_create(&output, &encode(&receipt))?;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "configuration": draft.next.id(),
+                        "epoch": draft.next.epoch,
+                        "inventory_sha256": Id::digest(&bytes),
+                        "first_sequence": draft.next.first_sequence,
+                    })
+                );
             }
             HandoffAction::Attest {
                 key,
                 draft,
                 new,
+                signer,
+                signer_head,
                 output,
             } => {
                 let draft: HandoffDraft = json(&draft)?;
                 draft.validate()?;
                 let config = if new { &draft.next } else { &draft.previous };
-                let mut vault = open_key(&key)?;
+                let secret = password(key.password_stdin, &key.key)?;
+                let mut vault = Vault::open(&key.key, &key.key_head, &secret)?;
                 ensure!(
-                    config
-                        .validators
-                        .iter()
-                        .any(|v| v.identity == vault.binding().identity),
-                    "not a handoff identity"
+                    vault.binding().purpose == "wallet-identity"
+                        && config
+                            .validators
+                            .iter()
+                            .any(|v| v.identity == vault.binding().identity),
+                    "use the designated handoff identity wallet"
                 );
+                if new {
+                    let path = signer.context("missing incoming validator vault")?;
+                    let head = signer_head.context("missing incoming validator head")?;
+                    let pass = if key.password_stdin {
+                        secret
+                    } else {
+                        password(false, &path)?
+                    };
+                    let incoming = Vault::open(&path, &head, &pass)?;
+                    ensure!(
+                        incoming.binding().identity == vault.binding().identity,
+                        "incoming signer and identity wallet differ"
+                    );
+                    let start = config
+                        .first_sequence
+                        .checked_sub(1)
+                        .context("incoming height")?;
+                    incoming.activation_cursor(config, start)?;
+                } else {
+                    ensure!(
+                        signer.is_none() && signer_head.is_none(),
+                        "incoming signer requires --new"
+                    );
+                }
                 let tag = if new {
                     "RLD-HANDOFF-ACK"
                 } else {
@@ -1089,34 +1261,16 @@ async fn main() -> Result<()> {
             } => {
                 let draft: HandoffDraft = json(&draft)?;
                 draft.validate()?;
-                let mut old = old_attestation
+                let old = old_attestation
                     .iter()
                     .map(|p| json::<Signature>(p))
                     .collect::<Result<Vec<_>>>()?;
-                let mut new = new_attestation
+                let new = new_attestation
                     .iter()
                     .map(|p| json::<Signature>(p))
                     .collect::<Result<Vec<_>>>()?;
-                old.sort_by_key(|s| s.key);
-                new.sort_by_key(|s| s.key);
-                crypto::identity_attestations(
-                    &draft.previous,
-                    &old,
-                    &rld_protocol::codec::tagged(
-                        "RLD-HANDOFF-AUTHORIZATION",
-                        draft.currency.id(),
-                        &(draft.previous.id(), &draft.next, draft.prestate),
-                    ),
-                )?;
-                crypto::identity_attestations(
-                    &draft.next,
-                    &new,
-                    &rld_protocol::codec::tagged(
-                        "RLD-HANDOFF-ACK",
-                        draft.currency.id(),
-                        &(draft.previous.id(), &draft.next, draft.prestate),
-                    ),
-                )?;
+                let old = draft.quorum(old, false)?;
+                let new = draft.quorum(new, true)?;
                 let admission = InventoryAdmission {
                     configuration: draft.next.id(),
                     receipt: decode(
@@ -1616,9 +1770,19 @@ async fn main() -> Result<()> {
             }
             NodeCommand::Inspect(store) => {
                 let node = open_node(&store)?;
+                let state = &node.core.state;
+                let cfg = &state.configuration;
                 println!(
                     "{}",
-                    serde_json::json!({"currency":node.core.state.currency,"domain":node.core.state.domain,"height":node.core.state.sequence,"head":node.core.head,"queued":node.core.pending.len(),"proofs":node.core.proofs.len(),"failed_requests":node.core.failed})
+                    serde_json::json!({
+                        "currency": state.currency, "domain": state.domain,
+                        "height": state.sequence, "head": node.core.head,
+                        "queued": node.core.pending.len(), "proofs": node.core.proofs.len(),
+                        "failed_requests": node.core.failed,
+                        "configuration": cfg.id(), "epoch": cfg.epoch,
+                        "pool_epoch": cfg.pool_epoch, "first_sequence": cfg.first_sequence,
+                        "remaining_keys": rld_protocol::replay::remaining_keys(cfg, state.sequence)?,
+                    })
                 );
             }
             NodeCommand::RecoveryDraft {
@@ -1852,6 +2016,22 @@ async fn main() -> Result<()> {
             } => {
                 let mut node = open_node(&store)?;
                 let h = node.core.history.at(at)?.context("height not retained")?;
+                let Some(receipt) = receipt else {
+                    let p = node
+                        .core
+                        .proofs
+                        .get(at)?
+                        .context("certificate not retained")?;
+                    ensure!(
+                        p.header == h.header && p.configuration == h.configuration && p.qc == h.qc,
+                        "certificate differs from committed history"
+                    );
+                    proof::Verifier {
+                        currency: &node.core.initial.currency,
+                    }
+                    .native(&p)?;
+                    return private_create(&output, &encode(p.as_ref()));
+                };
                 let p = Certified {
                     header: h.header.clone(),
                     qc: h.qc.clone(),

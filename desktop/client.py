@@ -225,7 +225,7 @@ class Checkpoint:
                 and obj.get('domain') == domain,
                 '账户所属域与软件包不匹配，已拒绝此余额。')
         require(obj.get('currency') == currency and type(height) is int
-                and 1 <= height <= 65_536 and obj.get('prepared_escrow_excluded') is True
+                and 1 <= height < 2**64 and obj.get('prepared_escrow_excluded') is True
                 and isinstance(obj.get('outputs'), list) and isinstance(amount, str)
                 and len(amount) <= len(str(CAP_ATOMIC))
                 and re.fullmatch(r'0|[1-9][0-9]*', amount)

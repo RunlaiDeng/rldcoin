@@ -910,6 +910,7 @@ fn handoff_drafts_reject_downgrades_before_signing() {
     let (currency, previous, _, _) = fixture_frontier();
     let mut next = previous.clone();
     next.epoch = 1;
+    next.pool_epoch = 1;
     next.first_sequence = 2;
     let mut draft = HandoffDraft {
         currency,
@@ -930,6 +931,123 @@ fn handoff_drafts_reject_downgrades_before_signing() {
     draft.next.domain = draft.previous.domain;
     draft.currency.network = "monetary".into();
     assert!(draft.validate().is_err());
+}
+
+#[test]
+fn handoff_positions_use_the_current_epoch_window() {
+    let (currency, mut previous, _, _) = fixture_frontier();
+    previous.epoch = 1;
+    previous.pool_epoch = 1;
+    previous.first_sequence = 65_537;
+    let mut next = previous.clone();
+    next.epoch = 2;
+    next.pool_epoch = 2;
+    next.first_sequence = 65_538;
+    let mut draft = HandoffDraft {
+        currency,
+        previous,
+        prestate: Id([7; 32]),
+        next,
+    };
+    draft.validate().unwrap();
+    draft.next.first_sequence = 65_537;
+    assert!(draft.validate().is_err());
+    draft.next.first_sequence = 131_073;
+    draft.validate().unwrap();
+    draft.next.first_sequence = 131_074;
+    assert!(draft.validate().is_err());
+    draft.next.first_sequence = 65_538;
+    draft.next.pool_epoch = 1;
+    assert!(draft.validate().is_err());
+    draft.next.pool_epoch = 2;
+    draft.next.epoch = 3;
+    assert!(draft.validate().is_err());
+    draft.next.epoch = 2;
+    draft.next.initial_anchor = Id([11; 32]);
+    assert!(draft.validate().is_err());
+}
+
+#[test]
+fn handoff_both_committees_authenticate_the_same_prestate() -> Result<()> {
+    let (currency, previous, _, _) = fixture_frontier();
+    let mut next = previous.clone();
+    next.epoch = 1;
+    next.pool_epoch = 1;
+    next.first_sequence = 2;
+    next.validators = (31..=34)
+        .map(|i| Validator {
+            identity: rld_protocol::pq::public(&[i; 32]),
+            native_root: Id([i + 10; 32]),
+            controller_root: Id([i + 20; 32]),
+        })
+        .collect();
+    next.validators.sort_by_key(|v| v.identity);
+    let mut draft = HandoffDraft {
+        currency,
+        previous,
+        prestate: Id([7; 32]),
+        next,
+    };
+    draft.validate()?;
+    let attest = |i: u8, tag: &str| {
+        let message = rld_protocol::codec::tagged(
+            tag,
+            draft.currency.id(),
+            &(draft.previous.id(), &draft.next, draft.prestate),
+        );
+        rld_protocol::pq::sign(&[i; 32], &message, [i; 32])
+    };
+    let old = vec![attest(21, "RLD-HANDOFF-AUTHORIZATION")?];
+    let new = (31..=34)
+        .map(|i| attest(i, "RLD-HANDOFF-ACK"))
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(draft.quorum(old.clone(), false)?.len(), 1);
+    assert!(draft.quorum(old.clone(), true).is_err());
+    assert!(draft.quorum(new[..2].to_vec(), true).is_err());
+    let compact = draft.quorum(new.clone(), true)?;
+    assert_eq!(compact.len(), 3);
+    assert!(
+        compact
+            .iter()
+            .zip(&draft.next.validators)
+            .all(|(s, v)| s.key == v.identity)
+    );
+    let mut invalid = new.clone();
+    invalid.sort_by_key(|s| s.key);
+    invalid[3].bytes.0[8] ^= 1;
+    assert!(draft.quorum(invalid, true).is_err());
+    draft.prestate = Id([12; 32]);
+    assert!(draft.quorum(old, false).is_err());
+    assert!(draft.quorum(new, true).is_err());
+    Ok(())
+}
+
+#[test]
+fn handoff_rejects_inventory_for_another_epoch_before_install() {
+    let (currency, previous, _, _) = fixture_frontier();
+    let mut next = previous.clone();
+    next.epoch = 1;
+    next.pool_epoch = 1;
+    next.first_sequence = 2;
+    let bytes = encode(&NativeInput::Admission(Box::new(AdmissionWitness {
+        currency: currency.clone(),
+        configuration: previous.clone(),
+        inventories: Vec::new(),
+    })));
+    let draft = HandoffDraft {
+        currency,
+        previous,
+        prestate: Id([7; 32]),
+        next,
+    };
+    assert!(
+        draft
+            .install(&bytes)
+            .unwrap_err()
+            .to_string()
+            .contains("differs from handoff")
+    );
+    assert!(draft.admission_input(&[]).is_err());
 }
 
 #[test]

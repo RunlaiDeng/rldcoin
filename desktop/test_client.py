@@ -236,7 +236,9 @@ class DesktopTests(unittest.TestCase):
             row = dict(expected, height=4, spendable_atomic=amount)
             with self.assertRaises(Unavailable):
                 read(row, first)
-        for change in [dict(height=2), dict(height=65_537), dict(height=False), dict(currency=PUB),
+        for height in (65_536, 65_537, 2**64 - 1):
+            self.assertEqual(read(dict(expected, height=height), first).height, height)
+        for change in [dict(height=2), dict(height=2**64), dict(height=False), dict(currency=PUB),
                        dict(domain=PUB, height=4), dict(domain=None),
                        dict(prepared_escrow_excluded=False), dict(outputs=None),
                        *(dict(spendable_atomic=bad) for bad in

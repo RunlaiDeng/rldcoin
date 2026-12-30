@@ -572,7 +572,7 @@ impl State {
             "batch currency/count"
         );
         if currency.full_replay() {
-            crate::replay::check_batch(self.sequence, batch)?;
+            crate::replay::check_batch(&self.configuration, self.sequence, batch)?;
         }
         let old = self.root()?;
         let cfg = self.configuration.id();
@@ -588,6 +588,13 @@ impl State {
                 "handoff must end batch"
             );
             next.apply(currency, op, old)?;
+            if let Command::Handoff(h) = &op.command {
+                ensure!(
+                    next.configuration == h.next
+                        && next.configuration.epoch > self.configuration.epoch,
+                    "handoff did not advance the validator epoch"
+                );
+            }
         }
         next.invariants()?;
         let header = Checkpoint {

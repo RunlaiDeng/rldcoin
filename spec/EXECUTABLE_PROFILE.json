@@ -1,6 +1,6 @@
 {
   "format": "RLD-V5-RESEARCH-REPLAY-1",
-  "source_digest": "3346a470d57ec0b0a2f5018decc1e1f3d67a6a0ab9b64706105b8e864752f458",
+  "source_digest": "68eb70d91d1af70ff92144d8418d689ef15d9fe4ab5d414b88f75e688fb73d74",
   "source_files": [
     {
       "path": "Cargo.lock",
@@ -16,15 +16,15 @@
     },
     {
       "path": "crates/cli/src/builder.rs",
-      "sha256": "2f0073cb9445948f34fc7f0d59e9ce2b9e055e2a977072f542185ada8b5e26e9"
+      "sha256": "8725163077519e686e97bd575f55210a573fb2f25a0c2cfc80f9252155a89157"
     },
     {
       "path": "crates/cli/src/main.rs",
-      "sha256": "34dcf81c4fb2102d2f1560986ca6a29389bdee54f5c3328b4c84ae579d00e4b2"
+      "sha256": "1aa37f6135256440ed88856ec935ef8bee19e928c2bc2338ec1f31edb3d82e0d"
     },
     {
       "path": "crates/cli/src/mining_api_tests.rs",
-      "sha256": "ba118cb4f3aab7bbd3648fa24f297f99447319b7605b74bbcb29b0f7989a7dcb"
+      "sha256": "500a0e7d8e7ccfd608c7db5e726151de5db0cb6db046ab6db359b00bcf6836d1"
     },
     {
       "path": "crates/cli/src/payment_acceptance_research.rs",
@@ -36,7 +36,7 @@
     },
     {
       "path": "crates/cli/src/v5_tests.rs",
-      "sha256": "ed1a831724eed408625182f93d57950de3b777b398037a8244d2ef52e1bbb7f9"
+      "sha256": "303ef8ea9ac007f32317a400a77bb6dac8d45028e6238c67a35c112736edfa81"
     },
     {
       "path": "crates/node/Cargo.toml",
@@ -60,7 +60,7 @@
     },
     {
       "path": "crates/node/src/custody.rs",
-      "sha256": "9b27260ec3c0a58236976d3864ceb12209ecb44319bc5e66e67150d078b1b4a7"
+      "sha256": "329dace6aeb610e1ed42fa2b85ebcd2adfd69bdb9401c577a6fa373135a17b78"
     },
     {
       "path": "crates/node/src/custody/windows.rs",
@@ -112,11 +112,11 @@
     },
     {
       "path": "crates/node/src/runtime.rs",
-      "sha256": "f5f5894348a11aead3c84d42474433e9367d1a6e52ec007d8e71af88a65645a7"
+      "sha256": "86a1f867aad650e21fe79406e71a34a1fd7d2eb5feea92b0a2d3168c31d1dd4d"
     },
     {
       "path": "crates/node/src/service.rs",
-      "sha256": "f0e9f65895472b81715db78d3bdaf48bba8d422ffe62f112c59729ce3cc4784f"
+      "sha256": "0e64e2faea33571890176d8cbd614cd9294bfd8dba1396268c19b1225c340ff6"
     },
     {
       "path": "crates/node/src/service/mining.rs",
@@ -256,7 +256,7 @@
     },
     {
       "path": "crates/protocol/src/replay.rs",
-      "sha256": "bec3b6e5bd6b1eb74bfa3c3d409445c9c48a9b22d563ae1aab3b37b2e87da952"
+      "sha256": "aef85f43f5e6a3dd1d8f38033992b2c1099a1e9504324f3be5f86a17b28cb37e"
     },
     {
       "path": "crates/protocol/src/settle.rs",
@@ -264,7 +264,7 @@
     },
     {
       "path": "crates/protocol/src/state.rs",
-      "sha256": "fc11ff820b7f2bad4a44d6b3d77de76895038b5053647c3d9656d9fd845409f1"
+      "sha256": "9002dcb09a00eba5fc2e32d2a1432364782f166729a9653d0c7d23fad8cef9d9"
     },
     {
       "path": "crates/protocol/src/state/wire.rs",
@@ -297,10 +297,10 @@
   ],
   "proof_profile": {
     "backend": "rld-v5-ml-dsa-65-segmented-replay-1",
-    "native_image": "14dda95283f9adc934bff6a542b3d2db0dc9413ed85ba0792f1a934ffd5c4a15",
-    "controller_image": "6d141e458af5b82bdbd3eba06766f89ab6e649ae13fd58a142d2d6bf974b683c",
-    "control_root": "1c42b9c0a4738332e9f206e307d766e3537be8dae39645b20f3715a971ba91d2",
-    "verifier_parameters": "59341fcb083a6a749f9a3dcabc43fbc81489e118a5ba167c4db65baf179eecc4"
+    "native_image": "043a5a7c838fa55b798db2c1ebc4e41ee21d21836f7f0caf4974bdd6fc9f672d",
+    "controller_image": "40a4cd160b8b792d920c69fc39c37885d8fc664adf27d0f9b6fd8a5dfc3d989d",
+    "control_root": "330331f870ad4c72e2ae893e41703cda6b357dd4b84724062c7f857e7a41499c",
+    "verifier_parameters": "7836fde787a942a25002922986fa735fb219d222d67e552ff5e00f1d571ef48e"
   },
   "succinct": false,
   "signature_scheme": "RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1"

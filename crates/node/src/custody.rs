@@ -557,6 +557,41 @@ impl Vault {
         self.persist()?;
         Ok(self.secret.transport_sequence)
     }
+    /// Check both key pools and the first unretired signing position against
+    /// the locally replayed committee before processing any signing request.
+    pub fn activation_cursor(&self, config: &Configuration, height: u64) -> Result<u64> {
+        let binding = self.binding();
+        let offset = self.secret.native_offset;
+        let first = config
+            .first_sequence
+            .checked_sub(1)
+            .context("validator start height")?;
+        let cursor = first
+            .checked_add(u64::from(offset))
+            .context("validator cursor overflow")?;
+        ensure!(
+            !self.poisoned
+                && binding.purpose == "validator"
+                && binding.currency == config.currency
+                && binding.domain == config.domain
+                && binding.epoch == config.epoch
+                && binding.pool_epoch == config.pool_epoch
+                && binding.identity == self.inventory().validator
+                && config
+                    .validators
+                    .iter()
+                    .any(|v| v.identity == binding.identity)
+                && self.secret.native_seed.0.len() == 32
+                && cursor <= height
+                && rld_protocol::replay::remaining_keys(config, height)? > 0,
+            "validator custody does not match the current committee or committed height"
+        );
+        let leaf = self.key_leaf(config, false, offset)?;
+        self.key_leaf(config, true, 0)?;
+        let seed = native_key(binding, &self.secret.native_seed.0, offset)?;
+        ensure!(public(&*seed)? == leaf.key, "unretired native key mismatch");
+        Ok(cursor)
+    }
     pub fn key_leaf(&self, config: &Configuration, pool: bool, index: u32) -> Result<KeyLeaf> {
         ensure!(
             config.currency == self.secret.binding.currency

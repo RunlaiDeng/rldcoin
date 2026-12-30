@@ -571,7 +571,13 @@ impl Core {
                         operations: vec![op.clone()],
                     },
                 )?;
-                self.pending.push(op.clone());
+                // A handoff attests this exact prestate. Propose it alone before
+                // any other queued work can invalidate both sets of approvals.
+                if matches!(op.command, Command::Handoff(_)) {
+                    self.pending.insert(0, op.clone());
+                } else {
+                    self.pending.push(op.clone());
+                }
             }
             Event::Received(message) => {
                 let (namespace, sequence) = message_position(message);
@@ -1056,16 +1062,25 @@ impl Node {
     }
     pub fn add_signer(&mut self, signer: Vault) -> Result<()> {
         ensure!(
-            signer.binding().currency == self.core.state.currency
-                && signer.binding().domain == self.core.state.domain,
-            "signer currency/home"
-        );
-        ensure!(
             !self.signers.iter().any(|v| v.binding() == signer.binding()),
             "duplicate signer custody"
         );
+        let cursor =
+            signer.activation_cursor(&self.core.state.configuration, self.core.state.sequence)?;
+        let binding = hash(
+            "RLD-LOCAL-CUSTODY-CURSOR",
+            self.core.state.currency,
+            signer.binding(),
+        );
+        self.native_reconciled.insert(binding, cursor);
         self.signers.push(signer);
-        self.reconcile_custody()
+        if let Err(error) = self.reconcile_custody() {
+            self.signers.pop();
+            self.native_reconciled.remove(&binding);
+            self.terminal_reconciled.remove(&binding);
+            return Err(error);
+        }
+        Ok(())
     }
     fn signer_position(&self, cfg: &Configuration) -> Option<usize> {
         self.signers.iter().position(|v| {
@@ -1106,6 +1121,11 @@ impl Node {
         let Some(next) = state.sequence.checked_add(1) else {
             return false;
         };
+        if !rld_protocol::replay::remaining_keys(&state.configuration, state.sequence)
+            .is_ok_and(|keys| keys > 1)
+        {
+            return false;
+        }
         let identity = self.signers[i].binding().identity;
         let engine = self
             .core
@@ -1343,6 +1363,11 @@ impl Node {
                         .find(|e| e.namespace == namespace && e.sequence == sequence)
                         .context("active engine")?
                         .clone();
+                    // An observer (including an outgoing validator after the
+                    // handoff) still processes consensus without signing.
+                    if self.signer_position(&e.configuration).is_none() {
+                        continue;
+                    }
                     let proposal = e.proposal.as_ref().context("missing proposed body")?;
                     check_vote_clock(&consensus::payload(proposal)?)?;
                     let vote = self.signer(&e.configuration)?.sign_vote(
@@ -1548,6 +1573,9 @@ impl Node {
                         .is_ok()
                 {
                     batch = tentative;
+                    if matches!(op.command, Command::Handoff(_)) {
+                        break;
+                    }
                 }
                 if batch.operations.len() == 64 {
                     break;

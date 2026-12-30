@@ -649,7 +649,7 @@ mod tests {
             currency,
             domain,
             epoch: 0,
-            first_sequence: 0,
+            first_sequence: 1,
             pool_epoch: 0,
             validators: vec![Validator {
                 identity: public,

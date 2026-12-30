@@ -404,3 +404,62 @@ fn v5_replay_rejects_compact_receipts() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn v5_reserve_the_last_key_and_continue_after_rollover() -> Result<()> {
+    use rld_protocol::{pq, replay};
+    let currency = fixture_currency();
+    let (mut state, owner, request) = draft_fixture();
+    let mut op = build(&state, Id([73; 32]), request)?;
+    op.authorizations = vec![Authorization {
+        signatures: vec![pq::sign(&[7; 32], &op.signing_bytes(), [17; 32])?],
+        owner,
+    }];
+    let batch = Batch {
+        operations: vec![op],
+    };
+    // This is a synthetic epoch-boundary unit test, not a 65,536-block run.
+    let parent = Id([15; 32]);
+    state.sequence = 65_534;
+    assert_eq!(
+        replay::remaining_keys(&state.configuration, state.sequence)?,
+        2
+    );
+    state.execute_batch(&currency, parent, &batch)?;
+    state.sequence = 65_535;
+    assert_eq!(
+        replay::remaining_keys(&state.configuration, state.sequence)?,
+        1
+    );
+    assert!(
+        state
+            .execute_batch(&currency, parent, &batch)
+            .unwrap_err()
+            .to_string()
+            .contains("reserved for validator handoff")
+    );
+    state.sequence = 65_536;
+    assert_eq!(
+        replay::remaining_keys(&state.configuration, state.sequence)?,
+        0
+    );
+    assert!(state.execute_batch(&currency, parent, &batch).is_err());
+    for epoch in [1, 2, 65_537, u64::from(u32::MAX) + 1] {
+        state.sequence = epoch * 65_536;
+        state.configuration.epoch = epoch;
+        state.configuration.pool_epoch = epoch;
+        state.configuration.first_sequence = state.sequence + 1;
+        assert_eq!(
+            replay::remaining_keys(&state.configuration, state.sequence)?,
+            65_536
+        );
+        let (next, checkpoint) = state.execute_batch(&currency, parent, &batch)?;
+        assert_eq!(checkpoint.sequence, epoch * 65_536 + 1);
+        assert_eq!(
+            replay::remaining_keys(&next.configuration, next.sequence)?,
+            65_535
+        );
+        assert!(replay::remaining_keys(&state.configuration, state.sequence - 1).is_err());
+    }
+    Ok(())
+}
