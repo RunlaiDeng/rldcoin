@@ -9,3 +9,7 @@
 *.backup
 *.log
 AGENTS.md
+
+/legacy/committee/target/
+__pycache__/
+*.pyc

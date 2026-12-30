@@ -1,0 +1,177 @@
+use super::*;
+use crate::{pow::Network, wallet::Wallet};
+use std::{fs, path::PathBuf, time::Instant};
+
+struct Lab(PathBuf);
+impl Lab {
+    fn new() -> Result<Self> {
+        let dir = std::env::temp_dir().join(format!("rld-peer-{:032x}", rand::random::<u128>()));
+        fs::create_dir(&dir)?;
+        Ok(Self(dir))
+    }
+    fn open(&self, name: &str, net: &Network) -> Result<Arc<Mutex<Chain>>> {
+        Ok(Arc::new(Mutex::new(Chain::open(
+            &self.0.join(name),
+            net.clone(),
+            now(),
+        )?)))
+    }
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn wait(check: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(
+            start.elapsed() < Duration::from_secs(12),
+            "peer convergence timeout"
+        );
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn mine(ledger: &Mutex<Chain>, miner: &str, time: u64) -> Result<String> {
+    let mut chain = ledger.lock().unwrap();
+    let block = chain
+        .net()
+        .mine(
+            chain.tip(),
+            chain.accounts(),
+            miner,
+            chain.pool(),
+            time,
+            5000,
+        )?
+        .context("dev mining budget")?;
+    ensure!(chain.insert(block, now())?, "local block was not selected");
+    Ok(chain.tip().id.clone())
+}
+
+#[test]
+fn discovers_third_node_then_transfers_and_recovers_without_bootstrap() -> Result<()> {
+    let lab = Lab::new()?;
+    let net = Network::dev("public-gossip", 10_000)?;
+    let (a, b, c) = (
+        lab.open("a", &net)?,
+        lab.open("b", &net)?,
+        lab.open("c", &net)?,
+    );
+    let (alice, bob) = (Wallet::generate(), Wallet::generate());
+    let first = mine(&a, &alice.address(), 10_001)?;
+    let local = "127.0.0.1:0".parse()?;
+    let p = start(a.clone(), local, vec![], None)?;
+    let q = start(b.clone(), local, vec![p.local_addr()], None)?;
+    let r = start(c.clone(), local, vec![q.local_addr()], None)?;
+    wait(|| {
+        p.peers().contains(&r.local_addr())
+            && r.peers().contains(&p.local_addr())
+            && c.lock().unwrap().tip().id == first
+    });
+    // Remove the only bootstrap endpoint. A and C must exchange payment data directly.
+    let old_addr = q.local_addr();
+    drop(q);
+    drop(b);
+    let tx = alice.pay(&net.id(), &bob.address(), 123, 1, 1)?;
+    push(p.local_addr(), &net.id(), tx.clone())?;
+    wait(|| c.lock().unwrap().payment(&tx.id()).is_some());
+    let second = mine(&c, &bob.address(), 10_002)?;
+    wait(|| a.lock().unwrap().tip().id == second);
+    let report = status(p.local_addr(), &net.id(), Some(&alice.address()))?;
+    assert_eq!(report["nonce"], 1);
+    assert_eq!(report["balance"], (crate::ATOMS - 124).to_string());
+    assert_eq!(report["pending"], 0);
+    assert_eq!(report["tip"], second);
+    assert!(status(p.local_addr(), &"f".repeat(64), None).is_err());
+    // A fresh process identity may serve the old journal with no authority approval.
+    let reopened = lab.open("b", &net)?;
+    let _q = start(reopened.clone(), old_addr, vec![], None)?;
+    wait(|| reopened.lock().unwrap().tip().id == second);
+    Ok(())
+}
+
+#[test]
+fn bidirectional_sync_downloads_multiple_pages_before_reorg() -> Result<()> {
+    let lab = Lab::new()?;
+    let net = Network::dev("multiframe-fork", 10_000)?;
+    let (a, b) = (lab.open("a", &net)?, lab.open("b", &net)?);
+    for i in 1..=35 {
+        mine(&a, &"a".repeat(64), 10_000 + i * 10)?;
+    }
+    for i in 1..=34 {
+        mine(&b, &"b".repeat(64), 10_000 + i)?;
+    }
+    let old = a.lock().unwrap().tip().clone();
+    let best = b.lock().unwrap().tip().clone();
+    assert!(old.height > best.height && old.total_work < best.total_work);
+    let local = "127.0.0.1:0".parse()?;
+    let p = start(a.clone(), local, vec![], None)?;
+    let _q = start(b.clone(), local, vec![p.local_addr()], None)?;
+    wait(|| *a.lock().unwrap().tip() == best);
+    assert_eq!(*b.lock().unwrap().tip(), best);
+    assert!(a.lock().unwrap().contains(&old.id));
+    Ok(())
+}
+
+#[test]
+fn bounded_frames_and_cached_discovery_scope() {
+    for size in [0, (CONTROL + 1) as u32, u32::MAX] {
+        let mut header = &size.to_be_bytes()[..];
+        assert!(read::<Request>(&mut header, CONTROL).is_err());
+    }
+    let mut buf = vec![];
+    assert!(send(&mut buf, &"x".repeat(CONTROL), CONTROL).is_err());
+    assert!(buf.is_empty());
+    let local = "127.0.0.1:18807".parse().unwrap();
+    let global = "1.1.1.1:18807".parse().unwrap();
+    let private = "192.168.0.2:18807".parse().unwrap();
+    let public_listener = "0.0.0.0:18807".parse().unwrap();
+    assert_eq!(
+        cached_seeds(public_listener, vec![local, private, global, global]),
+        [global]
+    );
+    let mut candidates = vec![global, private, local];
+    candidates.extend((1..50).map(|port| SocketAddr::new(local.ip(), 21000 + port)));
+    let result = cached_seeds(local, candidates);
+    assert_eq!(result.len(), 16);
+    assert!(result.iter().all(|a| a.ip().is_loopback() && *a != local));
+}
+
+#[test]
+fn one_way_contacts_can_push_competing_forks_across_pages() -> Result<()> {
+    let lab = Lab::new()?;
+    let net = Network::dev("outbound-only", 10_000)?;
+    let (a, b) = (lab.open("a", &net)?, lab.open("b", &net)?);
+    for i in 1..=10 {
+        mine(&a, &"a".repeat(64), 10_000 + i)?;
+    }
+    for i in 1..=12 {
+        mine(&b, &"b".repeat(64), 10_000 + i)?;
+    }
+    let best = b.lock().unwrap().tip().clone();
+    let p = start(a.clone(), "127.0.0.1:0".parse()?, vec![], None)?;
+    // A manual, outbound-only exchange bypasses the automatic dial scheduler.
+    let remote = Shared {
+        identity: Identity::new()?,
+        network: net.id(),
+        chain: b,
+        book: Mutex::new(Book::new(
+            "127.0.0.1:1".parse()?,
+            "127.0.0.1:1".parse()?,
+            vec![p.local_addr()],
+        )?),
+        port: p.local_addr().port(),
+        stop: AtomicBool::new(false),
+    };
+    // Advertise the receiver's own address so no reverse dial is eligible.
+    assert!(remote.sync(p.local_addr())?);
+    wait(|| p.shared.book().cursor(p.local_addr()).block.is_some());
+    assert!(p.peers().is_empty());
+    remote.sync(p.local_addr())?;
+    wait(|| *a.lock().unwrap().tip() == best);
+    Ok(())
+}

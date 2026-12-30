@@ -1,0 +1,146 @@
+"""Headless checks. Build the rld binary to include the two local integration checks."""
+from pathlib import Path
+import json
+import queue
+import threading
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+if __package__:
+    from . import open_node as app
+else:
+    import open_node as app
+
+
+ACCOUNT = "ab" * 32
+
+
+class ConsoleTests(unittest.TestCase):
+    def test_packaged_binary_next_to_script_has_priority(self):
+        with tempfile.TemporaryDirectory() as name:
+            here = Path(name)
+            exe = here / ("rld.exe" if app.os.name == "nt" else "rld")
+            exe.touch()
+            with patch.object(app, "__file__", str(here / "open_node.py")):
+                self.assertEqual(app.binary(), exe.resolve())
+
+    def test_node_args_use_separate_arguments_and_opt_in_mining(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name) / "RLD records"
+            argv = app.node_args("rld", str(folder), "127.0.0.1:9736",
+                                 "node.example:9736, [::1]:1001  node.example:9736")
+            self.assertEqual(argv, ["rld", "node", "--data", str(folder.resolve()),
+                                    "--listen", "127.0.0.1:9736",
+                                    "--seed", "node.example:9736", "--seed", "[::1]:1001"])
+            self.assertNotIn("--mine-to", argv)
+            mine = app.node_args("rld", name, "0.0.0.0:9736", "", ACCOUNT)
+            self.assertEqual(mine[-2:], ["--mine-to", ACCOUNT])
+            self.assertNotIn("--wallet", mine)
+            self.assertNotIn("--password-stdin", mine)
+        self.assertEqual(app.endpoint("0.0.0.0:9736", local=True), "127.0.0.1:9736")
+        self.assertEqual(app.endpoint("[::]:9736", local=True), "[::1]:9736")
+
+    def test_invalid_arguments(self):
+        for addr in ("", "-help", "a" * 63, "G" * 64, "0" * 64, None):
+            with self.assertRaises(ValueError):
+                app.address(addr)
+        for seed in ("--data", "host:0", "host:65536", "http://host:8999",
+                     "0.0.0.0:22", "host;echo:42", "bad name:123"):
+            with self.subTest(seed=seed), self.assertRaises(ValueError):
+                app.node_args("rld", "local", "127.0.0.1:9736", seed)
+        with self.assertRaises(ValueError):
+            app.node_args("rld", "", "127.0.0.1:9736", "")
+
+    @patch.object(app.subprocess, "run")
+    def test_only_stdin_carries_password_and_child_errors_stay_private(self, run):
+        secret = "演练 p@ss"
+        run.return_value = Mock(returncode=0, stdout=json.dumps({"address": ACCOUNT}).encode())
+        result = app.wallet_address("rld", "existing.wallet", secret, False)
+        self.assertEqual(result, ACCOUNT)
+        self.assertEqual(run.call_args.args[0],
+                         ["rld", "address", "--wallet", "existing.wallet", "--password-stdin"])
+        self.assertEqual(run.call_args.kwargs["input"], (secret + "\n").encode())
+        self.assertFalse(run.call_args.kwargs.get("shell"))
+        self.assertIs(run.call_args.kwargs["stderr"], subprocess.DEVNULL)
+        run.return_value = Mock(returncode=1, stderr=secret.encode(), stdout=secret.encode())
+        with self.assertRaises(ValueError) as err:
+            app.wallet_address("rld", "existing.wallet", secret, False)
+        self.assertNotIn(secret, str(err.exception))
+        for text in ("", "a\nb", "a\rb", "a\0", "中" * 1400):
+            with self.assertRaises(ValueError):
+                app.wallet_address("rld", "existing.wallet", text, False)
+        self.assertEqual(run.call_count, 2)
+
+    def test_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as name:
+            wallet = Path(name) / "existing"
+            wallet.write_bytes(b"unchanged")
+            with self.assertRaises(ValueError):
+                app.wallet_address("rld", wallet, "local", True)
+            self.assertEqual(wallet.read_bytes(), b"unchanged")
+
+    def test_decimal_amounts_are_lossless(self):
+        self.assertEqual(app.units("1"), "0." + "0" * 23 + "1 RLD")
+        self.assertEqual(app.units(str(4096000000 * 10**24)), "4,096,000,000 RLD")
+        self.assertEqual(app.units(str(4 * 10**23)), "0.4 RLD")
+        self.assertEqual(app.units("0"), "0 RLD")
+        for amount in (1, "01", "3.0", "-1"):
+            with self.assertRaises(ValueError):
+                app.units(amount)
+
+    def test_stop_targets_only_the_live_child(self):
+        live = Mock()
+        live.poll.return_value = None
+        live.wait.side_effect = [subprocess.TimeoutExpired("rld", 4), 0]
+        app.stop_child(live)
+        live.terminate.assert_called_once_with()
+        live.kill.assert_called_once_with()
+        exited = Mock()
+        exited.poll.return_value = 0
+        app.stop_child(exited)
+        exited.terminate.assert_not_called()
+        app.stop_child(None)
+
+
+@unittest.skipUnless(app.binary().is_file(), "build rld to run CLI integration")
+class NativeTests(unittest.TestCase):
+    def test_real_encrypted_wallet_round_trip(self):
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / "wallet.rld"
+            password = "local-test-密码"
+            a = app.wallet_address(app.binary(), path, password, True)
+            self.assertEqual(a, app.wallet_address(app.binary(), path, password, False))
+            with self.assertRaises(ValueError):
+                app.wallet_address(app.binary(), path, "different", False)
+
+    def test_real_node_status_shutdown_and_audit(self):
+        with tempfile.TemporaryDirectory() as name:
+            exe = str(app.binary())
+            # Port zero delegates allocation to the OS for this test only.
+            cmd = [exe, "node", "--listen", "127.0.0.1:0", "--data", name]
+            child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL)
+            try:
+                events = queue.Queue()
+                thread = threading.Thread(target=lambda: events.put(child.stdout.readline()), daemon=True)
+                thread.start()
+                event = json.loads(events.get(timeout=30))
+                self.assertFalse(event["mining"])
+                self.assertFalse(event["monetary"])
+                endpoint = app.endpoint(event["listen"], local=True)
+                online = app.run_json([exe, "status", "--peer", endpoint, "--address", ACCOUNT])
+                self.assertEqual(online["network"], event["network"])
+                self.assertEqual(online["address"], ACCOUNT)
+                self.assertEqual(app.units(online["balance"]), "0 RLD")
+            finally:
+                app.stop_child(child)
+                child.stdout.close()
+            offline = app.run_json([exe, "audit", "--data", name, "--address", ACCOUNT])
+            self.assertEqual(online["tip"], offline["tip"])
+            self.assertEqual(online["balance"], offline["balance"])
+
+
+if __name__ == "__main__":
+    unittest.main()

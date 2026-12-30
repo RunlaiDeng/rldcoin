@@ -1,98 +1,78 @@
 # Rldcoin
 
-**Native research build. No monetary network is enabled.** Start with the
-[mission and migration boundaries](docs/operations/NATIVE_V5.zh-CN.md),
-[Linux lab](tools/research-vm/README.zh-CN.md), [desktop client](desktop/README.md)
-or [independent evidence capture](tools/settlement/README.zh-CN.md).
+**Open proof-of-work research network. No monetary mainnet.** Anyone can run a
+full node, independently replay the ledger and mine to an address they choose.
+There is no validator roster, administrator key, registration service, mandatory
+treasury or authority that signs upgrades. Research balances have no real value.
 
-The default Rust workspace contains the protocol, node and CLI. It implements
-ML-DSA-65 wallet, admission, consensus and contact signatures. Peer connections
-require TLS 1.3, X25519MLKEM768 and a pinned ML-DSA-65 certificate. The
-[executable profile](spec/EXECUTABLE_PROFILE.json) binds these sources and the
-locked dependency graph to a segmented full-replay verifier.
+[中文运行手册](docs/OPERATIONS.zh-CN.md) · [Consensus and transport](spec/OPEN_POW.md) · [Process trial](tools/network_trial.py)
 
-Use a fresh research domain and fresh keys. Every verifier needs the public
-inventory and the preceding history segments. V4 wallets, receipts, checkpoints
-and balances are incompatible. Retain old data separately. Never overwrite a
-V4 data directory. The [V4 snapshot](legacy/v4/README.md) supports reproduction
-of historical experiments. Its guest toolchain, external prover and receipts
-are excluded from the native workspace and distribution.
+## Start a node
 
-## Protocol and supply
-
-The [Rldcoin white paper](spec/WHITEPAPER.md) describes the native ledger and
-its recorded trials. [Read online](https://rldcoin.com/whitepaper) or
-[download the PDF](https://rldcoin.com/documents/rldcoin-whitepaper.pdf).
-The [30 December 2026 publication record](spec/WHITEPAPER_RELEASE_2026-12-30.json)
-binds the source, PDF and figures. The Markdown SHA-256 is
-`8cc388b20aeccd38be98d0828aa8421759064bfee8229054e5d7531df9a72b8f`.
-
-The executable's `PAPER_SHA256` still identifies the
-[October paper](spec/history/WHITEPAPER_2026-10-20_PREFIX.md) and its
-[original record](spec/WHITEPAPER_RELEASE_2026-10-20_PREFIX.json).
-This preserves the source identity of the measured build.
-
-RLD is the only native payment and fee currency. The lifetime issuance budget is
-**4,096,000,000 RLD**, with **10^24 atomic units per RLD** and **zero initial allocation**.
-Each of 4,096 roots controls 1,000,000 unique slots. A certified Mint consumes
-one slot for **1 RLD**. One new slot opens each second across the entire
-network until all slots are open. An unused slot has no spendable balance.
-See the [supply simulations](tools/economics/ISSUANCE.zh-CN.md).
-Mining and placement use public Argon2id work. A relay acknowledgment, coupon,
-proof, configuration signature or solved hash does not itself issue money.
-
-## Build and verify
-
-Use Rust 1.98.0, Python 3.11 or later, CMake and a C/C++ toolchain.
-Run these commands from the checkout root.
+Build with Rust 1.98.0 and a native C/C++ toolchain with CMake. From a checkout:
 
 ```sh
-python3 -I -B tools/pin-executable-profile.py
-cargo fetch --locked
-cargo build --locked --offline --release --workspace --bins --examples
-./target/release/rld profile
+cargo build --locked --release --bin rld
+target/release/rld network
+target/release/rld wallet --wallet my.wallet
+target/release/rld node --data var/a --listen 127.0.0.1:9736
+```
+
+To mine, append `--mine-to <public-address>` to the node command. The node never
+needs a spending key or wallet password. Keep encrypted wallet backups outside
+the chain directory. The first address is created locally, without registration.
+
+In another terminal start a second independent node and check its view:
+
+```sh
+target/release/rld node --data var/b --listen 127.0.0.1:9737 --seed 127.0.0.1:9736
+```
+
+For remote peers, listen on a reachable interface and supply one or more
+reachable `--seed host:port` endpoints obtained independently. There are no
+built-in operators or hosted seed services. A fresh node without any contact
+will operate in isolation. Peers exchange validated contact hints and verify
+all work and payments locally. Confirmations can be reorganized.
+
+The optional Chinese desktop console runs with Python 3.10+ and Tk via
+`python3 clients/open_node.py`. In a packaged build run `python3 open_node.py`
+next to the extracted executable. On Unix set the extracted binary executable
+with `chmod +x rld`. See OPERATIONS.zh-CN.md for payments and recovery.
+
+## Economics and interoperability
+
+- Zero initial allocation. The lifetime limit is **4,096,000,000 RLD**,
+  with 10²⁴ atomic units per RLD. One slot opens per second. Each block can
+  consume at most one available slot for 1 RLD. Unused slots remain available.
+- The miner of the accepted block receives all included fees. Mining and
+  transfers remain possible after the last issuance. Ordinary nodes volunteer.
+- ML-DSA-65 authorizes spending. TLS 1.3 uses X25519MLKEM768 and proof of
+  possession of ephemeral ML-DSA-65 peer keys. Peer identity confers no authority.
+- Same-network offline histories support delayed delivery. Transfers between
+  separate domains, bridges, compact ledger proofs and real funds are disabled.
+
+## Verification
+
+```sh
 cargo fmt --all -- --check
-cargo clippy --locked --offline --workspace --all-targets --no-deps -- -D warnings
-cargo test --locked --offline --workspace --all-targets
+cargo clippy --locked --all-targets --no-deps -- -D warnings
+cargo test --locked --all-targets
+python3 -B -m unittest discover -s clients
+python3 -B tools/network_trial.py
+python3 -B tools/network_trial.py --full-cost
 ```
 
-The [build workflow](.github/workflows/build.yml) checks all target dependencies
-and packages the native CLI, settlement checker, offline ledger verifier, binding and checksums.
-After reviewing intentional source changes, use
-`python3 -I -B tools/pin-executable-profile.py --write` to generate a new
-research binding. Rebuild all participants and start a separate research domain.
+The first trial uses an isolated development network for multi-page reorgs.
+The second mines on the default research parameters with disposable local
+processes and no external peers. Both use real wallets, signatures and TLS.
 
-For the loopback checks, use Linux with OpenSSL 3.5 or later in both CPython
-and the openssl executable. Run in a private virtual environment.
+## History
 
-```sh
-python3 -m pip install --only-binary=:all: -r tools/v5/requirements.txt
-python3 -I -B tools/v5/runtime/smoke.py --workspace --bin-dir target/release --validators 1
-python3 -I -B tools/v5/runtime/smoke.py --workspace --bin-dir target/release --validators 4
-```
-
-The tests create disposable zero-allocation domains. They verify admission,
-signed contacts, certificate pins and TLS negotiation at height zero.
-[Local rehearsals](tools/research-vm/README.zh-CN.md) also cover validator
-handoff and full-history verification. See the [epoch boundary test](crates/protocol/tests/epoch_replay.rs)
-and the [recovery trial](tools/soak/RECOVERY.zh-CN.md) for their precise scope. The [rehearsal records](docs/roadmap/evidence/v5-epochs/README.md)
-include per-epoch checkpoints and the limits of the tests.
-
-## Scope
-
-- The bootstrap roster has one or four validators. Each segment carries up to
-  16 steps. Each committee has 65,536 signing positions. A handoff must use
-  the final position or an earlier one. Each new committee needs new keys and
-  its own verified inventory. The absolute ledger height continues across epochs.
-  [Operators must prepare the handoff](docs/operations/EPOCHS.zh-CN.md)
-  before exhausting the old signing pool.
-- The [replay rules](crates/protocol/src/replay.rs) admit handoffs, Mint, local payments
-  with local cover and a limited set of service operations. The CLI also contains
-  research commands that cannot be committed to this profile.
-- The [cross-domain proof experiments](tools/v5/V5-ROOTS.zh-CN.md) run separately.
-  General succinct ledger proofs, operational cross-domain settlement and
-  independent assessment of the complete system remain open. Cost reports
-  contain measurements without a required savings percentage.
-
-For prior implementation and operations details, see the
-[archived documentation](https://github.com/RunlaiDeng/rldcoin/tree/3779c60591cddd43b7dc668c424b91fef799d741/docs).
+The previous signed-committee network, measurements, desktop application,
+deployment descriptors and workflows are preserved under
+[legacy/committee](legacy/committee/README.md) for historical replay. Its
+[white paper](legacy/committee/spec/WHITEPAPER.md) describes the old system.
+That tree is outside the root build, CI and distribution. The new genesis,
+account rules, wallet format and keys are distinct. Never point a new node at
+legacy storage or import legacy balances. The exact previous checkout is
+[15980d78](https://github.com/RunlaiDeng/rldcoin/tree/15980d7862a90c589871ec314fb952e1ccc505f5).
