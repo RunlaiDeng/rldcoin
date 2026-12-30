@@ -51,6 +51,7 @@ def install(root, mode):
     replay, state = dst / "replay.rs", dst / "state.rs"
     for file in (replay, state):
         file.write_text(file.read_text().replace('../../../spec/', '../../../../spec/'))
+    replace(replay, "io::Read, sync::Mutex", "io::Read")
     admit = "pub fn admit(bytes: &[u8]) -> Result<(Currency, Configuration, Blob)> {"
     replace(replay, admit, admit + """
     crate::session::admission(bytes, || admit_once(bytes))

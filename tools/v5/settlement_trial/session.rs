@@ -80,7 +80,7 @@ pub fn admission(bytes: &[u8], check: impl FnOnce() -> Result<Admission>) -> Res
 
 pub fn origin(c: &Currency, g: &DomainGenesis, check: impl FnOnce() -> Result<State>) -> Result<State> {
     if let Some(found) = RUN.with_borrow_mut(|s| {
-        let (_, _, state) = s.origins.iter().find(|(cur, gen, _)| cur == c && gen == g)?;
+        let (_, _, state) = s.origins.iter().find(|(cur, genesis, _)| cur == c && genesis == g)?;
         s.hits[1] += 1;
         Some(state.clone())
     }) { return Ok(found); }
