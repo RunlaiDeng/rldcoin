@@ -14,7 +14,7 @@ from test_budget import observations
 
 
 class BudgetAudit(unittest.TestCase):
-    def test_independent_totals_and_threshold(self):
+    def test_independent_totals_and_minimum_sample_size(self):
         for n in (1, 2, 3, 4):
             rows = observations(n)
             stats = check.recompute(rows, n)
@@ -29,7 +29,7 @@ class BudgetAudit(unittest.TestCase):
                 self.assertEqual(totals["including_interop"],
                                  dict(cpu_ns=(cpu+60)*n, wall_ns=220*n, peak_rss_kib=99+n))
 
-    def test_replay_over_eighty_percent_still_says_nothing_about_succinct_proofs(self):
+    def test_replay_savings_do_not_measure_succinct_proofs(self):
         rows = observations(3)
         for row in rows:
             if row["arm"] == "candidate":
@@ -86,6 +86,7 @@ class BudgetAudit(unittest.TestCase):
                        settlement=None, executable_sha256=None, public_files_and_stdout=None)
         for field, value in (("paired_replay_cost_evaluated", True),
                              ("core_replay_cpu_reduction_percent", 60.0), ("scope", "proof"),
+                             ("notice", "full proof"),
                              ("nonce_search", 0), ("os_page_cache_cleared", True),
                              ("new_process_each_phase", False), ("test_witness_repeated", False)):
             with self.assertRaisesRegex(ValueError, field):

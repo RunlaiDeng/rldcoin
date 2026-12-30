@@ -135,7 +135,7 @@ def report(timing, kit=None):
         membership_peak_rss_reduction_percent=reduction(before.rss, after.rss),
         peak_rss_rule="maximum across sequential processes",
         notice="External verification, balances, joint aggregation and ledger replay are outside these timings. "
-               "This single comparison cannot establish the 80% full-proof cost target.",
+               "This comparison measures membership proofs only.",
         proofs_verified_here=False, full_proof_cost_evaluated=False,
         full_proof_cost_reduction_percent=None, ledger_authority=False,
     )

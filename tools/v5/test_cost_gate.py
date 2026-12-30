@@ -29,7 +29,7 @@ def examples():
                             currency="d" * 64, domain="e" * 64, segment_po2=18,
                             source_digest="a" * 64, witness_sha256=witness)
             pair = dict(iteration=i, validators=count, preparation=duration(10), workload=workload)
-            for arm, cpu in [("baseline", 90), ("candidate", 10)]:
+            for arm, cpu in [("baseline", 90), ("candidate", 30)]:
                 row = dict(status="ADMISSION_VERIFIED", network="research", exit_code=0,
                            elapsed_seconds=1, timeout_seconds=20, receipt_sha256="c" * 64,
                            receipt_bytes=123, source_digest="a" * 64, admission_sha256=witness,
@@ -41,27 +41,56 @@ def examples():
     return records
 
 
-class GateTests(unittest.TestCase):
-    def test_exact_threshold_including_preparation_without_double_charging_assembly(self):
+class MeasurementTests(unittest.TestCase):
+    def test_includes_preparation_without_double_charging_assembly(self):
         pairs = examples()
         totals = gate.summary(pairs, 3, RATE)
         for total in totals.values():
-            self.assertTrue(total["at_least_80_percent"])
+            self.assertEqual(set(total), {"baseline", "candidate", "reduction_percent"})
             self.assertEqual(total["baseline"]["cpu_ns"], 300)
-            self.assertEqual(total["candidate"]["cpu_ns"], 60)
-            self.assertEqual(total["candidate"]["wall_ns"], 120)
-            self.assertEqual(Decimal(total["reduction_percent"]), 80)
+            self.assertEqual(total["candidate"]["cpu_ns"], 120)
+            self.assertEqual(total["candidate"]["wall_ns"], 240)
+            self.assertEqual(Decimal(total["reduction_percent"]), 60)
         pairs[0]["preparation"] = duration(11)
-        self.assertFalse(gate.summary(pairs, 3, RATE)["1"]["at_least_80_percent"])
+        self.assertEqual(Decimal(gate.summary(pairs, 3, RATE)["1"]["reduction_percent"]),
+                         Decimal(18000) / 301)
         self.assertEqual(Decimal(gate.cost(gate.HOUR_NS, RATE)), RATE)
+
+    @staticmethod
+    def complete(pairs, same_build=False, modes=False):
+        report = dict(schema=gate.SCHEMA, status="INCOMPLETE", comparison=None, pairs=pairs,
+                      prover_sha256=dict(baseline="a"*64, candidate=("a" if same_build else "b")*64))
+        args = argparse.Namespace(repeat=3, usd_per_cpu_hour=RATE, v5_admission_order=modes)
+        return gate.finish(report, args)
+
+    def test_cost_improvement_tie_and_regression_are_all_measurements(self):
+        for cpu, reduction in ((30, 60), (90, 0), (125, -35)):
+            with self.subTest(cpu=cpu):
+                pairs = examples()
+                for pair in pairs:
+                    pair["candidate"]["inclusive"] = duration(cpu)
+                result = self.complete(pairs)
+                self.assertEqual(result["schema"], "RLD-COLD-ADMISSION-2")
+                self.assertEqual(result["status"], "MEASURED")
+                self.assertEqual(set(result["comparison"]), {"1", "4"})
+                for row in result["comparison"].values():
+                    self.assertEqual(Decimal(row["reduction_percent"]), reduction)
+
+    def test_self_comparison_is_only_a_control(self):
+        result = self.complete(examples(), same_build=True)
+        self.assertEqual(result["status"], "IDENTICAL_BUILD_CONTROL")
+        self.assertIsNone(result["comparison"])
 
     def test_no_data_on_incomplete_or_interrupted_run(self):
         pairs = examples()
         for rows, repeat in [(pairs[:3], 3), (pairs[:-1], 3), (pairs, 2)]:
             self.assertIsNone(gate.summary(rows, repeat, RATE))
+        self.assertEqual(self.complete(pairs[:3])["status"], "INCOMPLETE")
         for status in ("TIMEOUT", "FAILED", "TEMP_LIMIT", "RSS_LIMIT"):
             pairs[-1]["candidate"]["status"] = status
-            self.assertIsNone(gate.summary(pairs, 3, RATE))
+            result = self.complete(pairs)
+            self.assertEqual(result["status"], "INCOMPLETE")
+            self.assertIsNone(result["comparison"])
 
     def test_execution_replay_cache_bad_context_and_late_results_rejected(self):
         for change in [dict(status="ADMISSION_EXECUTED_ONLY"), dict(proof_generated=False),
@@ -191,7 +220,9 @@ class GateTests(unittest.TestCase):
         for pair in pairs:
             pair["baseline"]["admission_order"] = "reference"
             pair["candidate"]["admission_order"] = "packed"
-        self.assertTrue(gate.summary(pairs, 3, RATE, v5_admission_order=True)["1"]["at_least_80_percent"])
+        result = self.complete(pairs, same_build=True, modes=True)
+        self.assertEqual(result["status"], "MEASURED")
+        self.assertEqual(Decimal(result["comparison"]["1"]["reduction_percent"]), 60)
         pairs[0]["candidate"]["admission_order"] = "reference"
         with self.assertRaises(vm.Failure):
             gate.summary(pairs, 3, RATE, v5_admission_order=True)

@@ -2,7 +2,7 @@
 
 [V5 隔离运行环境与 V4 降本实测](runtime/README.zh-CN.md)包含 Rust 钱包、验证人签名、混合密钥交换、独立复验和节点共享回执。默认 V4 继续使用 Ed25519，V5 只接受新建的研究账本，未启动主网。下文的公开库存与签名工具独立于 Rust 运行环境。
 
-[五项集成验证](INTEGRATION.zh-CN.md)汇总分段运行、压缩证明候选、[分片递归](zk/README.zh-CN.md)和[冷启动成本对照](cost_gate.zh-CN.md)的复测条件。
+[集成验证与成本对照](INTEGRATION.zh-CN.md)汇总分段运行、压缩证明候选、[分片递归](zk/README.zh-CN.md)和[冷启动成本对照](cost_gate.zh-CN.md)的复测条件。
 
 [不依赖 RISC Zero 的研究构建](RLD-ORDER.zh-CN.md)包含 ML‑DSA‑65 分段重放节点，以及独立的公钥承诺排序证明生成器、聚合器和验证器。排序证明可离线复验，不能单独授权真实账本的准入、转账或结算。
 

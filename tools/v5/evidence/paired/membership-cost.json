@@ -114,7 +114,7 @@
   "membership_wall_reduction_percent": 51.0492,
   "membership_peak_rss_reduction_percent": -0.75702,
   "peak_rss_rule": "maximum across sequential processes",
-  "notice": "External verification, balances, joint aggregation and ledger replay are outside these timings. This single comparison cannot establish the 80% full-proof cost target.",
+  "notice": "External verification, balances, joint aggregation and ledger replay are outside these timings. This comparison measures membership proofs only.",
   "proofs_verified_here": false,
   "full_proof_cost_evaluated": false,
   "full_proof_cost_reduction_percent": null,

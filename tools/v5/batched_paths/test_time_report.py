@@ -44,7 +44,7 @@ class TimeReport(unittest.TestCase):
         for key in ("timing_provenance_authenticated", "proofs_verified_here", "kit_compared"):
             self.assertFalse(out[key])
 
-    def test_over_eighty_percent_still_excludes_full_proof_target(self):
+    def test_path_savings_do_not_measure_full_proof_cost(self):
         self.batch.write_bytes(b"0.50 1.28 0.00 50\n")
         manifest(self.folder)
         out = tr.report(self.folder)
