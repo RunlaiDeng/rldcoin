@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [verify/v5-rld-prover]
-    paths: ['tools/v5/controller_replay/**', 'tools/v5/dispatch.py', 'tools/v5/test_dispatch.py', 'tools/v5/profile_check.py', '.github/workflows/v5-controller.yml']
+    paths: ['tools/v5/controller_replay/**', 'tools/v5/flow_policy.py', 'tools/v5/test_flow_policy.py', 'tools/v5/evidence/flow-16/**', 'tools/v5/dispatch.py', 'tools/v5/test_dispatch.py', 'tools/v5/profile_check.py', '.github/workflows/v5-controller.yml']
 permissions:
   contents: read
 jobs:
@@ -25,6 +25,7 @@ jobs:
           set -euo pipefail
           lab="$RUNNER_TEMP/cross-domain"
           python3 -I -B tools/v5/controller_replay/stage.py "$lab"
+          python3 -I -B tools/v5/profile_check.py "$lab" controller
           cd "$lab"
           export RLD_PUBLIC_INVENTORY="$lab/src-inventory" RLD_DESTINATION_INVENTORY="$lab/dst-inventory"
           cargo test --release --locked -p rld-protocol --lib controller_replay -- --test-threads=1
@@ -56,6 +57,9 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           py="$RUNNER_TEMP/venv/bin/python3"
           "$py" -m pip install --only-binary=:all: -r tools/v5/requirements.txt
-          (cd tools/v5/recursive && cargo build --release --locked -p rld-check)
-          export RLD_ORDER_CHECK="$PWD/tools/v5/recursive/target/release/rld-check"
+          python3 -I -B tools/v5/transitions/install.py --circuits "$RUNNER_TEMP/flows"
+          (cd "$RUNNER_TEMP/flows" && cargo build --release --locked --workspace)
+          export RLD_FLOW_DIR="$RUNNER_TEMP/flows/target/release"
+          export RLD_ORDER_CHECK="$RLD_FLOW_DIR/rld-check"
           "$py" -I -B tools/v5/test_dispatch.py -v
+          RAYON_NUM_THREADS=4 "$py" -I -B tools/v5/test_flow_policy.py -v
