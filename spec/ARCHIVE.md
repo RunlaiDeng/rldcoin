@@ -76,6 +76,19 @@ invalid. Reconstruct the sender with the current wallet address algorithm.
 The payment network is the block network. Empty payload length is 169 bytes.
 At most 64 payments fit this codec. Per-network limits still apply.
 
+### Tagged compact block RLDCP002
+
+Only blocks containing at least one ML-DSA-87 debit in the [upgrade
+rehearsal](OPEN_POW.md#spending-key-upgrade-rehearsal) use this layout.
+RLDCP001 remains canonical for all other blocks, including empty blocks.
+The header layout is identical except for the magic. For each *new*
+dictionary index a single byte precedes the raw key. Value 1 selects the
+original 1,952-byte key and 3,309-byte signature. Value 2 selects a
+2,592-byte key and 4,627-byte signature. Repeated indices carry no suite
+or key. Reconstruct the public key field for suite 2 by prepending hex
+`02` to the raw key hex. Reject unknown tags and redundant tagged bodies.
+The outer parity and portable backup formats are unchanged.
+
 ### Local protection RLDXOR01
 
 Each database body is magic, payload length L (u32), compact payload,

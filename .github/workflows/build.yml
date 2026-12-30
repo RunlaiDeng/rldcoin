@@ -58,6 +58,13 @@ jobs:
           python -B tools/base_trial.py --node target/rld-node
           python -B tools/network_trial.py --binary target/rld-node --signer target/release/rld
           xvfb-run -a python -B clients/console_trial.py --node-only target/rld-node
+      - name: Exercise key rotation, founder exit, account costs and issuance locally
+        if: runner.os == 'Linux'
+        run: |
+          python -B tools/rotation_trial.py --binary target/rld-node --signer target/release/rld
+          python -B tools/autonomy_trial.py --binary target/rld-node --signer target/release/rld
+          cargo run --locked --offline --release --example accounts_trial -- 1000000
+          cargo run --locked --offline --release --example economy
       - run: python -B -m unittest discover -s clients -v
       - name: Start the console, run a full node, stop and replay
         if: runner.os == 'Linux'

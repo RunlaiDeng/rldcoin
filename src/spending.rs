@@ -2,7 +2,7 @@
 use super::print_json;
 use anyhow::{Result, ensure};
 use clap::{Args, Subcommand};
-use rld::{pow::Network, wallet::Wallet};
+use rld::{Suite, pow::Network, wallet::Wallet};
 use serde_json::json;
 use std::{
     fs::File,
@@ -23,8 +23,13 @@ pub(super) struct Key {
 
 #[derive(Subcommand)]
 pub(super) enum Command {
-    /// Create a fresh ML-DSA-65 spending wallet.
-    Wallet(Key),
+    /// Create a fresh spending key. The alternate suite requires --rotation.
+    Wallet {
+        #[command(flatten)]
+        key: Key,
+        #[arg(long, value_parser=["ml-dsa-65", "ml-dsa-87"],default_value="ml-dsa-65")]
+        suite: String,
+    },
     /// Recover the public address from an encrypted wallet.
     Address(Key),
     /// Sign an exact transfer offline. Amounts and fee are integer atomic units.
@@ -72,11 +77,25 @@ impl Key {
 
 pub(super) fn run(command: Command, net: &Network) -> Result<()> {
     match command {
-        Command::Wallet(key) => {
-            let wallet = Wallet::create(&key.wallet, key.password(true)?.as_bytes())?;
+        Command::Wallet { key, suite } => {
+            let suite = if suite == "ml-dsa-87" {
+                ensure!(net.is_rotation(), "ML-DSA-87 requires --rotation");
+                Suite::MlDsa87
+            } else {
+                Suite::MlDsa65
+            };
+            let wallet =
+                Wallet::create_with_suite(&key.wallet, key.password(true)?.as_bytes(), suite)?;
             print_json(&json!({"address":wallet.address()}))
         }
-        Command::Address(key) => print_json(&json!({"address":key.open()?.address()})),
+        Command::Address(key) => {
+            let wallet = key.open()?;
+            ensure!(
+                net.permits(wallet.suite(), u64::MAX),
+                "wallet incompatible with selected network"
+            );
+            print_json(&json!({"address":wallet.address()}))
+        }
         Command::Sign {
             key,
             to,

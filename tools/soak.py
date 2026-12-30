@@ -15,10 +15,12 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import sys
 import time
 
 NETWORK = "17de0fa7768f711175ee0476ba89dd90f68ea5176bb972bcf79666f62a50abc0"
-CAP = 4_096_000_000 * 10**24
+ATOMS = 10**24
+CAP = 4_096_000_000 * ATOMS
 PERIOD = 60
 DURATION_MS = 30 * 86400 * 1000
 MAX_GAP_MS = 120_000
@@ -55,7 +57,8 @@ def call(binary, *args):
 def profile(binary, peers):
     network = call(binary, "network")
     if (network.get("domain") != "open-testnet-1" or network.get("network") != NETWORK
-            or network.get("development") is not False or network.get("monetary") is not False
+            or network.get("testnet") is not True or network.get("development") is not False
+            or network.get("monetary") is not False
             or network.get("issuance_cap_atoms") != str(CAP)):
         raise ValueError("wrong binary, network, monetary flag or supply cap")
     return {"network": NETWORK, "peers": endpoints(peers),
@@ -72,6 +75,13 @@ def check(row):
     for field, limit in (("issued", CAP), ("total_work", 2**128 - 1)):
         if not re.fullmatch("[1-9][0-9]{0,38}", row[field]) or int(row[field]) > limit:
             raise ValueError("out-of-range chain summary")
+    # Necessary conditions only. A remote summary never replaces full replay.
+    height, issued, work = row["height"], int(row["issued"]), int(row["total_work"])
+    initial = min(height, 32)
+    later = height - initial
+    if (issued % ATOMS or issued > height * ATOMS
+            or not initial * 64 + later <= work <= initial * 64 + later * 2**48):
+        raise ValueError("impossible issuance or work for this height")
     return {k: row[k] for k in ("network", "height", "tip", "state_root", "issued", "total_work")}
 
 
@@ -99,6 +109,8 @@ class Streak:
     work: int = 0
     samples: int = 0
     reason: str = "waiting"
+    last: dict | None = None
+    participants: frozenset = frozenset()
 
     @property
     def elapsed(self):
@@ -106,12 +118,13 @@ class Streak:
 
     @property
     def complete(self):
-        return self.elapsed >= DURATION_MS and self.samples >= 2
+        return self.elapsed >= DURATION_MS and len(self.participants) >= 3
 
-    def observe(self, boot, utc, mono, agreed):
+    def observe(self, boot, utc, mono, agreed, rows):
         if not agreed:
             return Streak(reason="no_majority")
         work = int(agreed["total_work"])
+        matches = frozenset(i for i, row in enumerate(rows) if row == agreed)
         if not self.samples:
             reason = "started"
         elif boot != self.boot:
@@ -123,13 +136,15 @@ class Streak:
             reason = "clock_step"
         elif work < self.work:
             reason = "work_regression"
+        elif agreed["tip"] == self.last["tip"] and agreed != self.last:
+            reason = "inconsistent_tip"
         elif mono - self.changed > MAX_STALL_MS:
             reason = "stalled"
         else:
             return Streak(boot, utc, mono, self.start, self.start_utc,
                           mono if work > self.work else self.changed, work,
-                          self.samples + 1, "observing")
-        return Streak(boot, utc, mono, mono, utc, mono, work, 1, reason)
+                          self.samples + 1, "observing", agreed, self.participants | matches)
+        return Streak(boot, utc, mono, mono, utc, mono, work, 1, reason, agreed, matches)
 
 
 def prepare(db, config):
@@ -145,7 +160,8 @@ def prepare(db, config):
 
 def read_config(db):
     cfg = json.loads(db.execute("SELECT value FROM config WHERE id=1").fetchone()[0])
-    if cfg["network"] != NETWORK or endpoints(cfg["peers"]) != cfg["peers"]:
+    if (cfg["network"] != NETWORK or endpoints(cfg["peers"]) != cfg["peers"]
+            or not all(DIGEST.fullmatch(cfg.get(k, "")) for k in ("binary_sha256", "monitor_sha256"))):
         raise ValueError("invalid observer configuration")
     return cfg
 
@@ -159,13 +175,19 @@ def record(db, stamp, rows):
 
 def replay(db, count, metrics=None):
     streak, last, seen, previous = Streak(), None, 0, None
+    if metrics is not None:
+        digest = hashlib.sha256((encode(read_config(db)) + "\n").encode())
     for seq, boot, utc, mono, data in db.execute("SELECT * FROM samples ORDER BY seq"):
         rows = json.loads(data)
-        if (previous is not None and previous + 1 != seq) or len(rows) != count:
+        if (not isinstance(boot, str) or not boot or type(utc) is not int or type(mono) is not int
+                or utc < 0 or mono < 0 or (previous is not None and previous + 1 != seq)
+                or not isinstance(rows, list) or len(rows) != count
+                or any(row is not None and check(row) != row for row in rows)):
             raise ValueError("incomplete observation log")
         agreed = common(rows)
-        streak = streak.observe(boot, utc, mono, agreed)
+        streak = streak.observe(boot, utc, mono, agreed, rows)
         if metrics is not None:
+            digest.update((encode([seq, boot, utc, mono, rows]) + "\n").encode())
             metrics.setdefault("first_utc_ms", utc)
             if last:
                 gap = utc - last["observed_utc_ms"]
@@ -182,6 +204,8 @@ def replay(db, count, metrics=None):
         last = summary(streak, utc, rows, agreed)
         seen += 1
         previous = seq
+    if metrics is not None:
+        metrics["observations_sha256"] = digest.hexdigest()
     return streak, last, seen
 
 
@@ -190,12 +214,20 @@ def summary(streak, utc, rows, agreed):
             "matching": rows.count(agreed) if agreed else 0, "endpoints": len(rows),
             "agreed": agreed, "reason": streak.reason, "streak_samples": streak.samples,
             "streak_seconds": streak.elapsed // 1000, "started_utc_ms": streak.start_utc or None,
+            "streak_matching_endpoints": len(streak.participants),
             "completed_30_days": streak.complete}
+
+
+def identity(path):
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
 def observe(args):
     import fcntl
     binary = args.binary.resolve(strict=True)
+    tools = (binary, Path(__file__))
+    original = tuple(map(identity, tools))
     cfg = profile(binary, args.peer)
     peers = cfg["peers"]
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -207,10 +239,12 @@ def observe(args):
         with ThreadPoolExecutor(max_workers=len(peers)) as pool:
             while not streak.complete:
                 rows = list(pool.map(lambda ip: probe(binary, ip), peers))
+                if tuple(map(identity, tools)) != original:
+                    raise ValueError("observation tools changed during sampling")
                 stamp = boot, time.time_ns() // 10**6, time.monotonic_ns() // 10**6
                 record(db, stamp, rows)
                 agreed = common(rows)
-                streak = streak.observe(*stamp, agreed)
+                streak = streak.observe(*stamp, agreed, rows)
                 print(encode(summary(streak, stamp[1], rows, agreed)), flush=True)
                 if not streak.complete:
                     time.sleep(PERIOD)
@@ -225,16 +259,26 @@ def main():
     run.add_argument("--binary", type=Path, required=True)
     run.add_argument("--peer", action="append", required=True)
     sub.add_parser("report", help="recompute from recorded samples, never extrapolate")
+    verify = sub.add_parser("verify", help="require complete samples and matching observation tools")
+    verify.add_argument("--binary", type=Path, required=True, help="original client (hashed, never executed)")
     args = parser.parse_args()
     if args.command == "run":
         observe(args)
     else:
         db = sqlite3.connect(args.db.resolve(strict=True).as_uri() + "?mode=ro", uri=True)
+        db.execute("BEGIN")  # One read-only snapshot for the config and all samples.
         cfg = read_config(db)
         metrics = {}
-        _, last, n = replay(db, len(cfg["peers"]), metrics)
+        streak, last, n = replay(db, len(cfg["peers"]), metrics)
+        db.close()
         if n:
             metrics["peers"] = dict(zip(cfg["peers"], metrics["peers"]))
+        if args.command == "verify":
+            if (hashlib.sha256(args.binary.read_bytes()).hexdigest() != cfg["binary_sha256"]
+                    or hashlib.sha256(Path(__file__).read_bytes()).hexdigest() != cfg["monitor_sha256"]):
+                sys.exit("observation tools do not match the recorded fingerprints")
+            if not streak.complete or streak.utc > time.time_ns() // 10**6:
+                sys.exit("a completed 30-day interval ending by the current time is required")
         print(json.dumps({"config": cfg, "retained_samples": n, "last_sample": last,
                           "retained_metrics": metrics}, indent=2))
 

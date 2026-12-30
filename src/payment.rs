@@ -94,11 +94,13 @@ impl Payment {
 
     fn verified_debit(&self, network: &str) -> Result<u128> {
         let debit = self.check_fields(network)?;
-        let signer = verify_payment(&self.public_key, &self.signature, &self.message())?;
+        let signer = verify_payment(network, &self.public_key, &self.signature, &self.message())?;
         ensure!(signer == self.sender, "sender key mismatch");
         Ok(debit)
     }
 
+    /// Checks the signature and signed terms. Use Network::verify_payment_at for
+    /// height-specific admission. Neither method checks a balance or finality.
     pub fn verify(&self, network: &str) -> Result<()> {
         self.verified_debit(network).map(|_| ())
     }

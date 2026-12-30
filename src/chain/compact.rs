@@ -1,18 +1,19 @@
 //! Canonical local block encoding. The version fixes the widths and key scheme.
 //! No shared dictionary between rows, so forks and pruning are independent.
 //! Consensus verification (including every signature) remains in Network::verify.
-use crate::{payment::Payment, pow::Block, signature::address};
+use crate::{Suite, payment::Payment, pow::Block};
 use anyhow::{Context, Result, ensure};
-use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey;
 use std::collections::{HashMap, HashSet};
 
 const MAGIC: &[u8; 8] = b"RLDCP001";
-const KEY: usize = 1952;
-const SIG: usize = 3309;
+const TAGGED: &[u8; 8] = b"RLDCP002";
+const KEY: usize = Suite::MlDsa65.key_size();
+const SIG: usize = Suite::MlDsa65.signature_size();
 const COUNT: usize = 64;
 const HEADER: usize = 8 + 4 * 32 + 4 * 8 + 1;
 const PAYMENT: usize = 1 + 32 + 16 + 16 + 8 + SIG;
-const LIMIT: usize = HEADER + COUNT * (PAYMENT + KEY);
+const LIMIT: usize =
+    HEADER + COUNT * (74 + Suite::MlDsa87.signature_size() + Suite::MlDsa87.key_size());
 
 fn field<const N: usize>(text: &str) -> Result<[u8; N]> {
     ensure!(
@@ -28,7 +29,11 @@ pub(super) fn encode(block: &Block) -> Result<Vec<u8>> {
     let count = block.transactions.len();
     ensure!(count <= COUNT, "too many compact payments");
     let mut out = Vec::with_capacity(HEADER + count * PAYMENT + KEY * usize::from(count != 0));
-    out.extend_from_slice(MAGIC);
+    let tagged = block
+        .transactions
+        .iter()
+        .any(|t| t.public_key.len() != KEY * 2);
+    out.extend_from_slice(if tagged { TAGGED } else { MAGIC });
     out.extend_from_slice(&field::<32>(&block.network)?);
     out.extend_from_slice(&field::<32>(&block.parent)?);
     out.extend_from_slice(&block.height.to_be_bytes());
@@ -43,24 +48,49 @@ pub(super) fn encode(block: &Block) -> Result<Vec<u8>> {
     let mut keys = HashMap::<&str, (u8, &str)>::new();
     for tx in &block.transactions {
         tx.check_fields(&block.network)?;
+        let (suite, raw) = Suite::parse(&tx.public_key)?;
         if let Some(&(index, sender)) = keys.get(tx.public_key.as_str()) {
             ensure!(sender == tx.sender, "compact sender mismatch");
             out.push(index);
         } else {
-            let key = MLDSA65VerificationKey::new(field::<KEY>(&tx.public_key)?);
-            ensure!(address(&key) == tx.sender, "compact sender mismatch");
             let index = keys.len() as u8;
             keys.insert(&tx.public_key, (index, &tx.sender));
             out.push(index);
-            out.extend_from_slice(key.as_slice());
+            if tagged {
+                out.push(match suite {
+                    Suite::MlDsa65 => 1,
+                    Suite::MlDsa87 => 2,
+                });
+            }
+            let key = append_hex(&mut out, raw, suite.key_size())?;
+            ensure!(suite.address(key) == tx.sender, "compact sender mismatch");
         }
         out.extend_from_slice(&field::<32>(&tx.recipient)?);
         out.extend_from_slice(&tx.amount.to_be_bytes());
         out.extend_from_slice(&tx.fee.to_be_bytes());
         out.extend_from_slice(&tx.nonce.to_be_bytes());
-        out.extend_from_slice(&field::<SIG>(&tx.signature)?);
+        append_hex(&mut out, &tx.signature, suite.signature_size())?;
     }
     Ok(out)
+}
+
+fn append_hex<'a>(out: &'a mut Vec<u8>, text: &str, size: usize) -> Result<&'a [u8]> {
+    ensure!(
+        text.len() == 2 * size && !text.bytes().any(|c| c.is_ascii_uppercase()),
+        "noncanonical compact field"
+    );
+    let start = out.len();
+    out.resize(start + size, 0);
+    hex::decode_to_slice(text, &mut out[start..])?;
+    Ok(&out[start..])
+}
+
+fn read_bytes<'a>(input: &mut &'a [u8], size: usize) -> Result<&'a [u8]> {
+    let (value, rest) = input
+        .split_at_checked(size)
+        .context("short compact field")?;
+    *input = rest;
+    Ok(value)
 }
 
 fn take<'a, const N: usize>(input: &mut &'a [u8]) -> Result<&'a [u8; N]> {
@@ -74,7 +104,10 @@ pub(super) fn decode(mut bytes: &[u8]) -> Result<Block> {
         (HEADER..=LIMIT).contains(&bytes.len()),
         "compact block length"
     );
-    ensure!(take::<8>(&mut bytes)? == MAGIC, "unknown compact format");
+    let format = take::<8>(&mut bytes)?;
+    let tagged = format == TAGGED;
+    ensure!(tagged || format == MAGIC, "unknown compact format");
+    let mut saw_new = false;
     let mut block = Block {
         network: hex::encode(take::<32>(&mut bytes)?),
         parent: hex::encode(take::<32>(&mut bytes)?),
@@ -93,12 +126,23 @@ pub(super) fn decode(mut bytes: &[u8]) -> Result<Block> {
     for _ in 0..count {
         let index = usize::from(take::<1>(&mut bytes)?[0]);
         if index == keys.len() {
-            let raw = take::<KEY>(&mut bytes)?;
+            let suite = if tagged {
+                match take::<1>(&mut bytes)?[0] {
+                    1 => Suite::MlDsa65,
+                    2 => {
+                        saw_new = true;
+                        Suite::MlDsa87
+                    }
+                    _ => anyhow::bail!("unknown compact suite"),
+                }
+            } else {
+                Suite::MlDsa65
+            };
+            let raw = read_bytes(&mut bytes, suite.key_size())?;
             ensure!(seen.insert(raw), "duplicate compact dictionary key");
-            let key = MLDSA65VerificationKey::new(*raw);
-            keys.push((hex::encode(raw), address(&key)));
+            keys.push((suite.encode(raw), suite.address(raw), suite));
         }
-        let (public_key, sender) = keys.get(index).context("unknown compact key")?;
+        let (public_key, sender, suite) = keys.get(index).context("unknown compact key")?;
         let tx = Payment {
             network: block.network.clone(),
             sender: sender.clone(),
@@ -107,11 +151,12 @@ pub(super) fn decode(mut bytes: &[u8]) -> Result<Block> {
             fee: u128::from_be_bytes(*take(&mut bytes)?),
             nonce: u64::from_be_bytes(*take(&mut bytes)?),
             public_key: public_key.clone(),
-            signature: hex::encode(take::<SIG>(&mut bytes)?),
+            signature: hex::encode(read_bytes(&mut bytes, suite.signature_size())?),
         };
         tx.check_fields(&block.network)?;
         block.transactions.push(tx);
     }
+    ensure!(tagged == saw_new, "noncanonical compact version");
     ensure!(bytes.is_empty(), "trailing compact block bytes");
     Ok(block)
 }
@@ -165,6 +210,38 @@ mod tests {
         }
         block.transactions[2].sender = block.miner.clone();
         assert!(encode(&block).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_archive_handles_reuse_and_rejects_unknown_or_redundant_tags() -> Result<()> {
+        let net = crate::pow::Network::rotation();
+        let mut block = sample();
+        block.network = net.id();
+        let old = Wallet::generate();
+        let new = Wallet::generate_with_suite(Suite::MlDsa87)?;
+        let tx = new.pay(&net.id(), &old.address(), 5, 1, 1)?;
+        assert!(net.verify_payment_at(&tx, 2).is_err());
+        net.verify_payment_at(&tx, 3)?;
+        let legacy = old.pay(&net.id(), &new.address(), 4, 1, 1)?;
+        block.transactions = vec![
+            tx,
+            legacy.clone(),
+            new.pay(&net.id(), &old.address(), 5, 1, 2)?,
+        ];
+        let packed = encode(&block)?;
+        assert_eq!(&packed[..8], TAGGED);
+        assert_eq!(decode(&packed)?, block);
+        for i in [0, 1, 3, 255] {
+            let mut bad = packed.clone();
+            bad[HEADER + 1] = i;
+            assert!(decode(&bad).is_err());
+        }
+        block.transactions = vec![legacy];
+        let mut redundant = encode(&block)?;
+        redundant[..8].copy_from_slice(TAGGED);
+        redundant.insert(HEADER + 1, 1);
+        assert!(decode(&redundant).is_err());
         Ok(())
     }
 

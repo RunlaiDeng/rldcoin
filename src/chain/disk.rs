@@ -154,6 +154,7 @@ impl Disk {
                 idx.value() == pool.pending.len() as u64 && pool.pending.len() < MAX_POOL,
                 "invalid pending index"
             );
+            net.admit(&tx, tip.height.saturating_add(1))?;
             tx.apply(&net.id(), &mut pool.projected)?;
             pool.ids.insert(tx.id(), pool.pending.len());
             pool.pending.push(tx);

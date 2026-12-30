@@ -18,6 +18,7 @@ pub mod report;
 pub mod wallet;
 
 pub use mint::{ATOMS, CAP};
+pub use signature::Suite;
 
 pub fn valid_id(s: &str) -> bool {
     s.len() == 64

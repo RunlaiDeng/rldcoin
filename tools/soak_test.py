@@ -1,4 +1,6 @@
 """Offline observation tests. No external endpoints are contacted."""
+import hashlib
+import json
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -13,12 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 # String parsing fixtures only. No dial is permitted in these tests.
 PEERS = ["1.1.1.1:9736", "8.8.8.8:9736", "9.9.9.9:9736"]
 BLOCK = dict(network=soak.NETWORK, height=42, tip="a" * 64, state_root="b" * 64,
-             total_work="4096", issued=str(42 * 10**24))
-CFG = dict(network=soak.NETWORK, peers=PEERS)
+             total_work="2688", issued=str(42 * 10**24))
+CFG = dict(network=soak.NETWORK, peers=PEERS,
+           monitor_sha256=hashlib.sha256(Path(soak.__file__).read_bytes()).hexdigest(),
+           binary_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
 
 
-def tick(streak, t, work=4096, boot="foo", offset=0):
-    return streak.observe(boot, 1_800_000_000_000 + t + offset, 1000 + t, {"total_work": str(work)})
+def tick(streak, t, work=4096, boot="foo", offset=0, tip=None, count=3):
+    agreed = {"total_work": str(work), "tip": tip or f"{work:064x}"}
+    rows = [agreed] * count + [None] * (3 - count)
+    return streak.observe(boot, 1_800_000_000_000 + t + offset, 1000 + t, agreed, rows)
 
 
 class ObservationTests(unittest.TestCase):
@@ -32,6 +38,41 @@ class ObservationTests(unittest.TestCase):
         self.assertFalse(tick(s, soak.DURATION_MS, work=soak.DURATION_MS + 1, offset=-1).complete)
         self.assertFalse(tick(tick(soak.Streak(), 0), soak.DURATION_MS).complete)
 
+    def test_missing_third_node_is_not_a_three_node_trial(self):
+        s = soak.Streak()
+        for t in range(0, soak.DURATION_MS + 1, 60_000):
+            s = tick(s, t, work=t + 1, count=2)
+        self.assertEqual(s.elapsed, soak.DURATION_MS)
+        self.assertFalse(s.complete)
+        reset = tick(s, soak.DURATION_MS + 60_000, boot="restart")
+        self.assertFalse(reset.complete)
+
+    def test_verify_rejects_short_interval_changed_tools_and_malformed_samples(self):
+        with tempfile.TemporaryDirectory() as path:
+            dest = Path(path) / "obs.db"
+            command = [sys.executable, "-IB", soak.__file__, "--db", str(dest)]
+
+            def run(*args):
+                return subprocess.run([*command, *args], text=True, capture_output=True)
+
+            db = sqlite3.connect(dest)
+            try:
+                soak.prepare(db, CFG)
+                soak.record(db, ("boot", 1, 1), [BLOCK, BLOCK, None])
+                first = json.loads(run("report").stdout)
+                self.assertEqual(first["last_sample"]["streak_matching_endpoints"], 2)
+                self.assertIn("30-day", run("verify", "--binary", __file__).stderr)
+                self.assertIn("fingerprints", run("verify", "--binary", soak.__file__).stderr)
+                soak.record(db, ("boot", 60_001, 60_001), [BLOCK] * 3)
+                second = json.loads(run("report").stdout)
+                self.assertNotEqual(first["retained_metrics"]["observations_sha256"],
+                                    second["retained_metrics"]["observations_sha256"])
+                self.assertEqual(second, json.loads(run("report").stdout))
+                soak.record(db, ("boot", 120_001, 120_001), [dict(BLOCK, extra=0)] * 3)
+                self.assertNotEqual(run("report").returncode, 0)
+            finally:
+                db.close()
+
     def test_no_credit_across_interruptions(self):
         s = tick(tick(soak.Streak(), 0), 60_000)
         self.assertEqual(s.elapsed, 60_000)
@@ -40,8 +81,9 @@ class ObservationTests(unittest.TestCase):
                 ("gap", tick(s, 30_000)),
                 ("reboot", tick(s, 120_000, boot="different")),
                 ("clock_step", tick(s, 120_000, offset=6000)),
+                ("inconsistent_tip", tick(s, 120_000, work=5000, tip=s.last["tip"])),
                 ("work_regression", tick(s, 120_000, work=42)),
-                ("no_majority", s.observe("foo", 120_000, 120_000, None))]:
+                ("no_majority", s.observe("foo", 120_000, 120_000, None, [None] * 3))]:
             self.assertEqual((run.reason, run.elapsed), (expected, 0))
         for t in range(120_000, 660_001, 60_000):
             s = tick(s, t)
@@ -51,7 +93,9 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(soak.common([BLOCK, BLOCK, None]), BLOCK)
         self.assertIsNone(soak.common([BLOCK, BLOCK, None, None]))
         self.assertIsNone(soak.common([BLOCK, dict(BLOCK, state_root="c" * 64), None]))
-        for patch_row in [dict(height=0), dict(height=True), dict(issued=str(soak.CAP + 1)),
+        for patch_row in [dict(height=0), dict(height=True), dict(issued="1"),
+                          dict(height=1, issued=str(2 * soak.ATOMS), total_work="64"),
+                          dict(height=1, issued=str(soak.ATOMS), total_work="63"), dict(issued=str(soak.CAP + 1)),
                           dict(network="c" * 64), dict(total_work="0"), dict(tip=soak.NETWORK)]:
             with patch.object(soak, "call", return_value=dict(BLOCK, **patch_row)):
                 self.assertIsNone(soak.probe(Path("unused"), "unused"))
@@ -83,12 +127,12 @@ class ObservationTests(unittest.TestCase):
                 db.close()
 
     def test_observer_profile_rejects_other_networks(self):
-        profile = dict(domain="open-testnet-1", network=soak.NETWORK, development=False,
+        profile = dict(domain="open-testnet-1", network=soak.NETWORK, development=False, testnet=True,
                        monetary=False, issuance_cap_atoms=str(soak.CAP))
         with patch.object(soak, "call", return_value=profile):
             self.assertEqual(soak.profile(Path(__file__), PEERS)["peers"], PEERS)
             for field, value in dict(domain="open-research", network="1" * 64,
-                                     monetary=True, development=True, issuance_cap_atoms="1").items():
+                                     monetary=True, development=True, testnet=False, issuance_cap_atoms="1").items():
                 with self.subTest(field), self.assertRaises(ValueError):
                     with patch.object(soak, "call", return_value={**profile, field: value}):
                         soak.profile(Path(__file__), PEERS)

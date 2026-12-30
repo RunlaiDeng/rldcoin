@@ -31,6 +31,9 @@ struct Cli {
     /// Join the public test network. Test balances have no monetary value.
     #[arg(long, global = true, conflicts_with_all = ["devnet", "mainnet_candidate"])]
     testnet: bool,
+    /// Isolated non-monetary spending-key upgrade rehearsal. No balance import.
+    #[arg(long, global=true, conflicts_with_all=["testnet", "mainnet", "devnet", "mainnet_candidate", "start"])]
+    rotation: bool,
     /// Rehearse a candidate genesis at a Unix timestamp. Separate, non-monetary chain.
     #[arg(
         long,
@@ -292,7 +295,7 @@ fn cache_contacts(path: &Path, hints: &[SocketAddr]) -> Result<()> {
 
 fn network_report(net: &Network, plan: bool) -> Result<()> {
     let genesis = net.genesis();
-    print_json(&json!({
+    let mut info = json!({
         "network":genesis.id, "domain":net.domain(), "start":net.start(),
         "development":net.is_dev(), "monetary":net.is_mainnet() && !plan,
         "plan_only":plan, "testnet":net.is_testnet(), "candidate":net.is_candidate(),
@@ -302,7 +305,12 @@ fn network_report(net: &Network, plan: bool) -> Result<()> {
         "mining":"Argon2id", "initial_difficulty":genesis.next_difficulty,
         "target_seconds":rld::pow::INTERVAL, "window":rld::pow::WINDOW,
         "spending":"ML-DSA-65", "transport":"TLS1.3/X25519MLKEM768/ML-DSA-65"
-    }))
+    });
+    if net.is_rotation() {
+        info["additional_spending"] =
+            json!({"suite":"ML-DSA-87", "tag":"02", "from_height":Network::ROTATION_HEIGHT});
+    }
+    print_json(&info)
 }
 
 fn main() -> Result<()> {
@@ -312,25 +320,30 @@ fn main() -> Result<()> {
         cli.start.is_none() || cli.devnet.is_some() || planning,
         "--start requires --devnet or mainnet-plan"
     );
-    let net = match (
-        cli.devnet,
-        cli.testnet,
-        cli.mainnet_candidate,
-        cli.mainnet,
-        planning,
-    ) {
-        (None, false, None, false, true) => Network::mainnet_plan(
-            cli.start
-                .ok_or_else(|| anyhow::anyhow!("mainnet-plan requires --start"))?,
-        )?,
-        (Some(name), false, None, false, false) => {
-            Network::dev(&name, cli.start.unwrap_or(Network::default().start()))?
+    let net = if cli.rotation {
+        ensure!(!planning, "rotation is a separate profile");
+        Network::rotation()
+    } else {
+        match (
+            cli.devnet,
+            cli.testnet,
+            cli.mainnet_candidate,
+            cli.mainnet,
+            planning,
+        ) {
+            (None, false, None, false, true) => Network::mainnet_plan(
+                cli.start
+                    .ok_or_else(|| anyhow::anyhow!("mainnet-plan requires --start"))?,
+            )?,
+            (Some(name), false, None, false, false) => {
+                Network::dev(&name, cli.start.unwrap_or(Network::default().start()))?
+            }
+            (None, true, None, false, false) => Network::testnet(),
+            (None, false, Some(time), false, false) => Network::candidate(time)?,
+            (None, false, None, true, false) => Network::mainnet()?,
+            (None, false, None, false, false) => Network::default(),
+            _ => anyhow::bail!("select only one network"),
         }
-        (None, true, None, false, false) => Network::testnet(),
-        (None, false, Some(time), false, false) => Network::candidate(time)?,
-        (None, false, None, true, false) => Network::mainnet()?,
-        (None, false, None, false, false) => Network::default(),
-        _ => anyhow::bail!("select only one network"),
     };
     match cli.command {
         Command::Network | Command::MainnetPlan => network_report(&net, planning),

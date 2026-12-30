@@ -85,3 +85,51 @@ pub(crate) fn state_root(network: &str, accounts: &Accounts, issued: u128) -> Re
     ensure!(sum == issued && sum <= CAP, "supply conservation");
     Ok(hex::encode(hash.finalize()))
 }
+
+#[cfg(all(test, feature = "wallet"))]
+#[test]
+fn full_fee_load_across_last_subsidy_and_empty_block() -> Result<()> {
+    use crate::{payment::Account, pow::Network, wallet::Wallet};
+
+    // Synthetic prefix, never loaded as genesis. Check actual account transitions
+    // at full testnet payment count, including fees on the last subsidised block.
+    let net = Network::testnet();
+    let network = net.id();
+    let time = net.start() + (CAP / ATOMS) as u64 - 1;
+    let sender = Wallet::generate();
+    let miner = "ab".repeat(32);
+    let recipient = "cd".repeat(32);
+    let fee = ATOMS / 1_000;
+    let n = net.max_transactions() as u64;
+    let mut issued = CAP - ATOMS;
+    let mut state = Accounts::from([(
+        sender.address(),
+        Account {
+            balance: issued,
+            nonce: 0,
+        },
+    )]);
+    let mut paid = 0;
+    for (offset, count, subsidy) in [(0, n, ATOMS), (1, n, 0), (2, 0, 0)] {
+        let transfers = (1..=count)
+            .map(|i| sender.pay(&network, &recipient, 1, fee, offset * n + i))
+            .collect::<Result<Vec<_>>>()?;
+        let next = transition(
+            net.start(),
+            time + offset,
+            issued,
+            &state,
+            &network,
+            &miner,
+            &transfers,
+        )?;
+        issued = next.issued;
+        state = next.accounts;
+        paid += subsidy + u128::from(count) * fee;
+        assert_eq!(issued, CAP);
+        assert_eq!(state[&miner].balance, paid);
+        assert_eq!(state.values().map(|a| a.balance).sum::<u128>(), CAP);
+    }
+    assert_eq!(state[&recipient].balance, 2 * u128::from(n));
+    Ok(())
+}

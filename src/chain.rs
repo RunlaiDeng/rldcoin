@@ -342,7 +342,8 @@ impl Chain {
                 None
             } else {
                 Some(Pool::rebuild(
-                    &self.network.id(),
+                    &self.network,
+                    entry.tip.height.saturating_add(1),
                     &balances,
                     &detached,
                     &self.pool.pending,
@@ -372,6 +373,7 @@ impl Chain {
     }
 
     pub fn submit(&mut self, tx: Payment) -> Result<bool> {
+        self.network.admit(&tx, self.tip.height.saturating_add(1))?;
         let id = tx.id();
         if self.pool.ids.contains_key(&id) {
             return Ok(false);
@@ -401,11 +403,13 @@ fn better(tip: &Tip, other: &Tip) -> bool {
 
 impl Pool {
     fn rebuild(
-        network: &str,
+        net: &Network,
+        height: u64,
         balances: &Accounts,
         detached: &[Payment],
         previous: &[Payment],
     ) -> Self {
+        let network = net.id();
         let mut pool = Self {
             projected: balances.clone(),
             ..Self::default()
@@ -431,7 +435,8 @@ impl Pool {
                 {
                     return true;
                 }
-                if tx.apply(network, &mut pool.projected).is_ok() {
+                if net.admit(tx, height).is_ok() && tx.apply(&network, &mut pool.projected).is_ok()
+                {
                     pool.ids.insert(tx.id(), pool.pending.len());
                     pool.pending.push(tx.clone());
                 }

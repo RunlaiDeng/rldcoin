@@ -59,6 +59,17 @@ Both CLI builds produce `rld`. Use separate target directories to keep both.
 For the [external verification interface](spec/OPEN_POW.md#independent-applications),
 use `rld::branch::verify` or the CLI's `verify-branch` command.
 
+## Local validation
+
+- [Key upgrade rehearsal](spec/OPEN_POW.md#spending-key-upgrade-rehearsal).
+  Run `rld --rotation network` to inspect an isolated network that adds
+  ML-DSA-87 at height 3. Never use its new addresses on another network.
+  Existing profiles continue to use ML-DSA-65 exclusively.
+- [百万账户实测](docs/RESOURCES.zh-CN.md) · [万年发行与矿工收入情景](docs/ECONOMY.zh-CN.md)
+  · [初始节点退出演练](docs/TESTNET.zh-CN.md#初始节点退出演练).
+  The trials run on one machine. They do not establish public uptime,
+  real-world mining profitability or interstellar settlement.
+
 ## Join or run locally
 
 Use Rust 1.98.0, a native C/C++ toolchain and CMake. From the repository root:
@@ -142,6 +153,10 @@ synthetic histories. They use temporary storage and never dial external peers.
 
 ```sh
 python3 -B tools/window_trial.py
+python3 -B tools/autonomy_trial.py
+python3 -B tools/rotation_trial.py
+cargo run --locked --release --example accounts_trial -- 1000000
+cargo run --locked --release --example economy
 cargo run --release --locked --example payment_capacity
 cargo run --release --locked --example storage_trial -- 50000
 ```

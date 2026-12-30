@@ -33,7 +33,7 @@ const BLOCKS: usize = 8;
 // when its previous chunks were empty blocks, each under 1 KiB on the wire.
 const CATCHUP_BLOCKS: usize = 64;
 const CONTROL: usize = 96 * 1024;
-const PAGE: usize = BLOCKS * MAX_BLOCK_BYTES + MAX_TX * 12 * 1024 + 4096 + CATCHUP_BLOCKS * 1024;
+const PAGE: usize = BLOCKS * MAX_BLOCK_BYTES + MAX_TX * 16 * 1024 + 4096 + CATCHUP_BLOCKS * 1024;
 const INBOUND: usize = 8;
 const OUTBOUND: usize = 4;
 

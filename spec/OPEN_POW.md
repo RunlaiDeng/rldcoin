@@ -176,6 +176,43 @@ change to monetary validity requires a separately reviewed ruleset, new
 compatibility vectors and voluntary adoption. This boundary permits future
 transport and application work without reserving an administrator key.
 
+## Spending key upgrade rehearsal
+
+Only `--rotation` selects the non-monetary domain `open-rotation-1`.
+The genesis commitment appends ASCII `/ADD-MLDSA87-TAG02` and big-endian
+u64 3 immediately after the V1 rules string. Start, work and supply match
+the research profile. The limit is 25 transfers and 409,600 bytes per block.
+Network ID is `a6e719ee457249043be025b8d5f57bfb23c1f5bfd6eb233f72ab9bc19e67f426`.
+The offline package verifier independently derives this ID and state root.
+
+| Candidate height | Accepted spend signatures |
+| --- | --- |
+| 1 and 2 | ML-DSA-65 |
+| 3 and later | ML-DSA-65 and ML-DSA-87 |
+
+Original addresses, signed messages and key encodings remain unchanged.
+For ML-DSA-87, `public_key` is the hex tag `02` followed by the 2,592-byte
+raw verification key in lowercase hex. The 4,627-byte signature is lowercase
+hex. Derive the address with the ASCII prefix `RLD-POW-MLDSA87-ADDRESS-V1`
+and the raw key. Use the existing signed terms with signature context
+`RLD-POW-MLDSA87-PAYMENT-V1`. Encrypted wallets authenticate the alternate
+header `RLD-POW-MLDSA87-WALLET-V1`. This changes no TLS key.
+
+Use `Network::verify_payment_at` with the intended candidate height.
+Block acceptance uses the candidate branch height. Pending admission and
+rebuild use the next height of the selected branch. A valid signature
+alone cannot establish inclusion, ownership of funds or finality.
+Old spenders remain valid after activation. The owner can transfer to a
+fresh key with an ordinary signed transaction. A receipt or a file cannot
+convert balances across networks. Addresses alone do not identify the
+recipient's suite. Confirm the network and wallet support before paying.
+
+Both suites use the same ML-DSA family. This tests a parameter upgrade,
+not a change of cryptographic family. A new scheme needs a reviewed
+implementation, a distinct tag, address and signing contexts, size limits,
+consensus activation rules, and vectors for historical replay. There is no
+remote activation key, automatic selection or mandatory wallet replacement.
+
 ## Public profiles and upgrade procedure
 
 The testnet genesis parent is

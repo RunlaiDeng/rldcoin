@@ -125,6 +125,46 @@ impl Network {
         }
     }
 
+    /// Opt-in, full-work, non-monetary upgrade rehearsal with its own genesis.
+    pub fn rotation() -> Self {
+        Self {
+            domain: "open-rotation-1".into(),
+            start: START,
+            dev: false,
+        }
+    }
+
+    pub fn is_rotation(&self) -> bool {
+        !self.dev && self.domain == "open-rotation-1"
+    }
+
+    pub const ROTATION_HEIGHT: u64 = 3;
+
+    /// A reorg always uses the height of the candidate branch.
+    pub fn permits(&self, suite: crate::Suite, height: u64) -> bool {
+        match suite {
+            crate::Suite::MlDsa65 => true,
+            crate::Suite::MlDsa87 => self.is_rotation() && height >= Self::ROTATION_HEIGHT,
+        }
+    }
+
+    /// Independent wallet check before broadcast. The chain also checks the
+    /// nonce, balance, order and inclusion on its selected branch.
+    pub fn verify_payment_at(&self, tx: &Payment, height: u64) -> Result<()> {
+        ensure!(height != 0, "genesis contains no transfers");
+        self.admit(tx, height)?;
+        tx.verify(&self.id())
+    }
+
+    pub(crate) fn admit(&self, tx: &Payment, height: u64) -> Result<()> {
+        let (suite, _) = crate::Suite::parse(&tx.public_key)?;
+        ensure!(
+            self.permits(suite, height),
+            "spending suite inactive at this height"
+        );
+        Ok(())
+    }
+
     /// Exercise a scheduled start without assigning a launch date or ever
     /// allowing rehearsal history to become a monetary chain.
     pub fn candidate(start: u64) -> Result<Self> {
@@ -195,7 +235,7 @@ impl Network {
             format!("dev-{}", self.id())
         } else if self.is_candidate() || self.is_mainnet() {
             format!("{}-{}", self.domain, self.start)
-        } else if self.is_testnet() {
+        } else if self.is_testnet() || self.is_rotation() {
             self.domain.clone()
         } else {
             "open-pow".into()
@@ -237,19 +277,29 @@ impl Network {
     // The existing research chain and development fixtures keep their original
     // genesis IDs. Every new profile commits both expanded limits in genesis.
     pub fn max_transactions(&self) -> usize {
-        if self.is_testnet() || self.is_candidate() || self.is_mainnet() {
+        if self.is_rotation() {
+            25
+        } else if self.is_testnet() || self.is_candidate() || self.is_mainnet() {
             2 * MAX_TX
         } else {
             MAX_TX
         }
     }
     pub fn max_block_bytes(&self) -> usize {
-        self.max_transactions() * (MAX_BLOCK_BYTES / MAX_TX)
+        if self.is_rotation() {
+            MAX_BLOCK_BYTES
+        } else {
+            self.max_transactions() * (MAX_BLOCK_BYTES / MAX_TX)
+        }
     }
 
     pub fn id(&self) -> String {
         let mut hash = Sha256::new();
         hash.update(RULES);
+        if self.is_rotation() {
+            hash.update(b"/ADD-MLDSA87-TAG02");
+            hash.update(Self::ROTATION_HEIGHT.to_be_bytes());
+        }
         add_text(&mut hash, &self.domain);
         hash.update([u8::from(self.dev)]);
         hash.update(self.start.to_be_bytes());
@@ -339,6 +389,9 @@ impl Network {
                 && block.fits(self.max_block_bytes()),
             "block exceeds limits"
         );
+        for tx in &block.transactions {
+            self.admit(tx, block.height)?;
+        }
         Ok(())
     }
 

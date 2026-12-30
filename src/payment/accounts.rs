@@ -1,7 +1,6 @@
-//! A snapshot shares its directory and all untouched leaves. Three hex digits
-//! select one of 4,096 sparse leaves. The first write to a shared leaf copies
-//! that leaf and the two short directories on its path. Traversal still yields
-//! exactly the address order of a single BTreeMap for the existing state root.
+//! Copy-on-write ordered account snapshots. Range boundaries are local to
+//! each page, so even addresses with the same prefix share bounded leaves.
+//! Only the flattened address order participates in the V1 state commitment.
 use super::Account;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
@@ -9,23 +8,41 @@ use serde::{
 };
 use std::{collections::BTreeMap, fmt, ops::Index, sync::Arc};
 
-type Leaf = BTreeMap<String, Account>;
-type Page = BTreeMap<u8, Arc<Leaf>>;
+const LEAF_LIMIT: usize = 64;
+type Leaf = Vec<(String, Account)>;
+type Page = Vec<Arc<Leaf>>;
 type Directory = BTreeMap<[u8; 2], Arc<Page>>;
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq)]
 pub struct Accounts {
     pages: Arc<Directory>,
     len: usize,
 }
 
-// Prefixes only select storage. Even queries with a short or non-hex address
-// use a full key comparison and never index past the supplied string.
-fn prefix(key: &str) -> ([u8; 2], u8) {
-    let mut bytes = [0; 3];
+// Page boundaries may differ for identical states built in different orders.
+impl PartialEq for Accounts {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.pages, &other.pages)
+            || (self.len == other.len && self.iter().eq(other.iter()))
+    }
+}
+
+fn prefix(key: &str) -> [u8; 2] {
+    let mut bytes = [0; 2];
     let n = key.len().min(bytes.len());
     bytes[..n].copy_from_slice(&key.as_bytes()[..n]);
-    ([bytes[0], bytes[1]], bytes[2])
+    bytes
+}
+
+// Every stored leaf is nonempty. Keys smaller than the entire range
+// belong at the start of the first leaf.
+fn bucket(page: &[Arc<Leaf>], key: &str) -> usize {
+    page.partition_point(|l| l[0].0.as_str() <= key)
+        .saturating_sub(1)
+}
+
+fn locate(leaf: &[(String, Account)], key: &str) -> Result<usize, usize> {
+    leaf.binary_search_by(|(address, _)| address.as_str().cmp(key))
 }
 
 impl Accounts {
@@ -42,8 +59,9 @@ impl Accounts {
     }
 
     pub fn get(&self, key: &str) -> Option<&Account> {
-        let (p, l) = prefix(key);
-        self.pages.get(&p)?.get(&l)?.get(key)
+        let page = self.pages.get(&prefix(key))?;
+        let leaf = &page[bucket(page, key)];
+        Some(&leaf[locate(leaf, key).ok()?].1)
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
@@ -51,30 +69,70 @@ impl Accounts {
     }
 
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Account> {
-        let (p, l) = prefix(key);
-        let page = Arc::make_mut(Arc::make_mut(&mut self.pages).get_mut(&p)?);
-        Arc::make_mut(page.get_mut(&l)?).get_mut(key)
+        let page = Arc::make_mut(Arc::make_mut(&mut self.pages).get_mut(&prefix(key))?);
+        let i = bucket(page, key);
+        let leaf = &mut page[i];
+        let at = locate(leaf, key).ok()?;
+        Some(&mut Arc::make_mut(leaf)[at].1)
     }
 
     pub fn insert(&mut self, key: String, value: Account) -> Option<Account> {
-        let (p, l) = prefix(&key);
-        let page = Arc::make_mut(Arc::make_mut(&mut self.pages).entry(p).or_default());
-        let old = Arc::make_mut(page.entry(l).or_default()).insert(key, value);
-        if old.is_none() {
-            self.len += 1;
+        let page = Arc::make_mut(
+            Arc::make_mut(&mut self.pages)
+                .entry(prefix(&key))
+                .or_default(),
+        );
+        // The disk table streams keys in order. Append directly to the last
+        // leaf, starting a fresh one when it fills.
+        let append = page
+            .last()
+            .and_then(|l| l.last())
+            .is_none_or(|(k, _)| k < &key);
+        if append && page.last().is_none_or(|l| l.len() == LEAF_LIMIT) {
+            page.push(Arc::new(vec![(key, value)]));
+        } else {
+            let i = if append {
+                page.len() - 1
+            } else {
+                bucket(page, &key)
+            };
+            let leaf = Arc::make_mut(&mut page[i]);
+            let at = if append {
+                leaf.len()
+            } else {
+                match locate(leaf, &key) {
+                    Ok(at) => return Some(std::mem::replace(&mut leaf[at].1, value)),
+                    Err(at) => at,
+                }
+            };
+            // A first write to a shared vector usually leaves no spare capacity.
+            // Limit slack rather than doubling every such leaf on insertion.
+            if leaf.len() == leaf.capacity() {
+                leaf.reserve_exact(4);
+            }
+            leaf.insert(at, (key, value));
+            if leaf.len() > LEAF_LIMIT {
+                let upper = leaf.split_off(LEAF_LIMIT / 2);
+                leaf.shrink_to_fit();
+                page.insert(i + 1, Arc::new(upper));
+            }
         }
-        old
+        self.len += 1;
+        None
     }
 
     pub fn remove(&mut self, key: &str) -> Option<Account> {
-        let (p, l) = prefix(key);
+        let p = prefix(key);
         let pages = Arc::make_mut(&mut self.pages);
         let page = Arc::make_mut(pages.get_mut(&p)?);
-        let leaf = Arc::make_mut(page.get_mut(&l)?);
-        let removed = leaf.remove(key)?;
+        let i = bucket(page, key);
+        let bucket = &mut page[i];
+        let at = locate(bucket, key).ok()?;
+        let leaf = Arc::make_mut(bucket);
+        let removed = leaf.remove(at).1;
         self.len -= 1;
         if leaf.is_empty() {
-            page.remove(&l);
+            page.remove(i);
             if page.is_empty() {
                 pages.remove(&p);
             }
@@ -85,8 +143,9 @@ impl Accounts {
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&String, &Account)> {
         self.pages
             .values()
-            .flat_map(|p| p.values())
+            .flat_map(|p| p.iter())
             .flat_map(|l| l.iter())
+            .map(|(key, value)| (key, value))
     }
 
     pub fn keys(&self) -> impl DoubleEndedIterator<Item = &String> {
@@ -171,7 +230,7 @@ mod tests {
     #[test]
     fn snapshots_share_untouched_pages_and_release_empty_leaves() {
         let a = "ab1".repeat(21) + "0";
-        let b = "ab2".repeat(21) + "0";
+        let b = "ac2".repeat(21) + "0";
         let c = "ff0".repeat(21) + "0";
         let historical: Accounts = [&a, &b, &c]
             .into_iter()
@@ -183,16 +242,48 @@ mod tests {
         assert_eq!(historical[&a].nonce, 0);
         assert_eq!(current[&a].nonce, 1);
         assert!(Arc::ptr_eq(&historical.pages[b"ff"], &current.pages[b"ff"]));
-        assert!(Arc::ptr_eq(
-            &historical.pages[b"ab"][&b'2'],
-            &current.pages[b"ab"][&b'2']
-        ));
+        assert!(Arc::ptr_eq(&historical.pages[b"ac"], &current.pages[b"ac"]));
         for key in [&a, &b, &c] {
             assert!(current.remove(key).is_some());
             assert!(current.remove(key).is_none());
         }
         assert_eq!(current, Accounts::new());
         assert_eq!(historical.len(), 3);
+    }
+
+    #[test]
+    fn dense_prefix_splits_preserve_order_and_sharing() -> anyhow::Result<()> {
+        let flat: BTreeMap<_, _> = (1..=4096)
+            .map(|nonce| (format!("{nonce:064x}"), Account { balance: 1, nonce }))
+            .collect();
+        let ordered: Accounts = flat.clone().into_iter().collect();
+        let mut reverse: Accounts = flat.clone().into_iter().rev().collect();
+        assert_eq!(ordered, reverse);
+        assert_eq!(serde_json::to_vec(&ordered)?, serde_json::to_vec(&flat)?);
+        let page = &ordered.pages[b"00"];
+        assert_eq!(page.len(), 4096 / LEAF_LIMIT);
+        assert!(page.iter().all(|l| (1..=LEAF_LIMIT).contains(&l.len())));
+        let mut next = ordered.clone();
+        next.get_mut(ordered.keys().next().unwrap()).unwrap().nonce = 0;
+        let untouched = page.len() - 1;
+        assert!(Arc::ptr_eq(&page[untouched], &next.pages[b"00"][untouched]));
+        assert_eq!(ordered.values().next().unwrap().nonce, 1);
+
+        // Remove whole leaves, including the first one. Reintroduce the
+        // deleted keys and compare against a different insertion order.
+        for (key, value) in flat.iter().take(1024) {
+            assert_eq!(reverse.remove(key), Some(*value));
+        }
+        assert!(reverse.iter().eq(flat.iter().skip(1024)));
+        for (key, value) in flat.iter().take(1024).rev() {
+            assert!(reverse.insert(key.clone(), *value).is_none());
+        }
+        assert_eq!(reverse, ordered);
+        for (key, value) in &flat {
+            assert_eq!(reverse.remove(key), Some(*value));
+        }
+        assert!(reverse.pages.is_empty());
+        Ok(())
     }
 
     #[test]
