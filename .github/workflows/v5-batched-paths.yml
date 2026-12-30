@@ -1,0 +1,79 @@
+name: V5 batched membership cost
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/batched_paths/*.rs', 'tools/v5/batched_paths/stage.py', '.github/workflows/v5-batched-paths.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 48
+    env:
+      RUST_MIN_STACK: '33554432'
+      RAYON_NUM_THREADS: '4'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: batched membership cost
+        run: |
+          set -euo pipefail
+          mkdir kit
+          d="$RUNNER_TEMP/path"
+          e="$PWD/tools/v5/evidence/paired"
+          python3 -I -B tools/v5/batched_paths/stage.py "$d"
+          (cd "$d" && cargo +1.98.0 build --release --locked --workspace --bin rld-batched-paths --bin rld-path --bin rld-path-check --bin rld-settlement --bin rld-settlement-check)
+          cp "$d/target/release"/{rld-path,rld-path-check,rld-batched-paths,rld-settlement,rld-settlement-check} kit/
+          bin="$PWD/kit"
+          mkdir "$d/source"
+          cp "$e/paths.bin" "$d/source/in"
+          "$bin/rld-path" key "$bin/vk"
+          echo "095f32100d2fd6cfed6274c004433fefca1ad93c1c8fe2d4817a9098e072c77e  kit/vk" | sha256sum -c -
+          head -c 5695 "$e/paths.bin" > "$d/short"
+          if "$bin/rld-batched-paths" prove "$d/short" "$d/unexpected"; then exit 1; fi
+          test ! -e "$d/unexpected"
+          python3 -I -B - "$d/source" <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "tools/v5/membership")
+          import verify
+          d=Path(sys.argv[1])
+          raw=(d/"in").read_bytes()
+          for i in range(8):
+              w=raw[712*i:712*(i+1)]
+              claim=verify.local_claim(w,[w[j:j+32].hex() for j in (0,32,64)],int(i==5),[0,1,2,3,4,0,0,1][i],w[136:168].hex())
+              (d/f"claim{i}").write_bytes(claim)
+              (d/f"input{i}").write_bytes(w)
+          PY
+          /usr/bin/time -f '%e %U %S %M' -o kit/batch-time "$bin/rld-batched-paths" prove "$d/source/in" kit/batched > kit/batch.json
+          cat kit/batch.json kit/batch-time
+          for i in {0..7}; do "$bin/rld-path-check" "$bin/vk" "$d/source/claim$i" "kit/batched/proof$i"; done
+          (cd kit && sha256sum rld-* vk batch.json batch-time batched/* > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: batch-kit
+          path: kit
+          retention-days: 5
+      - name: Reproduce original eight proofs on the very same runner
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/path"
+          bin="$PWD/kit"
+          mkdir timed
+          for i in {0..7}; do
+            /usr/bin/time -f '%e %U %S %M' -o "timed/time-$i" "$bin/rld-path" prove "$d/source/input$i" "$d/out$i"
+            "$bin/rld-path-check" "$bin/vk" "$d/source/claim$i" "$d/out$i"
+          done
+          cp kit/{batch-time,batch.json} timed/
+          (cd timed && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: batch-timing
+          path: timed
+          retention-days: 5
