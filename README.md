@@ -41,6 +41,16 @@ See the [supply simulations](tools/economics/ISSUANCE.zh-CN.md).
 Mining and placement use public Argon2id work. A relay acknowledgment, coupon,
 proof, configuration signature or solved hash does not itself issue money.
 
+## Succession and operating budgets
+
+The [governance and funding guide](tools/continuity/README.zh-CN.md) covers
+an optional offline review of native handoffs. Run
+`python3 -B tools/continuity/continuity.py budget tools/continuity/example.json`
+after installing the Python requirements below. This model separates pledged
+service income from locked reserves and prior work-author payouts. Its example
+costs and council thresholds are research assumptions. Approval alone has no
+ledger effect. Confirmation needs independent native replay reports.
+
 ## Build and verify
 
 Use Rust 1.98.0, Python 3.11 or later, CMake and a C/C++ toolchain.
