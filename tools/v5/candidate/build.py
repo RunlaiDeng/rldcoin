@@ -12,11 +12,47 @@ ROOT = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 # Covers the build scripts, manifests, all Rust sources, local checks and both
 # reviewed locks, including files not covered by the protocol's source digest.
-TREE_SHA256 = "f1bc895f60a62462e4457a032583f930fa41b56bbba01de4fe5f5ee654115c03"
+TREE_SHA256 = "ae0a9f2bcc456fc35e9b585c3e23c3a284ca64a36e471e1a434ae6802b32709d"
+
+# Keep modules referenced behind cfg(test) and cfg(windows) as well. Do not
+# discover arbitrary Cargo targets or scripts in a developer's checkout.
+MODULES = {
+    "cli": """
+        main builder mining_api_tests payment_acceptance_research
+        payment_restart_research v5_tests
+    """,
+    "node": """
+        lib applied_store archive controller_store custody custody/windows
+        definitions_store history mint_certificates mint_store mutable_store
+        object_store offline permanent_store proving receipts runtime service
+        service/mining service/state_indexer state_index state_storage
+        storage_observation store store/recovery_tests store/windows transport
+        transport/fragments transport/receipt_tests typed_paths utxo_store work_pages
+    """,
+    "protocol": """
+        lib applied codec consensus crypto incidents merkle merkle/insertion
+        mints mints/capture mints/index model mutable mutable/capture permanent
+        permanent/access permanent/capture pq proof replay state state/wire
+        table utxo utxo/capture work
+    """,
+}
+STAGED_FILES = {
+    "Cargo.lock", "Cargo.toml", "rust-toolchain.toml", "spec/EXECUTABLE_PROFILE.json",
+    "methods/binding.rs", "crates/node/build.rs", "tools/research-vm/genesis.py",
+    "tools/research-vm/network.py", "tools/research-vm/v5_certs.py",
+    *(f"crates/{name}/Cargo.toml" for name in MODULES),
+    *(f"crates/{name}/src/{module}.rs" for name, group in MODULES.items() for module in group.split()),
+}
+CHECKS = ("profile_check.py", "recursive/Cargo.lock", "requirements.txt",
+          "runtime/check_admission.py", "runtime/check_contact.py", "runtime/check_tls.py",
+          "runtime/certs.py", "runtime/smoke.py")
+FILES = STAGED_FILES | {"build.py", "SOURCE_PATHS.txt"} | {"tools/v5/" + f for f in CHECKS}
+MANIFEST = "".join(name + "\n" for name in sorted(FILES))
 
 
 def tree_digest(root):
     digest = sha256()
+    missing = FILES.copy()
     for directory, dirs, files in os.walk(root):
         path = Path(directory)
         if any((path / name).is_symlink() for name in dirs + files):
@@ -24,15 +60,22 @@ def tree_digest(root):
         if path == root:
             if "target" in dirs:
                 dirs.remove("target")
-            files.remove("build.py")
         dirs.sort()
         for name in sorted(files):
             item = path / name
             if not item.is_file():
                 raise ValueError(f"unexpected entry {item}")
-            for part in (item.relative_to(root).as_posix().encode(), item.read_bytes()):
+            relative = item.relative_to(root).as_posix()
+            missing.discard(relative)
+            if relative == "build.py":
+                continue
+            for part in (relative.encode(), item.read_bytes()):
                 digest.update(len(part).to_bytes(8, "big"))
                 digest.update(part)
+    if missing:
+        raise ValueError(f"missing candidate files: {sorted(missing)}")
+    if (root / "SOURCE_PATHS.txt").read_text() != MANIFEST:
+        raise ValueError("unexpected path manifest")
     return digest.hexdigest()
 
 

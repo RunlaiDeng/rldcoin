@@ -19,13 +19,19 @@ from profile_check import check
 
 
 def prepare(out):
-    stage.stage(out)
-    check(out, "replay")
-    (out / "tools/research-vm/payments.py").unlink()
-    (out / "tools/settlement").rmdir()
-    for name in ("profile_check.py", "recursive/Cargo.lock", "requirements.txt",
-                 "runtime/check_admission.py", "runtime/check_contact.py", "runtime/check_tls.py",
-                 "runtime/certs.py", "runtime/smoke.py"):
+    staged = out.with_name("staged")
+    stage.stage(staged)
+    check(staged, "replay")
+    out.mkdir(mode=0o700)
+    for name in sorted(build.STAGED_FILES):
+        source = staged / name
+        if not source.is_file() or source.resolve() != source:
+            raise ValueError(f"missing or invalid staged file: {name}")
+        dest = out / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, dest)
+    (out / "SOURCE_PATHS.txt").write_text(build.MANIFEST)
+    for name in build.CHECKS:
         dest = out / "tools/v5" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(V5 / name, dest)
