@@ -1,0 +1,122 @@
+{
+  "standalone": {
+    "workflow": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52681039718",
+    "archive_sha256": "0ceedad48a41b1d4ab19b98fbf0a0aaf9b5b5348f700adda3025728664aefba2",
+    "build": {
+      "profile": "replay",
+      "backend": "rld-v5-ml-dsa-65-segmented-replay-1",
+      "source_digest": "2582d89057bcce8a816878389bafc5ff9efb4267a99c110f48056cc5989ac82e",
+      "bound_files": 36,
+      "graphs": {
+        "host": {
+          "packages": 263,
+          "selected": {
+            "libcrux-ml-dsa": "0.0.13",
+            "aws-lc-rs": "1.18.2",
+            "rustls": "0.23.46"
+          },
+          "lock_sha256": "b22ddacef5393ce4382f2036ff77e15ae7cae84d13293208ffe58607cb6ab9fe"
+        },
+        "circuits": {
+          "packages": 67,
+          "selected": {
+            "qp-plonky2": "2.0.0",
+            "qp-plonky2-verifier": "2.0.0"
+          },
+          "lock_sha256": "c5044f16b78e628f18272a3ba30113b823e49f04e1433a51d482a3a7e0e547df"
+        }
+      },
+      "signature_scheme": "RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1",
+      "full_quantum_security_assessed": false,
+      "tree_sha256": "ae0a9f2bcc456fc35e9b585c3e23c3a284ca64a36e471e1a434ae6802b32709d",
+      "succinct": false,
+      "built_here": true,
+      "binary_sha256": "821cd27e3510529f8d27bf78a79be91d141998815169ee921feb3585e27585e1",
+      "defaults": {
+        "profile_matched": true,
+        "external_prover_rejected": true,
+        "incomplete_pins_rejected": true,
+        "plaintext_rejected": true,
+        "empty_certificate_rejected": true
+      }
+    },
+    "synchronization_checks": [
+      {
+        "backend": "rld-v5-ml-dsa-65-segmented-replay-1",
+        "source_digest": "2582d89057bcce8a816878389bafc5ff9efb4267a99c110f48056cc5989ac82e",
+        "validators": 1,
+        "synchronized_nodes": 2,
+        "height": 0,
+        "issued_RLD": "0",
+        "inventory_keys": 131072,
+        "witness_bytes": 4457362,
+        "prepare_wall_seconds": 29.616,
+        "inventory_check_seconds": 0.202,
+        "tls": {
+          "key_exchange": "X25519MLKEM768",
+          "tls": "1.3",
+          "certificate": "ML-DSA-65",
+          "rsa_only_rejected": [
+            "client",
+            "server"
+          ],
+          "classical_only_rejected": [
+            "client",
+            "server"
+          ],
+          "wrong_pin_rejected": true
+        },
+        "signed_hellos_verified": 2,
+        "peer_bindings_checked": 0,
+        "admission_signatures_verified": 2,
+        "negative_checks": 4
+      },
+      {
+        "backend": "rld-v5-ml-dsa-65-segmented-replay-1",
+        "source_digest": "2582d89057bcce8a816878389bafc5ff9efb4267a99c110f48056cc5989ac82e",
+        "validators": 4,
+        "synchronized_nodes": 5,
+        "height": 0,
+        "issued_RLD": "0",
+        "inventory_keys": 524288,
+        "witness_bytes": 17827252,
+        "prepare_wall_seconds": 56.697,
+        "inventory_check_seconds": 0.403,
+        "tls": {
+          "key_exchange": "X25519MLKEM768",
+          "tls": "1.3",
+          "certificate": "ML-DSA-65",
+          "rsa_only_rejected": [
+            "client",
+            "server"
+          ],
+          "classical_only_rejected": [
+            "client",
+            "server"
+          ],
+          "wrong_pin_rejected": true
+        },
+        "signed_hellos_verified": 5,
+        "peer_bindings_checked": 12,
+        "admission_signatures_verified": 5,
+        "negative_checks": 10
+      }
+    ]
+  },
+  "offline_import": {
+    "workflow": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52682191497",
+    "archive_sha256": "fd586d9d8a34e52680cc946c8c10b71c35971cf1e106fd62f0cff1ec689b7ccc",
+    "manifest_sha256": "e285eca3a39aea7a1b16015b130b5b0a495e7aee2dc1c07b9dac6e3b0f205123",
+    "tree_sha256": "376df5b50883fc60ec05e8bc5ed0e087c9cd6c02dd72df053bead43dc951338d",
+    "vendored_packages": 260,
+    "empty_cargo_home": true,
+    "offline_test": true
+  },
+  "paired_tools": {
+    "reference": "3092d39ed9c915927c2dd39b66607456c5a09281e184b5a85ca76db52172b219",
+    "separate_example_sources": {
+      "settlement_trial": "a64bcee037b702fbacbbb979cd592df6b64edd3ce319c429f71a1c8fb6cb1533",
+      "verify_pair": "2c55cb6e0d033aa905fbaae1baa2f2220dd51c4283f1e069e4ebdc90a6a4e2d6"
+    }
+  }
+}

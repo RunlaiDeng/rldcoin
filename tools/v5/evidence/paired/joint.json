@@ -1,0 +1,20 @@
+{
+  "profile": "RLD-V5-VOTES-BALANCE-1",
+  "proof_bytes": 152852,
+  "proof_sha256": "9aadbb313b5fb5f63d9e7af9a9008f57fb251a76342d6b032eaba93f616d8f53",
+  "verifier_key_sha256": "24586be830bbcd86eabd8d6f9d80d1203397766864504551c8aee8edfec62147",
+  "claim_sha256": "f0e3ac8578e96fb0f1d6e75476c782894e2a77b8dffc92a98fbc76490e3409f8",
+  "packet_sha256": "902bf5260495714dce37e2cc5354ea812099ee0ce9b15fb7f574073aa3ed793e",
+  "signed_paths_sha256": "5c3fa63b8361840c36b33d0df1e69afe2c3d06bb2635caa1e02ce63903e8706a",
+  "source_native_slots": 5,
+  "source_controller_slots": 1,
+  "destination_native_slots": 2,
+  "negative_tests": 13,
+  "source_export": "225b694d1b2fc348a6cb1316339ec6adb488155bae0d07045c1da0fbe5083a10",
+  "destination_tip": "34b0124d8984dcec22f2bb13f72464ff6f592a325381bc2c8bbca4ff1201f2de",
+  "replayed_both_histories": true,
+  "verified_openings_and_balances": true,
+  "succinct_ledger_execution": false,
+  "ledger_authority": false,
+  "full_proof_cost_evaluated": false
+}

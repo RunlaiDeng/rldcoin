@@ -1,0 +1,36 @@
+{
+  "profile": "RLD-V5-TEST-EXCHANGE-1",
+  "source_and_destination_isolated": true,
+  "synthetic_test_keys": true,
+  "shared_state": false,
+  "signed_funding": {
+    "payload_bytes": 54725,
+    "payload_sha256": "af196ba15b5f8fea920e39056f71b1f34bbd143ca486271c16891db0826a6756",
+    "first_delivery_bytes": 65053,
+    "frames": 1,
+    "recovered": 1,
+    "accepted": 1
+  },
+  "signed_reservation": {
+    "payload_bytes": 144136,
+    "payload_sha256": "c236f474c6bbdb9a56f13891d0d1223943f5f9488aeaba1e1582d3eff4d8fb70",
+    "first_delivery_bytes": 154600,
+    "frames": 3,
+    "recovered": 2,
+    "accepted": 1
+  },
+  "signed_export": {
+    "payload_bytes": 676864,
+    "payload_sha256": "3e3599a6912ee0ea5681c90ae17212c84184afd49f30095473f38af1f17ffaba",
+    "first_delivery_bytes": 687872,
+    "frames": 11,
+    "recovered": 6,
+    "accepted": 1
+  },
+  "old_source_rejected": true,
+  "import_bytes": 385406,
+  "import_sha256": "193d524dfdd333d669272c72cd6eb221347c2cd7c3dcb0e7e934c0ac13c68344",
+  "verified_import_matches": true,
+  "ledger_authority": false,
+  "succinct": false
+}

@@ -1,0 +1,15 @@
+{
+  "profile": "RLD-V5-DUAL-BALANCE-1",
+  "verifier_key_sha256": "ab6193e45fa9384b8263903ceec7e2071a565ccf3fc92b9456d882055891e136",
+  "statement_sha256": "8cc69064627318f78f80927cf8d034ccb92570218f429a4bbde6e427cb61c55b",
+  "proof_bytes": 135608,
+  "proof_sha256": "b3fc4043f4447aeec61ab7a8be0624014f1c8d4f05ba019cb46316686b030a36",
+  "negative_checks": 5,
+  "source_bytes": 96460,
+  "destination_bytes": 96588,
+  "packet_sha256": "902bf5260495714dce37e2cc5354ea812099ee0ce9b15fb7f574073aa3ed793e",
+  "both_histories_replayed": true,
+  "compressed_full_execution": false,
+  "ledger_authority": false,
+  "proof_cost_target_evaluated": false
+}
