@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [verify/v5-rld-prover]
-    paths: ['tools/v5/controller_replay/**', 'tools/v5/flow_policy.py', 'tools/v5/test_flow_policy.py', 'tools/v5/evidence/flow-16/**', 'tools/v5/dispatch.py', 'tools/v5/test_dispatch.py', 'tools/v5/profile_check.py', '.github/workflows/v5-controller.yml']
+    paths: ['tools/v5/controller_replay/**', 'tools/v5/roster_delivery.py', 'tools/v5/evidence/order-524292/**', 'tools/v5/flow_policy.py', 'tools/v5/test_flow_policy.py', 'tools/v5/evidence/flow-16/**', 'tools/v5/dispatch.py', 'tools/v5/test_dispatch.py', 'tools/v5/profile_check.py', '.github/workflows/v5-controller.yml']
 permissions:
   contents: read
 jobs:
@@ -28,8 +28,8 @@ jobs:
           python3 -I -B tools/v5/profile_check.py "$lab" controller
           cd "$lab"
           export RLD_PUBLIC_INVENTORY="$lab/src-inventory" RLD_DESTINATION_INVENTORY="$lab/dst-inventory"
-          cargo test --release --locked -p rld-protocol --lib controller_replay -- --test-threads=1
-          cargo build --release --locked -p rld-protocol --example verify_controller_history
+          cargo +1.98.0 test --release --locked -p rld-protocol --lib controller_replay -- --test-threads=1
+          cargo +1.98.0 build --release --locked -p rld-protocol --example verify_controller_history
           cp target/release/examples/verify_controller_history "$GITHUB_WORKSPACE/"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -58,8 +58,20 @@ jobs:
           py="$RUNNER_TEMP/venv/bin/python3"
           "$py" -m pip install --only-binary=:all: -r tools/v5/requirements.txt
           python3 -I -B tools/v5/transitions/install.py --circuits "$RUNNER_TEMP/flows"
-          (cd "$RUNNER_TEMP/flows" && cargo build --release --locked --workspace)
+          (cd "$RUNNER_TEMP/flows" && cargo +1.98.0 build --release --locked --workspace)
           export RLD_FLOW_DIR="$RUNNER_TEMP/flows/target/release"
           export RLD_ORDER_CHECK="$RLD_FLOW_DIR/rld-check"
           "$py" -I -B tools/v5/test_dispatch.py -v
           RAYON_NUM_THREADS=4 "$py" -I -B tools/v5/test_flow_policy.py -v
+
+      - name: Deliver and verify pinned one- and four-validator public inventories
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/plain"
+          mkdir -p "$lab/crates/protocol/examples"
+          cp tools/v5/binding/positions.rs tools/v5/adapter/admission_stream.rs "$lab/crates/protocol/examples/"
+          (cd "$lab" && CARGO_PROFILE_RELEASE_LTO=false cargo +1.98.0 build --release --locked -p rld-protocol --example positions --example admission_stream)
+          export RAYON_NUM_THREADS=4
+          for n in 1 4; do
+            "$RUNNER_TEMP/venv/bin/python3" -I -B tools/v5/roster_delivery.py --host "$lab/target/release/examples" --bin-dir "$RUNNER_TEMP/flows/target/release" --validators "$n"
+          done
