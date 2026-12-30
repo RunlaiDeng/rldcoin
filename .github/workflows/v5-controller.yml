@@ -1,0 +1,61 @@
+name: V5 controller replay and dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/controller_replay/**', 'tools/v5/dispatch.py', 'tools/v5/test_dispatch.py', 'tools/v5/profile_check.py', '.github/workflows/v5-controller.yml']
+permissions:
+  contents: read
+jobs:
+  controller:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      RUST_MIN_STACK: '16777216'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Build and test bounded cross-domain replay
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/cross-domain"
+          python3 -I -B tools/v5/controller_replay/stage.py "$lab"
+          cd "$lab"
+          export RLD_PUBLIC_INVENTORY="$lab/src-inventory" RLD_DESTINATION_INVENTORY="$lab/dst-inventory"
+          cargo test --release --locked -p rld-protocol --lib controller_replay -- --test-threads=1
+          cargo build --release --locked -p rld-protocol --example verify_controller_history
+          cp target/release/examples/verify_controller_history "$GITHUB_WORKSPACE/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: read-only-controller-verifier
+          path: verify_controller_history
+          if-no-files-found: error
+          retention-days: 7
+  transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Verify source profiles and authenticated delivery
+        run: |
+          set -euo pipefail
+          python3 -I -B tools/v5/native/stage.py "$RUNNER_TEMP/plain"
+          python3 -I -B tools/v5/profile_check.py "$RUNNER_TEMP/plain" replay
+          python3 -I -B tools/v5/native/stage.py "$RUNNER_TEMP/anchored" --settlement
+          python3 -I -B tools/v5/profile_check.py "$RUNNER_TEMP/anchored" checkpoint
+          python3 -m venv "$RUNNER_TEMP/venv"
+          py="$RUNNER_TEMP/venv/bin/python3"
+          "$py" -m pip install --only-binary=:all: -r tools/v5/requirements.txt
+          (cd tools/v5/recursive && cargo build --release --locked -p rld-check)
+          export RLD_ORDER_CHECK="$PWD/tools/v5/recursive/target/release/rld-check"
+          "$py" -I -B tools/v5/test_dispatch.py -v

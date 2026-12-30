@@ -56,6 +56,7 @@ class Purpose(IntEnum):
     CONTROLLER_COMMIT = 6
     CONTROLLER_VIEW_CHANGE = 7
     IDENTITY = 8
+    COURIER_MANIFEST = 9
 
 
 @dataclass(frozen=True, init=False)
