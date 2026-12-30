@@ -1,0 +1,46 @@
+name: Standalone V5 replay client and server
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/candidate/**', '.github/workflows/v5-candidate.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Export, unpack and rebuild outside the source repository
+        run: |
+          set -euo pipefail
+          python3 -I -B tools/v5/candidate/test_export.py -v
+          mkdir kit
+          python3 -I -B tools/v5/candidate/export.py "$RUNNER_TEMP/original" --archive "$RUNNER_TEMP/source.tar.gz"
+          tar -xzf "$RUNNER_TEMP/source.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/rld-v5-candidate"
+          cargo +1.98.0 fetch --locked
+          cargo +1.98.0 tree --locked --offline --workspace > "$RUNNER_TEMP/tree"
+          if grep -Ei 'risc0|risc-zero|r0vm|rld-prover|ed25519-dalek' "$RUNNER_TEMP/tree"; then exit 1; fi
+          python3 -I -B build.py --offline > "$GITHUB_WORKSPACE/kit/build.json"
+          cargo +1.98.0 test --release --offline --locked -p rld-protocol --lib pq::tests
+          cargo +1.98.0 test --release --offline --locked -p rld-node --lib transport::receipt_tests
+          cargo +1.98.0 test --release --offline --locked -p rld --bin rld builder::tests::v5_
+          cp target/release/rld "$RUNNER_TEMP/source.tar.gz" "$GITHUB_WORKSPACE/kit/"
+          cd "$GITHUB_WORKSPACE/kit"
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-tools
+          path: kit
+          retention-days: 5
