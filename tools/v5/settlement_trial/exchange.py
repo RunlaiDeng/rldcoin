@@ -40,7 +40,14 @@ def stage(executable, name, nonce, home, *inputs, invalid=False):
         return read(out, 16 << 20)
 
 
-def handoff(home, route, previous, genesis, number, data, validate):
+def handoff(home, route, previous, genesis, number, data, validate, *, channel=None):
+    def receive(raw):
+        if channel is None:
+            return raw
+        received=channel.transfer(raw)
+        require(type(received) is bytes and raw==received, "unexpected TLS payload")
+        return received
+
     keys = [MLDSA65PrivateKey.generate() for _ in range(4)]
     committee = Policy(Purpose.COURIER_MANIFEST, 3, [k.public_key().public_bytes_raw() for k in keys])
     dispatch = Dispatch(route, committee, genesis, previous, 0, number)
@@ -50,18 +57,18 @@ def handoff(home, route, previous, genesis, number, data, validate):
     rejected(lambda: dispatch.certificate(header, votes[:2]))
     cert = dispatch.certificate(header, votes)
     db = home / f"flight-{number}.db"
-    inbox = dispatch.open(db, header, cert)
+    inbox = dispatch.open(db, receive(header), receive(cert))
     # Cut the link before a complete message can reach the application.
     for i in range(len(chunks)-1, 0, -2):
-        require(inbox.receive(chunks[i]), "failed to store a new frame")
+        require(inbox.receive(receive(chunks[i])), "failed to store a new frame")
     rejected(lambda: inbox.consume(lambda _: (_ for _ in ()).throw(RuntimeError("incomplete"))))
     del inbox
-    inbox = dispatch.open(db, header, cert)
+    inbox = dispatch.open(db, receive(header), receive(cert))
     missing = inbox.missing(audit=True)
     require(len(missing) > 0, "expected an incomplete transmission")
     for i in reversed(missing):
-        require(inbox.receive(chunks[i]), "failed to restore frame")
-    require(not inbox.receive(chunks[0]), "duplicate frame accepted")
+        require(inbox.receive(receive(chunks[i])), "failed to restore frame")
+    require(not inbox.receive(receive(chunks[0])), "duplicate frame accepted")
     verified = []
 
     def process(packet):
@@ -71,7 +78,7 @@ def handoff(home, route, previous, genesis, number, data, validate):
         return Verified(route, digest(packet))
 
     require(inbox.consume(process), "missing verified handoff")
-    reopened = dispatch.open(db, header, cert)
+    reopened = dispatch.open(db, receive(header), receive(cert))
     require(not reopened.consume(process) and len(verified) == 1, "duplicate callback")
     accepted, result = verified[0]
     return accepted, result, dict(payload_bytes=len(data), payload_sha256=digest(data).hex(),
@@ -79,7 +86,7 @@ def handoff(home, route, previous, genesis, number, data, validate):
                                    frames=len(chunks), recovered=len(missing), accepted=1)
 
 
-def exercise(tools, nonce, prior, root):
+def exercise(tools, nonce, prior, root, *, protected_link=False):
     exe = (tools / "settlement_trial").resolve(strict=True)
     source, target = root / "source", root / "destination"
     source.mkdir()
@@ -98,23 +105,40 @@ def exercise(tools, nonce, prior, root):
         task = digest(b"RLD-TEST-EXCHANGE-1" + name + identifier(data["controller"]))
         return Route(cid, sending, receiving, task)
 
+    sessions=[]
+    def flight(*args):
+        if not protected_link:
+            return handoff(*args)
+        # Distinct temporary, mutually authenticated identities per flight.
+        # The pinned ML-DSA dispatch quorum remains mandatory in either case.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "continuity"))
+        from secure_link import SecureLink
+        with SecureLink() as channel:
+            result = handoff(*args, channel=channel)
+            sessions.append(channel.report())
+        return result
+
     sent_s3 = stage(exe, "s3", nonce, source)
-    s3, sent_d1, first = handoff(target, route(b"S3", src, dst), sg, sg, 3, sent_s3,
+    s3, sent_d1, first = flight(target, route(b"S3", src, dst), sg, sg, 3, sent_s3,
                                 lambda raw: stage(exe, "d1", nonce, target, raw))
-    d1, sent_s5, second = handoff(source, route(b"D1", dst, src), digest(sent_s3), dg, 1, sent_d1,
+    d1, sent_s5, second = flight(source, route(b"D1", dst, src), digest(sent_s3), dg, 1, sent_d1,
                                  lambda raw: stage(exe, "s5", nonce, source, sent_s3, raw))
     # The destination must refuse an earlier, properly signed source tip.
     stage(exe, "d2", nonce, target, sent_d1, s3, invalid=True)
-    s5, d2, third = handoff(target, route(b"S5", src, dst), digest(sent_d1), sg, 5, sent_s5,
+    s5, d2, third = flight(target, route(b"S5", src, dst), digest(sent_d1), sg, 5, sent_s5,
                             lambda raw: stage(exe, "d2", nonce, target, sent_d1, raw))
     # Compare with a standalone execution only after both fresh histories exist.
     require(s5 == read(prior / "s5.cbor", 16 << 20) and d2 == read(prior / "d2.cbor", 16 << 20),
             "independent checkpoints differ from the paired execution")
-    return dict(profile="RLD-V5-TEST-EXCHANGE-1", source_and_destination_isolated=True,
+    report = dict(profile="RLD-V5-TEST-EXCHANGE-1", source_and_destination_isolated=True,
                 synthetic_test_keys=True, shared_state=False, signed_funding=first,
                 signed_reservation=second, signed_export=third, old_source_rejected=True,
                 import_bytes=len(d2), import_sha256=digest(d2).hex(),
                 verified_import_matches=True, ledger_authority=False, succinct=False)
+    if protected_link:
+        require(len(sessions)==3, "missing TLS flight")
+        report["transport_security"]=sessions
+    return report
 
 
 if __name__ == "__main__":
@@ -122,7 +146,8 @@ if __name__ == "__main__":
     parser.add_argument("tools", type=Path)
     parser.add_argument("nonce", type=nonce_text)
     parser.add_argument("reference_history", type=Path)
+    parser.add_argument("--protected-link",action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as tmp:
-        print(json.dumps(exercise(args.tools, args.nonce, args.reference_history, Path(tmp)), indent=2))
+        print(json.dumps(exercise(args.tools, args.nonce, args.reference_history, Path(tmp), protected_link=args.protected_link), indent=2))

@@ -1,0 +1,77 @@
+{
+  "profile": "RLD-V5-TEST-EXCHANGE-1",
+  "source_and_destination_isolated": true,
+  "synthetic_test_keys": true,
+  "shared_state": false,
+  "signed_funding": {
+    "payload_bytes": 54725,
+    "payload_sha256": "af196ba15b5f8fea920e39056f71b1f34bbd143ca486271c16891db0826a6756",
+    "first_delivery_bytes": 65053,
+    "frames": 1,
+    "recovered": 1,
+    "accepted": 1
+  },
+  "signed_reservation": {
+    "payload_bytes": 179712,
+    "payload_sha256": "42251090cc1377599ed2952aeedbf4c14dac51cc5f3a95cf288aba874ecd74f1",
+    "first_delivery_bytes": 190176,
+    "frames": 3,
+    "recovered": 2,
+    "accepted": 1
+  },
+  "signed_export": {
+    "payload_bytes": 783592,
+    "payload_sha256": "066e180426965454e81e33b07e840045511653b3652e2a91a56eeabd68c92572",
+    "first_delivery_bytes": 794668,
+    "frames": 12,
+    "recovered": 6,
+    "accepted": 1
+  },
+  "old_source_rejected": true,
+  "import_bytes": 468736,
+  "import_sha256": "3b031ce5aff625b3c64009bd5d91d5e7c1d2975ab71283686675c6c35fc196f0",
+  "verified_import_matches": true,
+  "ledger_authority": false,
+  "succinct": false,
+  "transport_security": [
+    {
+      "transport": "AF_UNIX socketpair",
+      "sessions": 8,
+      "payload_bytes": 140398,
+      "tls": "1.3",
+      "cipher": "TLS_AES_256_GCM_SHA384",
+      "key_exchange": "X25519MLKEM768",
+      "certificate": "ML-DSA-65",
+      "certificate_verify": "ML-DSA-65",
+      "mutual_authentication": true,
+      "both_der_pins_verified": true,
+      "session_reuse": false
+    },
+    {
+      "transport": "AF_UNIX socketpair",
+      "sessions": 10,
+      "payload_bytes": 276460,
+      "tls": "1.3",
+      "cipher": "TLS_AES_256_GCM_SHA384",
+      "key_exchange": "X25519MLKEM768",
+      "certificate": "ML-DSA-65",
+      "certificate_verify": "ML-DSA-65",
+      "mutual_authentication": true,
+      "both_der_pins_verified": true,
+      "session_reuse": false
+    },
+    {
+      "transport": "AF_UNIX socketpair",
+      "sessions": 19,
+      "payload_bytes": 881528,
+      "tls": "1.3",
+      "cipher": "TLS_AES_256_GCM_SHA384",
+      "key_exchange": "X25519MLKEM768",
+      "certificate": "ML-DSA-65",
+      "certificate_verify": "ML-DSA-65",
+      "mutual_authentication": true,
+      "both_der_pins_verified": true,
+      "session_reuse": false
+    }
+  ]
+}

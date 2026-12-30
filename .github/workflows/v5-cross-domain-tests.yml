@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [verify/v5-rld-prover]
-    paths: ['.github/workflows/v5-cross-domain-tests.yml', 'tools/v5/committee/test_destination.py', 'tools/v5/continuity/**', 'tools/v5/settlement_trial/budget.py', 'tools/v5/settlement_trial/capsule.py', 'tools/v5/settlement_trial/delivery.py', 'tools/v5/batched_paths/*.py']
+    paths: ['tools/v5/settlement_trial/exchange.py', '.github/workflows/v5-cross-domain-tests.yml', 'tools/v5/committee/test_destination.py', 'tools/v5/continuity/**', 'tools/v5/settlement_trial/budget.py', 'tools/v5/settlement_trial/capsule.py', 'tools/v5/settlement_trial/delivery.py', 'tools/v5/batched_paths/*.py']
 permissions:
   contents: read
 jobs:
@@ -31,6 +31,7 @@ jobs:
           py="$RUNNER_TEMP/env/bin/python"
           "$py" -m pip install --only-binary=:all: -r "$v/requirements.txt"
           "$py" -I -B "$v/continuity/test_receiver.py" -v
+          "$py" -I -B "$v/continuity/test_secure_link.py" -v
           "$py" -I -B "$v/settlement_trial/test_capsule.py" -v
           "$py" -I -B "$v/batched_paths/test_time_report.py"
           "$py" -I -B "$v/batched_paths/test_batched_paths.py"
@@ -46,11 +47,13 @@ jobs:
           export RLD_PUBLIC_INVENTORY="$d/fixture/src" RLD_DESTINATION_INVENTORY="$d/fixture/dst"
           "$d/candidate/settlement_trial" replay 113851 "$d/fixture/result" > kit/replay.json
           "$py" -I -B "$v/continuity/test_pair.py" "$d/candidate/verify_pair" "$d/fixture" >kit/continuity.json
+          "$py" -I -B "$v/continuity/test_pair.py" "$d/candidate/verify_pair" "$d/fixture" --protected-link >kit/secure.json
+          "$py" -I -B "$v/settlement_trial/exchange.py" "$d/candidate" 113851 "$d/fixture/result" --protected-link >kit/exchange-tls.json
           "$py" -I -B - <<'PY'
           import json
-          for name,expected in (("payment","one-four"),("continuity","continuity")):
+          for name,expected in (("payment","one-four"),("continuity","continuity"),("secure","secure"),("exchange-tls","exchange-tls")):
               a,b=(json.load(open(path)) for path in ("kit/"+name+".json","tools/v5/evidence/committee/"+expected+".json"))
-              if name=="continuity":
+              if name in ("continuity","secure"):
                   for row in (a,b):
                       del row["verifier_sha256"]
               if a != b:

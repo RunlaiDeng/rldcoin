@@ -29,6 +29,11 @@ def check_public_work(sample, vector):
     require(sample["currency"] == vector["currency"] == audit_budget.CURRENCY
             and sample["network"] == "research" and sample["genesis"] == audit_budget.GENESIS
             and sample["work_profile"] == vector["work_profile"], "different work profile")
+    check_public_body(sample,vector)
+
+
+def check_public_body(sample,vector):
+    """Recompute this one fixture after the caller pins its exact profile and genesis."""
     body = bytes.fromhex(sample["body"])
     require(body[-71:-39] == bytes(32) and body[-39:-34] == bytes.fromhex("1a6b49d200"),
             "unexpected public Mint template")

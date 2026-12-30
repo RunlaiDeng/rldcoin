@@ -32,7 +32,15 @@ def transition(state, policy, old, new):
     return state.certificate(policy, votes, countersigned)
 
 
-def run(checker, fixture, temp, *, single_copy=False):
+def run(checker, fixture, temp, *, single_copy=False, channel=None):
+    def receive(raw):
+        # Only the caller can choose the transport. A channel error aborts
+        # the entire exchange, including retries after a simulated restart.
+        if channel is None:
+            return raw
+        value = channel.transfer(raw)
+        require(type(value) is bytes and value == raw, "incorrect protected transmission")
+        return value
     backend = delivery.SINGLE_COPY if single_copy else delivery.BACKEND
     # Local public research inputs, never supplied through the courier.
     local = temp / "trusted"
@@ -63,7 +71,7 @@ def run(checker, fixture, temp, *, single_copy=False):
     require(len(frames) > 1, "expected a partial delivery")
     old = endorse(trusted, manifest, keys)
     receiver = restart(create=True)
-    require(receiver.admit(manifest, old) and receiver.inbox.receive(frames[-1]), "first contact")
+    require(receiver.admit(receive(manifest), receive(old)) and receiver.inbox.receive(receive(frames[-1])), "first contact")
     initial = receiver.checkpoint
     vote = transition(receiver.state, successor, keys, replacement)
     del receiver
@@ -71,19 +79,19 @@ def run(checker, fixture, temp, *, single_copy=False):
     # No clock or expiry assumption between contacts. Only the last frame
     # survived. The handoff signs its exact manifest and the previous head.
     receiver = restart(checkpoint=initial)
-    receiver.rotate(vote)
+    receiver.rotate(receive(vote))
     rotated = receiver.checkpoint
     del receiver
     receiver = restart(checkpoint=rotated)
-    delivery.rejected(lambda: receiver.admit(manifest, old))
-    delivery.rejected(lambda: receiver.rotate(vote))
+    delivery.rejected(lambda: receiver.admit(receive(manifest), receive(old)))
+    delivery.rejected(lambda: receiver.rotate(receive(vote)))
     active = replace(trusted, epoch=1, committee=successor)
     require(receiver.state.dispatch == active and not receiver.admit(
-        manifest, endorse(active, manifest, replacement)), "new committee activation")
+        receive(manifest), receive(endorse(active, manifest, replacement))), "new committee activation")
     missing = receiver.inbox.missing(audit=True)
     require(missing == tuple(range(len(frames) - 1)), "unexpected restart request")
     for i in reversed(missing):
-        require(receiver.inbox.receive(frames[i]) and not receiver.inbox.receive(frames[i]),
+        require(receiver.inbox.receive(receive(frames[i])) and not receiver.inbox.receive(receive(frames[i])),
                 "incorrect frame deduplication")
     attempts, accepted = [], []
 
@@ -103,9 +111,9 @@ def run(checker, fixture, temp, *, single_copy=False):
     bad = capsule.encode(context, (currency, changed, destination))
     wrong, pieces = split(route, bad)
     negative = Receiver(temp / "control.sqlite", trusted, application(), create=True)
-    negative.admit(wrong, endorse(trusted, wrong, keys))
+    negative.admit(receive(wrong), receive(endorse(trusted, wrong, keys)))
     for piece in pieces:
-        negative.inbox.receive(piece)
+        negative.inbox.receive(receive(piece))
     try:
         negative.inbox.consume(verify)
     except ValueError as error:
@@ -118,7 +126,7 @@ def run(checker, fixture, temp, *, single_copy=False):
     sealed = receiver.checkpoint
     del receiver
     receiver = restart(checkpoint=sealed)
-    require(receiver.inbox.consumed and not receiver.inbox.receive(frames[-1])
+    require(receiver.inbox.consumed and not receiver.inbox.receive(receive(frames[-1]))
             and not receiver.inbox.consume(verify) and len(accepted) == 1
             and attempts == [digest(bad), digest(packet)], "repeated acknowledgment")
     return dict(backend=backend, auth_version=auth.VERSION, suite=auth.SUITE,
@@ -132,12 +140,22 @@ def run(checker, fixture, temp, *, single_copy=False):
                 new_credit=False, ledger_authority=False, succinct=False)
 
 
+def secured(checker,fixture,temp,*,single_copy=False):
+    from secure_link import SecureLink
+    with SecureLink() as channel:
+        report=run(checker,fixture,temp,single_copy=single_copy,channel=channel)
+        report["transport_security"]=channel.report()
+    return report
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("verify_pair", type=Path)
     parser.add_argument("fixture", type=Path)
+    parser.add_argument("--protected-link",action="store_true",help="require mutual hybrid TLS on every transfer")
     args = parser.parse_args()
+    trial = secured if args.protected_link else run
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="rld-continuity-") as work:
-        print(json.dumps(run(args.verify_pair.resolve(strict=True), args.fixture.resolve(strict=True),
+        print(json.dumps(trial(args.verify_pair.resolve(strict=True), args.fixture.resolve(strict=True),
                              Path(work)), indent=2))

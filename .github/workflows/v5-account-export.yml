@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [verify/v5-rld-prover]
-    paths: ['tools/v5/state_openings/export.*', '.github/workflows/v5-account-export.yml']
+    paths: ['tools/v5/state_openings/audit_maps.py', 'tools/v5/state_openings/test_audit_maps.py', 'tools/v5/state_openings/check_layout.py', 'tools/v5/state_openings/export.*', '.github/workflows/v5-account-export.yml']
 permissions:
   contents: read
 jobs:
@@ -27,7 +27,7 @@ jobs:
           mkdir kit
           d="$RUNNER_TEMP/domain"
           python3 -I -B tools/v5/state_openings/export.py "$d"
-          (cd "$d" && cargo +1.98.0 build --release --locked -p rld-protocol --example state_export --example settlement_signers)
+          (cd "$d" && cargo +1.98.0 build --release --locked -p rld-protocol --example ledger_export --example state_export --example settlement_signers)
           bin="$d/target/release/examples"
           export RLD_PUBLIC_INVENTORY="$d/src" RLD_DESTINATION_INVENTORY="$d/dst"
           "$bin/settlement_signers" fixture-paths "$d/positions"
@@ -47,6 +47,15 @@ jobs:
           kit/state_export "$e/policy.json" "$d"/{currency.cbor,s5.cbor,d2.cbor} kit/trace > kit/report.json
           cmp -n 5696 kit/trace "$e/paths.bin"
           test "$(wc -c < kit/trace)" -gt 8972
+          "$bin/ledger_export" "$e/policy.json" "$d"/{currency.cbor,s5.cbor,d2.cbor} "$d/header" > "$d/signed"
+          cmp "$d/signed" kit/report.json
+          state=tools/v5/state_openings
+          args=(kit/trace --reference "$d/header" --report "$d/signed" --require-empty-top)
+          python3 -I -B "$state/test_audit_maps.py" "${args[@]}"
+          python3 -I -B "$state/audit_maps.py" "${args[@]}" > "$d/maps.json"
+          cmp "$d/maps.json" "$e/maps.json"
+          python3 -I -B "$state/check_layout.py" kit/trace kit/report.json > "$d/layout.json"
+          cmp "$d/layout.json" "$e/layout.json"
           (cd kit && sha256sum state_export trace report.json > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
