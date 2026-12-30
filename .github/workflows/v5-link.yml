@@ -98,11 +98,13 @@ jobs:
           root="$RUNNER_TEMP/inventory"
           host/admission_stream fixture 4 "$root"
           python3 -I -B tools/v5/link/test_history.py bin host "$root/admission.cbor"
-          python3 -I -B tools/v5/link/reproduce.py bin host "$root/admission.cbor" --out "$RUNNER_TEMP/fresh"
-          if test -d tools/v5/evidence/link-524292; then
-            cd tools/v5/evidence/link-524292
-            sha256sum -c SHA256SUMS
-            cmp vk "$RUNNER_TEMP/fresh/vk"
-            cmp claim "$RUNNER_TEMP/fresh/claim"
-            "$GITHUB_WORKSPACE/bin/rld-link-check" "$RUNNER_TEMP/fresh/vk" "$RUNNER_TEMP/fresh/claim" proof
+          sample=tools/v5/evidence/link-524292
+          (cd "$sample" && sha256sum -c SHA256SUMS)
+          if [[ "$GITHUB_EVENT_NAME" = workflow_dispatch ]]; then
+            python3 -I -B tools/v5/link/reproduce.py bin host "$root/admission.cbor" --out "$RUNNER_TEMP/fresh"
+            cmp "$sample/vk" "$RUNNER_TEMP/fresh/vk"
+            cmp "$sample/claim" "$RUNNER_TEMP/fresh/claim"
+            bin/rld-link-check "$RUNNER_TEMP/fresh/vk" "$RUNNER_TEMP/fresh/claim" "$sample/proof"
+          else
+            python3 -I -B tools/v5/link/reproduce.py bin host "$root/admission.cbor" --proof "$sample/proof"
           fi

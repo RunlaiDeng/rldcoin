@@ -15,7 +15,7 @@ def exercise(tools, host, inventory):
     args = [sys.executable, "-I", "-B", HERE / "history.py",
             "--bin-dir", tools, "--host", host, "--inventory", inventory,
             "--certificate", E / "combined-524292/trace",
-            "--proof", E / "combined-524292/proof", "--currency", currency,
+            "--proof", E / "link-524292/proof", "--currency", currency,
             "--domain", domain, "--configuration", config, "--tip", tip,
             "--validators", "4", "--steps", "4", "--validator-index", "3",
             "--pool", "1", "--slot", "65535", "--root-key-sha256",
