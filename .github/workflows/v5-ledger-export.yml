@@ -27,10 +27,11 @@ jobs:
           mkdir kit
           d="$RUNNER_TEMP/domain"
           python3 -I -B tools/v5/ledger_trace/export.py "$d"
-          (cd "$d" && cargo +1.98.0 build --release --locked -p rld-protocol --example ledger_export --example settlement_trial)
+          (cd "$d" && cargo +1.98.0 build --release --locked -p rld-protocol --example ledger_export --example settlement_signers)
           bin="$d/target/release/examples"
           export RLD_PUBLIC_INVENTORY="$d/src" RLD_DESTINATION_INVENTORY="$d/dst"
-          "$bin/settlement_trial" inventories
+          "$bin/settlement_signers" fixture-paths "$d/positions"
+          cmp "$d/positions" tools/v5/evidence/paired/paths.bin
           e=tools/v5/evidence/paired
           cp "$bin/ledger_export" kit/
           python3 -I -B - "$e" "$d" <<'PY'
