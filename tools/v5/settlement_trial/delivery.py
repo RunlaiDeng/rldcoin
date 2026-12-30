@@ -20,6 +20,7 @@ from courier import Route, Verified, digest, split
 
 MIB = 1 << 20
 BACKEND = "rld-v5-ml-dsa-65-import-replay-1"
+SINGLE_COPY = "rld-v5-ml-dsa-65-single-copy-1"
 REWARD = 10**24
 
 
@@ -62,8 +63,10 @@ def provision(fixture, local):
     return pins, route
 
 
-def check_report(report, pins):
-    require(report["backend"] == BACKEND and report["both_histories_replayed"] is True
+def check_report(report, pins, *, single_copy=False):
+    require(type(single_copy) is bool, "expected locally selected research profile")
+    backend = SINGLE_COPY if single_copy else BACKEND
+    require(report["backend"] == backend and report["both_histories_replayed"] is True
             and report["ledger_authority"] is False and report["succinct"] is False,
             "expected full, read-only replay of both histories")
     for result, expected in (("currency", "currency"), ("controller", "controller"),
@@ -102,7 +105,7 @@ def rejected(action):
     raise RuntimeError("transport accepted an invalid request")
 
 
-def deliver(checker, fixture, root):
+def deliver(checker, fixture, root, *, single_copy=False):
     local = root / "receiver"
     pins, route = provision(fixture, local)
     keys = [MLDSA65PrivateKey.generate() for _ in range(4)]
@@ -143,7 +146,7 @@ def deliver(checker, fixture, root):
                 stdin=subprocess.DEVNULL, capture_output=True, timeout=1800,
             )
         proc.check_returncode()
-        money = check_report(json.loads(proc.stdout), pins)
+        money = check_report(json.loads(proc.stdout), pins, single_copy=single_copy)
         accepted.append(money)
         return Verified(route, digest(data))
 
@@ -192,7 +195,7 @@ def deliver(checker, fixture, root):
             "incorrect cold verification count")
     framed = sum(map(len, frames))
     first = len(manifest) + len(certificate) + framed
-    return dict(backend=BACKEND, controller=pins["controller"], ticket_digest=pins["ticket_digest"],
+    return dict(backend=SINGLE_COPY if single_copy else BACKEND, controller=pins["controller"], ticket_digest=pins["ticket_digest"],
                 source_export=pins["s5"], destination_tip=pins["d2"], amounts=accepted[0],
                 payload="s5.cbor", payload_sha256=digest(payload).hex(), payload_bytes=len(payload),
                 frame_count=len(frames), frame_headers_bytes=framed-len(payload),

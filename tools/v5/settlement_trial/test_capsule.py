@@ -52,6 +52,19 @@ class Capsule(unittest.TestCase):
                 issued_atoms=str(reward), destination_issued_atoms="0",
                 source_unspent_atoms=str(reward-98), source_service_atoms="11"))
 
+    def test_local_profile_only(self):
+        check = capsule.budget.check_verification
+        second = dict(self.report, backend=capsule.budget.SINGLE_COPY)
+        with self.assertRaises(ValueError):
+            check(self.pins, second)
+        with self.assertRaises(ValueError):
+            check(self.pins, self.report, single_copy=True)
+        with self.assertRaises(ValueError):
+            check(self.pins, second, single_copy=1)
+        check(self.pins, second, single_copy=True)
+        with self.assertRaises(ValueError):
+            check(self.pins, dict(second, both_histories_replayed=False), single_copy=True)
+
     def replay(self):
         # The executable is never started. subprocess.run is mocked in every caller.
         return capsule.replay(Path(__file__), *self.local, self.packet)

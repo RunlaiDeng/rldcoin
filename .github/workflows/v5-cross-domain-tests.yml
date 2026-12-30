@@ -1,0 +1,64 @@
+name: V5 cross-domain continuity
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['.github/workflows/v5-cross-domain-tests.yml', 'tools/v5/committee/test_destination.py', 'tools/v5/continuity/**', 'tools/v5/settlement_trial/{budget,capsule,delivery}.py', 'tools/v5/batched_paths/*.py']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      RUST_MIN_STACK: '33554432'
+      RAYON_NUM_THREADS: '4'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: cross-domain continuity
+        run: |
+          set -euo pipefail
+          mkdir kit
+          v=tools/v5
+          d="$RUNNER_TEMP/committee"
+          python3 -m venv "$RUNNER_TEMP/env"
+          py="$RUNNER_TEMP/env/bin/python"
+          "$py" -m pip install --only-binary=:all: -r "$v/requirements.txt"
+          "$py" -I -B "$v/continuity/test_receiver.py" -v
+          "$py" -I -B "$v/settlement_trial/test_capsule.py" -v
+          "$py" -I -B "$v/batched_paths/test_time_report.py"
+          "$py" -I -B "$v/batched_paths/test_batched_paths.py"
+          "$py" -I -B "$v/committee/stage.py" "$d" --destination-only >kit/assembly.json
+          (cd "$d" && cargo +1.98.0 build --release --locked -p rld-protocol --example settlement_trial --example session_settlement_trial --example verify_pair --example session_verify_pair)
+          bin="$d/target/release/examples"
+          mkdir -p "$d"/{candidate,reference,fixture}
+          for name in settlement_trial verify_pair; do
+            cp "$bin/$name" "$d/reference/$name"
+            cp "$bin/session_$name" "$d/candidate/$name"
+          done
+          "$py" -I -B "$v/committee/test_destination.py" "$d" >kit/payment.json
+          export RLD_PUBLIC_INVENTORY="$d/fixture/src" RLD_DESTINATION_INVENTORY="$d/fixture/dst"
+          "$d/candidate/settlement_trial" replay 113851 "$d/fixture/result" > kit/replay.json
+          "$py" -I -B "$v/continuity/test_pair.py" "$d/candidate/verify_pair" "$d/fixture" >kit/continuity.json
+          "$py" -I -B - <<'PY'
+          import json
+          for name,expected in (("payment","one-four"),("continuity","continuity")):
+              a,b=(json.load(open(path)) for path in ("kit/"+name+".json","tools/v5/evidence/committee/"+expected+".json"))
+              if name=="continuity":
+                  for row in (a,b):
+                      del row["verifier_sha256"]
+              if a != b:
+                  raise ValueError("different replay: "+name)
+          PY
+          (cd kit && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: committee-confirmation
+          path: kit
+          retention-days: 5

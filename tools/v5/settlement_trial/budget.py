@@ -28,6 +28,7 @@ HISTORY = ("policy.json", "currency.cbor", "s5.cbor", "d2.cbor")
 LIMITS = dict(zip((*INVENTORIES, *HISTORY),
                   (20 << 20, 20 << 20, 16384, 65536, 16 << 20, 16 << 20), strict=True))
 BACKEND = "rld-v5-ml-dsa-65-import-replay-1"
+SINGLE_COPY = "rld-v5-ml-dsa-65-single-copy-1"
 REWARD = 10**24
 
 
@@ -53,17 +54,20 @@ def parse(raw):
     return obj
 
 
-def check_result(data, generation, verification):
+def check_result(data, generation, verification, *, single_copy=False):
     policy, run, check = map(parse, (data["policy.json"], generation, verification))
     require(run["research_only"] is True and run["settlement_replayed"] is True
             and run["ledger_authority"] is False and run["succinct"] is False
             and run["source"] == policy["s5"] and run["destination"] == policy["d2"],
             "wrong settlement profile or tips")
-    return check_verification(policy, check)
+    return check_verification(policy, check, single_copy=single_copy)
 
 
-def check_verification(policy, check):
-    require(check["backend"] == BACKEND and check["both_histories_replayed"] is True
+def check_verification(policy, check, *, single_copy=False):
+    # The local harness chooses the profile, never the sender or the receipt.
+    require(type(single_copy) is bool, "expected locally selected research profile")
+    backend = SINGLE_COPY if single_copy else BACKEND
+    require(check["backend"] == backend and check["both_histories_replayed"] is True
             and check["ledger_authority"] is False and check["succinct"] is False
             and all(type(check[k]) is int and check[k] == 0 for k in ("mint_root", "mint_slot")),
             "expected a full import-profile replay with S1 at (0,0)")

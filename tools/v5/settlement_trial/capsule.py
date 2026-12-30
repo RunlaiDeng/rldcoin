@@ -74,7 +74,7 @@ def decode(pins, packet):
     return raw[:a], raw[a:a+b], raw[a+b:]
 
 
-def replay(verifier, policy, source, destination, packet):
+def replay(verifier, policy, source, destination, packet, *, single_copy=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         p, s, d = (root / name for name in ("local.json", "src", "dst"))
@@ -91,7 +91,7 @@ def replay(verifier, policy, source, destination, packet):
                 "independent settlement check rejected")
         data = budget.parse(result.stdout)
         pins = budget.parse(p.read_bytes())
-        budget.check_verification(pins, data)
+        budget.check_verification(pins, data, single_copy=single_copy)
         return dict(transport=TAG.decode(), profile=data["backend"], packet_sha256=digest(packet).hex(),
                     packet_bytes=len(packet), uncompressed_bytes=sum(map(len, parts)),
                     inventory_bytes=s.stat().st_size + d.stat().st_size,
