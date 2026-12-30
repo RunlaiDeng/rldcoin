@@ -24,14 +24,26 @@ jobs:
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/domains"
-          python3 -I -B tools/v5/settlement_trial/stage.py "$d"
-          (cd "$d" && cargo +1.98.0 build --release --locked -p rld-protocol --example settlement_trial --example verify_pair)
-          mkdir kit
-          cp "$d"/target/release/examples/{settlement_trial,verify_pair} kit/
+          python3 -I -B tools/v5/settlement_trial/optimized.py "$d" > "$RUNNER_TEMP/implementations.json"
+          (cd "$d" && cargo +1.98.0 build --release --locked -p rld-protocol --example settlement_trial --example verify_pair --example session_verify_pair --example session_settlement_trial)
+          mkdir -p kit/reference kit/candidate
+          cp "$d"/target/release/examples/{settlement_trial,verify_pair} kit/reference/
+          for program in settlement_trial verify_pair; do
+            cp "$d/target/release/examples/session_$program" "kit/candidate/$program"
+          done
+          cp "$RUNNER_TEMP/implementations.json" kit/
           cd kit
-          RLD_PUBLIC_INVENTORY="$d/inventory" ./settlement_trial sample > sample.json
+          RLD_PUBLIC_INVENTORY="$d/inventory" ./reference/settlement_trial sample > sample.json
           cat sample.json
-          sha256sum * > SHA256SUMS
+          for arm in reference candidate; do
+            export RLD_PUBLIC_INVENTORY="$d/src-$arm" RLD_DESTINATION_INVENTORY="$d/dst-$arm"
+            if "./$arm/settlement_trial" replay 0 "$d/not-valid" > "$d/$arm.log" 2>&1; then exit 1; fi
+            grep 'insufficient Mint work' "$d/$arm.log"
+            test ! -e "$d/not-valid"
+          done
+          cmp "$d/src-reference" "$d/src-candidate"
+          cmp "$d/dst-reference" "$d/dst-candidate"
+          sha256sum reference/* candidate/* sample.json implementations.json > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: trial-tools
