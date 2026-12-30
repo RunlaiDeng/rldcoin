@@ -1,7 +1,7 @@
 use super::*;
 use crate::runtime::Application;
-use ed25519_dalek::{Signer, SigningKey};
 use rld_protocol::model::{Command, Operation};
+use rld_protocol::pq;
 
 struct Sandbox(PathBuf);
 
@@ -21,7 +21,7 @@ fn fixture() -> Result<(Sandbox, Spool, Peer)> {
     let root = Sandbox(path);
     let spool = Spool::open(&root.0, Id([1; 32]), rld_protocol::MAX_CAPSULE as u64, 16)?;
     let peer = Peer {
-        identity: Id(SigningKey::from_bytes(&[2; 32]).verifying_key().to_bytes()),
+        identity: pq::public(&[2; 32]),
         domain: Id([3; 32]),
         endpoint: String::new(),
         certificate_pem: String::new(),
@@ -81,11 +81,7 @@ fn reply(peer: &Peer, e: &Exchange, mut retained: Vec<Id>) -> Acknowledgment {
         retained,
         signature: empty(),
     };
-    let key = SigningKey::from_bytes(&[2; 32]);
-    ack.signature = Signature {
-        key: peer.identity,
-        bytes: Blob(key.sign(&ack_bytes(&ack)).to_bytes().to_vec()),
-    };
+    ack.signature = pq::sign(&[2; 32], &ack_bytes(&ack), [9; 32]).unwrap();
     ack
 }
 

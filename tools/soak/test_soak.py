@@ -1,5 +1,6 @@
 """Offline tests. No live nodes, wallets or CLI binaries required."""
 from contextlib import closing
+import hashlib
 import json
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -12,8 +13,8 @@ import soak
 
 A, B, C = ("a" * 64, "b" * 64, "c" * 64)
 PORTS = {A: 4001, B: 4002, C: 4003}
-PLAN = dict(currency="1" * 64, source_digest="2" * 64, protocol="RLD-PAYMENT-CTRL-2",
-            network="research", ports=PORTS)
+PLAN = dict(currency="1" * 64, source_digest="2" * 64, protocol="RLD-PAYMENT-CTRL-5",
+            network="research", ports=PORTS, tls_pins={d: hashlib.sha256(b"DER").hexdigest() for d in PORTS})
 STEP = 60000
 
 
@@ -55,8 +56,10 @@ class SoakTests(unittest.TestCase):
             start, plan = soak.trial(conn)
             return soak.sample_round(conn, start, plan, session, get)
 
-    def test_research_descriptor_and_three_pinned_domains(self):
-        prof = dict(source_digest=PLAN["source_digest"], proof_profile={"native_image": A})
+    @patch("soak.verify_leaf", return_value=b"DER")
+    @patch("soak.network.private_file")
+    def test_research_descriptor_and_three_pinned_domains(self, _file, _leaf):
+        prof = dict(source_digest=PLAN["source_digest"], proof_profile={"native_image": A, "backend": soak.network.FULL_REPLAY_BACKEND})
         info = dict(currency=PLAN["currency"], cap_RLD="4096000000", initial_allocation_RLD="0",
                     proof=prof["proof_profile"], network="research")
         domains = [f"{key}={port}" for key, port in PORTS.items()]
@@ -64,7 +67,7 @@ class SoakTests(unittest.TestCase):
         def make(output, pins=domains):
             fake = [CompletedProcess([], 0, stdout=json.dumps(x).encode()) for x in (prof, output)]
             with patch("subprocess.run", side_effect=fake) as cli:
-                result = soak.make_plan(self.path, self.path, PLAN["currency"], pins)
+                result = soak.make_plan(self.path, self.path, PLAN["currency"], pins, self.path.parent)
                 self.assertEqual(cli.call_args_list[0].args[0][1:], ["profile"])
                 self.assertEqual(cli.call_args_list[1].args[0][1:4], ["currency", "inspect", "--input"])
                 return result
@@ -81,25 +84,19 @@ class SoakTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             soak.initialize(self.path, PLAN)
 
-    def test_read_only_loopback_request_and_bounded_body(self):
-        with patch("http.client.HTTPConnection") as client:
-            conn = client.return_value
-            res = conn.getresponse.return_value
-            res.getheader.return_value = None
-            res.status = 302
-            with self.assertRaisesRegex(ValueError, "http_302"):
-                soak.read_local(4001)
-            client.assert_called_once_with("127.0.0.1", 4001, timeout=5)
-            conn.request.assert_called_once_with("GET", "/v1/status", headers={"Connection": "close"})
-            conn.close.assert_called_once()
-            res.read.assert_not_called()
-            res.status = 200
-            res.getheader.side_effect = [None, "65537", None, "12"]
-            with self.assertRaisesRegex(ValueError, "body_size"):
-                soak.read_local(4001)
-            res.read.return_value = b"{}"
-            with self.assertRaisesRegex(ValueError, "truncated"):
-                soak.read_local(4001)
+    def test_locked_tls_status_only(self):
+        read = soak.reader(PLAN, self.path.parent)
+        with patch("soak.network.get", return_value=status(4001)) as get:
+            self.assertEqual(read(4001), status(4001))
+            get.assert_called_once_with(dict(node="https://127.0.0.1:4001", tls_pin=PLAN["tls_pins"][A],
+                                             tls_certificate=str(self.path.parent / "4001.pem")),
+                                        "/v1/status", timeout=5)
+            get.side_effect = soak.network.Failure("pin mismatch")
+            with self.assertRaisesRegex(ValueError, "tls_or_reply"):
+                read(4001)
+        for pins in ({}, {A: A}, {A: A, B: B, C: "bad"}):
+            with self.assertRaises(ValueError):
+                soak.validate_plan(dict(PLAN, tls_pins=pins))
 
     def test_status_schema_and_research_pins(self):
         self.assertIsNone(soak.status(status(4001, 0), PLAN, A)["latest_execution_receipt"])
@@ -225,13 +222,10 @@ class SoakTests(unittest.TestCase):
         self.assertEqual(result["domains"][A]["status_poll_ms"]["p50"], 250)
 
     def test_once_resumes_bound_database_without_inspecting_again(self):
-        with patch("http.client.HTTPConnection") as client, patch("subprocess.run") as sub:
-            response = client.return_value.getresponse.return_value
-            response.status = 200
-            response.getheader.return_value = None
-            response.read.side_effect = [status(port) for port in PORTS.values()]
-            soak.run(self.path, True)
-            soak.run(self.path, True)
+        with patch("soak.network.get") as client, patch("subprocess.run") as sub:
+            client.side_effect = [status(port) for port in PORTS.values()]
+            soak.run(self.path, True, self.path.parent)
+            soak.run(self.path, True, self.path.parent)
             self.assertEqual(client.call_count, 3)
             sub.assert_not_called()
         result = soak.report(self.path)

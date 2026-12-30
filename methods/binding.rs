@@ -6,15 +6,13 @@ use std::{
 fn inputs(root: &Path) -> Vec<PathBuf> {
     let mut files = vec![
         root.join("Cargo.toml"),
+        root.join("crates/cli/Cargo.toml"),
+        root.join("crates/node/Cargo.toml"),
+        root.join("crates/node/build.rs"),
         root.join("Cargo.lock"),
         root.join("rust-toolchain.toml"),
         root.join("crates/protocol/Cargo.toml"),
-        root.join("methods/Cargo.toml"),
-        root.join("methods/build.rs"),
         root.join("methods/binding.rs"),
-        root.join("methods/guest_build.py"),
-        root.join("methods/guest/Cargo.toml"),
-        root.join("methods/guest/Cargo.lock"),
     ];
     fn walk(path: &Path, out: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(path).expect("source inventory") {
@@ -26,7 +24,7 @@ fn inputs(root: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    for path in ["crates/protocol/src", "methods/src", "methods/guest/src"] {
+    for path in ["crates/protocol/src", "crates/node/src", "crates/cli/src"] {
         // File-only watches miss newly added modules in an incremental build.
         println!("cargo:rerun-if-changed={}", root.join(path).display());
         walk(&root.join(path), &mut files);

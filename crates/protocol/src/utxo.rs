@@ -1,6 +1,5 @@
 //! Validated spendable outputs. Only this map can remove proven records; the
 //! permanent decision maps retain their append-only public interface.
-#[cfg(not(target_os = "zkvm"))]
 use crate::merkle::Absence;
 use crate::{
     codec::{Amount, Id},
@@ -9,12 +8,9 @@ use crate::{
     permanent::access::{Access, Tape},
     table::Table,
 };
-#[cfg(not(target_os = "zkvm"))]
 use anyhow::Context;
 use anyhow::{Result, ensure};
-#[cfg(not(target_os = "zkvm"))]
 use std::sync::Arc;
-#[cfg(not(target_os = "zkvm"))]
 pub trait Storage: std::fmt::Debug + Send + Sync {
     fn currency(&self) -> Id;
     fn home(&self) -> Id;
@@ -34,7 +30,6 @@ pub trait Storage: std::fmt::Debug + Send + Sync {
 enum Backing {
     Full(Table<Output>),
     Tape(Tape<Output>),
-    #[cfg(not(target_os = "zkvm"))]
     Stored(Arc<dyn Storage>),
 }
 #[derive(Clone)]
@@ -57,11 +52,9 @@ impl PartialEq for Outputs {
             && match (&self.backing, &o.backing) {
                 (Backing::Full(a), Backing::Full(b)) => a == b,
                 (Backing::Tape(a), Backing::Tape(b)) => a.same(b),
-                #[cfg(not(target_os = "zkvm"))]
                 (Backing::Stored(a), Backing::Stored(b)) => {
                     a.root() == b.root() && a.count() == b.count()
                 }
-                #[cfg(not(target_os = "zkvm"))]
                 (Backing::Stored(a), Backing::Full(b)) | (Backing::Full(b), Backing::Stored(a)) => {
                     b.len() as u64 == a.count()
                         && b.commitment(self.currency, &self.tag()).ok() == Some(a.root())
@@ -112,7 +105,6 @@ impl Outputs {
         match &self.backing {
             Backing::Full(t) => t.len() as u64,
             Backing::Tape(t) => t.count(),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.count(),
         }
     }
@@ -133,7 +125,6 @@ impl Outputs {
                 ensure!(t.matches(c, tag), "UTXO tape context");
                 Ok(t.root())
             }
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => Ok(s.root()),
         }
     }
@@ -141,7 +132,6 @@ impl Outputs {
         let v = match &self.backing {
             Backing::Full(t) => t.get(key).cloned(),
             Backing::Tape(t) => t.get(key)?,
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.get(key)?,
         };
         if let Some(v) = &v {
@@ -154,7 +144,6 @@ impl Outputs {
         match &mut self.backing {
             Backing::Full(t) => t.insert(value),
             Backing::Tape(t) => t.insert(value),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => {
                 let n = s.insert(value)?;
                 *s = n;
@@ -170,7 +159,6 @@ impl Outputs {
         let removed = match &mut self.backing {
             Backing::Full(t) => t.remove(key)?,
             Backing::Tape(t) => t.remove_output(key)?,
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => {
                 let (n, v) = s.spend(key)?;
                 *s = n;
@@ -186,7 +174,6 @@ impl Outputs {
             Backing::Tape(_) => Box::new(std::iter::once(Err(anyhow::anyhow!(
                 "partial UTXO cannot export complete records"
             )))),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.records(),
         };
         Box::new(it.map(move |v| {
@@ -205,7 +192,6 @@ impl Outputs {
         match &self.backing {
             Backing::Full(t) => t.witness(key),
             Backing::Tape(_) => anyhow::bail!("partial UTXO cannot issue arbitrary membership"),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.access(key)?.0.context("UTXO absent"),
         }
     }
@@ -222,7 +208,6 @@ impl Outputs {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn access(&self, key: Id) -> Result<(Option<Membership>, Option<Absence>)> {
         match &self.backing {
             Backing::Full(t) => t.query(key),
@@ -230,7 +215,6 @@ impl Outputs {
             Backing::Stored(s) => s.access(key),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn on_empty_storage(self, s: Arc<dyn Storage>) -> Result<Self> {
         ensure!(
             self.is_complete()
@@ -246,7 +230,6 @@ impl Outputs {
             ..self
         })
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn seal(&mut self) -> Result<()> {
         if let Backing::Stored(s) = &mut self.backing {
             let n = s.seal()?;
@@ -254,14 +237,12 @@ impl Outputs {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn snapshot(&self) -> Result<Vec<u8>> {
         match &self.backing {
             Backing::Stored(s) => s.snapshot(),
             _ => anyhow::bail!("UTXO storage unavailable"),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn historical(&self, b: &[u8]) -> Result<Self> {
         match &self.backing {
             Backing::Stored(s) => Ok(Self {
@@ -271,7 +252,6 @@ impl Outputs {
             _ => anyhow::bail!("UTXO storage unavailable"),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn empty_storage(&self) -> Result<Self> {
         match &self.backing {
             Backing::Stored(s) => Self::new(self.currency, self.home).on_empty_storage(s.empty()),
@@ -306,5 +286,4 @@ impl<C> minicbor::Encode<C> for Outputs {
     }
 }
 
-#[cfg(not(target_os = "zkvm"))]
 mod capture;

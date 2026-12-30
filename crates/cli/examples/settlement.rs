@@ -321,9 +321,9 @@ mod tests {
             domain: Id([2; 32]),
             genesis: Id([3; 32]),
             parties: [
-                Id::parse("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")?,
-                Id::parse("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")?,
-                Id::parse("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025")?,
+                rld_protocol::pq::public(&[21; 32]),
+                rld_protocol::pq::public(&[22; 32]),
+                rld_protocol::pq::public(&[23; 32]),
             ],
             operations: [Id([4; 32]), Id([5; 32]), Id([6; 32])],
             outputs: [Id::ZERO; 3],

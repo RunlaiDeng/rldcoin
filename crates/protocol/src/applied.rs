@@ -10,9 +10,6 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use minicbor::{Encode, Encoder, encode::Write};
 use serde::{Serialize, Serializer};
-#[cfg(target_os = "zkvm")]
-use std::rc::Rc as Shared;
-#[cfg(not(target_os = "zkvm"))]
 use std::sync::Arc as Shared;
 record!(AppliedStep{id:Id => 0,member:Option<Membership> => 1,absence:Option<Absence> => 2});
 record!(AppliedAccess{format:String => 0,root:Id => 1,count:u64 => 2,steps:Vec<AppliedStep> => 3});
@@ -20,7 +17,6 @@ pub const FORMAT: &str = "RLD-NATIVE-APPLIED-ACCESS-1";
 /// Host adapters are initialized only at an independently checked empty genesis.
 /// The node reconstructs every later snapshot from complete verified execution;
 /// no serialized storage root is a ledger adoption interface.
-#[cfg(not(target_os = "zkvm"))]
 pub trait Storage: std::fmt::Debug + Send + Sync {
     fn currency(&self) -> Id;
     fn tag(&self) -> &str;
@@ -48,7 +44,6 @@ struct Tape {
 enum Backing {
     Full(Table<Applied>),
     Tape(Tape),
-    #[cfg(not(target_os = "zkvm"))]
     Stored(Shared<dyn Storage>),
 }
 #[derive(Clone, Debug)]
@@ -60,14 +55,12 @@ impl PartialEq for AppliedIndex {
         match (&self.backing, &other.backing) {
             (Backing::Full(a), Backing::Full(b)) => a == b,
             (Backing::Tape(a), Backing::Tape(b)) => a == b,
-            #[cfg(not(target_os = "zkvm"))]
             (Backing::Stored(a), Backing::Stored(b)) => {
                 a.currency() == b.currency()
                     && a.tag() == b.tag()
                     && a.root() == b.root()
                     && a.count() == b.count()
             }
-            #[cfg(not(target_os = "zkvm"))]
             (Backing::Stored(a), Backing::Full(b)) | (Backing::Full(b), Backing::Stored(a)) => {
                 u64::try_from(b.len()).ok() == Some(a.count())
                     && b.commitment(a.currency(), a.tag()).ok() == Some(a.root())
@@ -78,7 +71,6 @@ impl PartialEq for AppliedIndex {
 }
 impl Eq for AppliedIndex {}
 impl AppliedIndex {
-    #[cfg(not(target_os = "zkvm"))]
     pub fn on_empty_storage(self, storage: Shared<dyn Storage>) -> Result<Self> {
         ensure!(
             self.is_complete()
@@ -92,7 +84,6 @@ impl AppliedIndex {
             backing: Backing::Stored(storage),
         })
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn seal_storage(&mut self) -> Result<()> {
         if let Backing::Stored(s) = &mut self.backing {
             let next = s.seal()?;
@@ -100,14 +91,12 @@ impl AppliedIndex {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn storage_snapshot(&self) -> Result<Option<Vec<u8>>> {
         match &self.backing {
             Backing::Stored(s) => Ok(Some(s.snapshot()?)),
             _ => Ok(None),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn historical_storage(&self, bytes: &[u8]) -> Result<Self> {
         match &self.backing {
             Backing::Stored(s) => Ok(Self {
@@ -116,7 +105,6 @@ impl AppliedIndex {
             _ => bail!("applied storage owner unavailable"),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn empty_storage(&self) -> Result<Self> {
         match &self.backing {
             Backing::Stored(s) => Self::new(s.currency(), s.tag()).on_empty_storage(s.empty()),
@@ -153,7 +141,6 @@ impl AppliedIndex {
         match &self.backing {
             Backing::Full(t) => t.is_empty(),
             Backing::Tape(t) => t.count == 0,
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(t) => t.count() == 0,
         }
     }
@@ -163,7 +150,6 @@ impl AppliedIndex {
     pub fn commitment(&self, c: Id, tag: &str) -> Result<Id> {
         match &self.backing {
             Backing::Full(t) => t.commitment(c, tag),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(t) => {
                 ensure!(
                     t.currency() == c && t.tag() == tag,
@@ -180,7 +166,6 @@ impl AppliedIndex {
     pub fn entries(&self) -> Result<Vec<Entry>> {
         match &self.backing {
             Backing::Full(t) => Ok(t.entries()),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(t) => t
                 .records()
                 .map(|v| {
@@ -197,7 +182,6 @@ impl AppliedIndex {
     pub fn witness(&self, key: Id) -> Result<Membership> {
         match &self.backing {
             Backing::Full(t) => t.witness(key),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(t) => t.access(key)?.member.context("missing stored applied key"),
             _ => bail!("partial applied index cannot issue arbitrary membership"),
         }
@@ -205,7 +189,6 @@ impl AppliedIndex {
     pub fn get(&self, id: Id) -> Result<Option<Applied>> {
         match &self.backing {
             Backing::Full(t) => Ok(t.get(id).cloned()),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(t) => t.get(id),
             Backing::Tape(t) => {
                 let step = t.steps.get(t.cursor).context("missing applied access")?;
@@ -245,7 +228,6 @@ impl AppliedIndex {
     pub fn insert(&mut self, value: Applied) -> Result<()> {
         match &mut self.backing {
             Backing::Full(t) => t.insert(value),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(t) => {
                 let next = t.insert(value)?;
                 *t = next;
@@ -294,7 +276,6 @@ impl AppliedIndex {
                     absence,
                 })
             }
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(t) => t.access(id),
             _ => bail!("complete applied index required to build access"),
         }
@@ -303,7 +284,6 @@ impl AppliedIndex {
         ensure!(self.is_complete(), "complete applied index required");
         let count = match &self.backing {
             Backing::Full(t) => u64::try_from(t.len())?,
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(t) => t.count(),
             _ => unreachable!(),
         };
@@ -319,7 +299,6 @@ impl Serialize for AppliedIndex {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         match &self.backing {
             Backing::Full(t) => t.serialize(s),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(t) => {
                 use serde::ser::SerializeSeq;
                 let mut seq = s.serialize_seq(Some(
@@ -344,7 +323,6 @@ impl<C> Encode<C> for AppliedIndex {
     ) -> std::result::Result<(), minicbor::encode::Error<W::Error>> {
         match &self.backing {
             Backing::Full(t) => t.encode(e, c),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(t) => {
                 e.array(t.count())?;
                 for value in t.records() {

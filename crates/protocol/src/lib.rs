@@ -4,14 +4,15 @@ pub mod consensus;
 pub mod crypto;
 pub mod merkle;
 pub mod model;
+pub mod pq;
 pub mod proof;
-#[cfg(not(target_os = "zkvm"))]
 pub mod replay;
+pub mod settle;
 pub mod state;
 pub mod work;
 
-pub const PROTOCOL: &str = "RLD-PAYMENT-CTRL-2";
-pub const ENCODING: &str = "RLD-CBOR-2";
+pub const PROTOCOL: &str = "RLD-PAYMENT-CTRL-5";
+pub const ENCODING: &str = "RLD-CBOR-5";
 pub const PAPER_SHA256: &str = "30ad8bfeca1a5da98ebd92f5f1acda56348f6d9686508d3da6180c873d4487e8";
 pub const ATOMS: u128 = 1_000_000_000_000_000_000_000_000;
 pub const ROOTS: u32 = 4096;

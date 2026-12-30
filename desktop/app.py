@@ -12,7 +12,7 @@ import tkinter as tk
 from tkinter import font, messagebox, ttk
 
 from client import (Bundle, CLI_NAME, MAX_THREADS, MissingProfile, Unavailable, Wallet,
-                    local_wallets, mine, mint_output, passphrase, profile_dir, require, run_cli, wipe)
+                    local_wallets, mine, mint_output, passphrase, profile_dir, require, run_cli, v5_profile, wipe)
 
 INK, MUTED, CANVAS, CARD = '#182543', '#51637d', '#edf2f7', '#ffffff'
 NAVY, ICE, MINT, ACCENT, RUST = '#122648', '#bbd2eb', '#72ebcf', '#006957', '#a33422'
@@ -107,7 +107,7 @@ class Desktop:
         brand = tk.Frame(body, bg=CANVAS)
         brand.pack(fill='x', pady=(0, 13))
         self.label(brand, 'Rldcoin   /   桌面挖矿', 18, bold=True).pack(side='left')
-        self.badge = self.label(brand, 'v4    ·    尚未验证网络', 13, ACCENT, True)
+        self.badge = self.label(brand, 'V5    ·    尚未验证研究域', 13, ACCENT, True)
         self.badge.pack(side='right')
         banner = tk.Frame(body, bg=NAVY, padx=24)
         banner.pack(fill='x')
@@ -269,7 +269,7 @@ class Desktop:
                                not self.refreshing and (self.public or not running) else 'disabled')
 
     def explain(self):
-        public = f'\n\n本钱包公钥\n{self.public}' if self.public else ''
+        public = f'\n\n本钱包 ML-DSA-65 公钥标识\n{self.public}' if self.public else ''
         messagebox.showinfo('备份本地钱包',
             '停止挖矿后，将 miner.wallet 与 latest.head 分别备份到安全的离线位置。'
             '请保留与钱包匹配的最新 head 文件，妥善保存密码。不要把文件或密码发给别人。'
@@ -368,6 +368,10 @@ class Desktop:
                 self.badge.configure(text='离线预览' if isinstance(result, MissingProfile) else '配置未通过')
                 self.render('blocked' if isinstance(result, MissingProfile) else 'setup_error', str(result))
                 return
+            if result[0].network != 'research':
+                self.badge.configure(text='配置未通过')
+                self.render('setup_error', '桌面客户端仅支持 V5 研究网络。')
+                return
             try:
                 self.accounts = local_wallets(result[1])
             except (OSError, Unavailable):
@@ -377,12 +381,9 @@ class Desktop:
             self.bundle, self.wallet, self.has_wallet = result
             self.account.configure(values=list(self.accounts))
             self.account.set('默认钱包')
-            live = self.bundle.network == 'monetary'
-            tag = '主网' if live else '测试网络'
-            self.badge.configure(text='v4 主网    ·    创世已核验' if live else 'v4 测试版    ·    无货币价值')
-            self.network.configure(text=f'{tag}    /    {self.bundle.node[:40]}')
-            self.notice.configure(text='每次有效挖矿获链上确认后发放 1 RLD。入队未到账，挖矿会增加电耗和发热。'
-                                       if live else '仅供测试。测试币不转入主网。挖矿会增加电耗和发热。')
+            self.badge.configure(text='V5 研究版    ·    无货币价值')
+            self.network.configure(text=f'测试网络    /    {self.bundle.node[:40]}')
+            self.notice.configure(text='仅供测试。测试币不转入主网。挖矿会增加电耗和发热。')
             self.render('ready' if self.has_wallet else 'new',
                         '已核对本地配置，尚未连接节点。' if self.has_wallet else
                         '请设置独立的长密码。创建钱包不会自动开始挖矿。')
@@ -491,6 +492,7 @@ def smoke_check():
     root, sealed = packaged()
     cli = root / CLI_NAME
     require(cli.is_file())
+    v5_profile((str(cli),))
     require(b'--stop-on-stdin-eof' in run_cli([str(cli), 'mine', '--help']))
     if len(sealed) > 1:
         Bundle.inspect(root, sealed).check()

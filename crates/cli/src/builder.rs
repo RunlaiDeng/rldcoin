@@ -636,16 +636,14 @@ mod tests {
         permanent::Permanent, table::Table, utxo::Outputs,
     };
 
+    include!("v5_tests.rs");
     fn draft_fixture() -> (State, Owner, Request) {
-        // A compact, zero-value offline state fixture. Only an RFC public key
-        // is used, with no signing key, proof, node, or broadcast.
-        let public =
-            Id::parse("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a").unwrap();
+        let public = rld_protocol::pq::public(&[7; 32]);
         let owner = Owner {
             threshold: 1,
             keys: vec![public],
         };
-        let currency = Id([31; 32]);
+        let currency = fixture_currency().id();
         let domain = Id([32; 32]);
         let configuration = Configuration {
             currency,
@@ -660,7 +658,7 @@ mod tests {
             }],
             initial_anchor: Id([35; 32]),
             succession: Id::digest(b"RLD-HANDOFF-1"),
-            signature_profile: Id::digest(b"RLD-ED25519-HEIGHT-POOL-PBFT-SUMMARY-2"),
+            signature_profile: Id::digest(b"RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1"),
             custody_profile: Id([36; 32]),
             limits: Limits::default(),
             fee_policy: FeePolicy {

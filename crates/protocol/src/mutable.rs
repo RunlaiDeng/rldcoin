@@ -5,14 +5,11 @@ use crate::{
     merkle::{Entry, Membership},
     table::{Key, Record, Table},
 };
-#[cfg(not(target_os = "zkvm"))]
 use anyhow::Context;
 use anyhow::{Result, ensure};
 use minicbor::{Encode, Encoder, encode::Write};
 use serde::{Serialize, Serializer};
-#[cfg(not(target_os = "zkvm"))]
 use std::sync::Arc;
-#[cfg(not(target_os = "zkvm"))]
 pub trait Storage<T: Record>: std::fmt::Debug + Send + Sync {
     fn currency(&self) -> Id;
     fn tag(&self) -> &str;
@@ -29,7 +26,6 @@ pub trait Storage<T: Record>: std::fmt::Debug + Send + Sync {
     fn empty(&self) -> Arc<dyn Storage<T>>;
 }
 use crate::permanent::access;
-#[cfg(not(target_os = "zkvm"))]
 mod capture;
 pub struct Mutable<T: Record> {
     backing: Backing<T>,
@@ -37,7 +33,6 @@ pub struct Mutable<T: Record> {
 enum Backing<T: Record> {
     Tape(access::Tape<T>),
     Full(Table<T>),
-    #[cfg(not(target_os = "zkvm"))]
     Stored(Arc<dyn Storage<T>>),
 }
 impl<T: Record> Clone for Mutable<T> {
@@ -46,7 +41,6 @@ impl<T: Record> Clone for Mutable<T> {
             backing: match &self.backing {
                 Backing::Full(t) => Backing::Full(t.clone()),
                 Backing::Tape(t) => Backing::Tape(t.clone()),
-                #[cfg(not(target_os = "zkvm"))]
                 Backing::Stored(s) => Backing::Stored(s.clone()),
             },
         }
@@ -65,14 +59,12 @@ impl<T: Record + 'static> PartialEq for Mutable<T> {
             (Backing::Full(a), Backing::Full(b)) => a == b,
             (Backing::Tape(a), Backing::Tape(b)) => a.same(b),
             (Backing::Tape(_), _) | (_, Backing::Tape(_)) => false,
-            #[cfg(not(target_os = "zkvm"))]
             (Backing::Stored(a), Backing::Stored(b)) => {
                 a.currency() == b.currency()
                     && a.tag() == b.tag()
                     && a.root() == b.root()
                     && a.count() == b.count()
             }
-            #[cfg(not(target_os = "zkvm"))]
             (Backing::Stored(a), Backing::Full(b)) | (Backing::Full(b), Backing::Stored(a)) => {
                 u64::try_from(b.len()).ok() == Some(a.count())
                     && b.commitment(a.currency(), a.tag()).ok() == Some(a.root())
@@ -114,7 +106,6 @@ impl<T: Record + 'static> Mutable<T> {
         match &self.backing {
             Backing::Full(t) => t.len() as u64,
             Backing::Tape(t) => t.count(),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.count(),
         }
     }
@@ -128,7 +119,6 @@ impl<T: Record + 'static> Mutable<T> {
                 ensure!(t.matches(c, tag), "mutable access context");
                 Ok(t.root())
             }
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => {
                 ensure!(
                     s.currency() == c && s.tag() == tag,
@@ -142,7 +132,6 @@ impl<T: Record + 'static> Mutable<T> {
         match &self.backing {
             Backing::Full(t) => Ok(t.get(id).cloned()),
             Backing::Tape(t) => t.get(id),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.get(id),
         }
     }
@@ -159,7 +148,6 @@ impl<T: Record + 'static> Mutable<T> {
                 );
                 t.insert(value)
             }
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => {
                 let next = s.insert(value)?;
                 *s = next;
@@ -177,7 +165,6 @@ impl<T: Record + 'static> Mutable<T> {
                 );
                 t.replace(value)
             }
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => {
                 let next = s.replace(value)?;
                 *s = next;
@@ -191,7 +178,6 @@ impl<T: Record + 'static> Mutable<T> {
             Backing::Tape(_) => Box::new(std::iter::once(Err(anyhow::anyhow!(
                 "partial mutable map cannot export complete records"
             )))),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.records(),
         }
     }
@@ -204,11 +190,9 @@ impl<T: Record + 'static> Mutable<T> {
             Backing::Tape(_) => {
                 anyhow::bail!("partial mutable map cannot issue arbitrary membership")
             }
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.access(key)?.0.context("mutable key absent"),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn access(&self, key: Id) -> Result<(Option<Membership>, Option<crate::merkle::Absence>)> {
         match &self.backing {
             Backing::Full(t) => t.query(key),
@@ -216,7 +200,6 @@ impl<T: Record + 'static> Mutable<T> {
             Backing::Stored(s) => s.access(key),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn on_empty_storage(self, s: Arc<dyn Storage<T>>) -> Result<Self> {
         ensure!(
             self.is_complete()
@@ -230,7 +213,6 @@ impl<T: Record + 'static> Mutable<T> {
             backing: Backing::Stored(s),
         })
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn seal(&mut self) -> Result<()> {
         if let Backing::Stored(s) = &mut self.backing {
             let n = s.seal()?;
@@ -238,14 +220,12 @@ impl<T: Record + 'static> Mutable<T> {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn snapshot(&self) -> Result<Vec<u8>> {
         match &self.backing {
             Backing::Stored(s) => s.snapshot(),
             _ => anyhow::bail!("mutable storage unavailable"),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn historical(&self, b: &[u8]) -> Result<Self> {
         match &self.backing {
             Backing::Stored(s) => Ok(Self {
@@ -254,7 +234,6 @@ impl<T: Record + 'static> Mutable<T> {
             _ => anyhow::bail!("mutable storage unavailable"),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn empty_storage(&self) -> Result<Self> {
         match &self.backing {
             Backing::Stored(s) => Self::new(s.currency(), s.tag()).on_empty_storage(s.empty()),

@@ -1,0 +1,180 @@
+{
+  "format": "RLD-EXECUTABLE-PROFILE-2",
+  "guest_artifacts": {
+    "controller": {
+      "program_bytes": 1252976,
+      "program_sha256": "87887c44939377fe0ba5f3fdf0a73c411de9833a762c166e265fb6321c556ad7",
+      "user_bytes": 1220552,
+      "user_sha256": "c32118ecbb1d0d36c5e267385af1727f66243fe58c60659dfa60669f64af2f34"
+    },
+    "kernel_sha256": "7ffd942e4e8babd771094f549ad080cfea8ecb2c05c986e275c011f41979d921",
+    "native": {
+      "program_bytes": 3439924,
+      "program_sha256": "22ff59f91f23e72dffe6a85b281568861d935445952ff5c52a397a9b75782973",
+      "user_bytes": 3407500,
+      "user_sha256": "311c45dbdc23713ed9f0a7977109537472dd43b0ffdfd48e97d068ef0b1262b6"
+    }
+  },
+  "proof_profile": {
+    "backend": "risc0-zkvm-3.2.0-succinct",
+    "control_root": "361e9e5b78c94f38bce5bb51b4c8c0464ade2e6b1a57500bb857a33443d0d775",
+    "controller_image": "914e00caaabf9d7acc9ba91c9eb88748c3e84d9360eca0173a12fafa9981a936",
+    "native_image": "e549f692fa4be5a60fbb7d201de2d1f33a4054c725ee9b7ae7f8a1fee981e0de",
+    "verifier_parameters": "d6f799c1857ba2e9471f6eaae59ddea2e2763c2cc9489429ae4ef10b073dd5c2"
+  },
+  "source_digest": "d13cff026de8f0c64991df83dbc4c095f5d7631c65fd8e80ffef2fe2ddd352ce",
+  "source_files": [
+    {
+      "path": "Cargo.lock",
+      "sha256": "d80554baca40719bd1e43f54964127005eaf2e3712716efd0beaaef3b6644122"
+    },
+    {
+      "path": "Cargo.toml",
+      "sha256": "d97c5459a9825ab4c7f10f8019b2158f057b641c1647963d1765ed0112f6d72b"
+    },
+    {
+      "path": "crates/protocol/Cargo.toml",
+      "sha256": "d5c0d4c8c685d885f2c92ecbd01ec95f32a633b0e2b5e071fabff33bd6716875"
+    },
+    {
+      "path": "crates/protocol/src/applied.rs",
+      "sha256": "65600750a4c3ef48310389118ff96345c8b309248d1b693b8f0f277bb0624037"
+    },
+    {
+      "path": "crates/protocol/src/codec.rs",
+      "sha256": "517730f1a3f1623bcbfa34bbad2896ba30e1e3997c6056bf76247801bcbbf205"
+    },
+    {
+      "path": "crates/protocol/src/consensus.rs",
+      "sha256": "d9d84adaead16444ffbaacdf1249910046cae089598304e46db6e2a47deac4ae"
+    },
+    {
+      "path": "crates/protocol/src/crypto.rs",
+      "sha256": "2103e78f200f21a1441ddaeeaa82c671715896774c03c775b8f287337136e99b"
+    },
+    {
+      "path": "crates/protocol/src/incidents.rs",
+      "sha256": "1a51ab2399b5abd3737616312ebf66cb012c11ebd426d83c40e4be296759e5ca"
+    },
+    {
+      "path": "crates/protocol/src/lib.rs",
+      "sha256": "dfb90366abe6e59f22f1ec72fbb43984af17ce9d3b0b49ad60c8f9abbdc1675a"
+    },
+    {
+      "path": "crates/protocol/src/merkle.rs",
+      "sha256": "d4a3917e2167885f9455a33c4b5deea98e8b475ce9c1a1a2193bc7c1d19d02ab"
+    },
+    {
+      "path": "crates/protocol/src/merkle/insertion.rs",
+      "sha256": "198e44eafc9e7899d132023d67470382b789343425cb265cea03f1ac03473abf"
+    },
+    {
+      "path": "crates/protocol/src/mints.rs",
+      "sha256": "e09ffcc68e8ec74e80470b618670ff54913657ca790048e012c729f8cfdfa758"
+    },
+    {
+      "path": "crates/protocol/src/mints/capture.rs",
+      "sha256": "aeb7377b2c3d8bbc3b9be23208599b3cf23f56c8f3ee70ef810067da78d3546c"
+    },
+    {
+      "path": "crates/protocol/src/mints/index.rs",
+      "sha256": "6975814f2bc5bb4aff3b3b964f684363b2707bf464ebc0d2de0216d3a4591c5e"
+    },
+    {
+      "path": "crates/protocol/src/model.rs",
+      "sha256": "19dff06c3f7452a5a519b4d06f9b583dda61c9d05822386d32a441fec6112004"
+    },
+    {
+      "path": "crates/protocol/src/mutable.rs",
+      "sha256": "b06853fe5f9612eab00078cac4faf6978d05889623fdaa1fc22c57a26b96f8ea"
+    },
+    {
+      "path": "crates/protocol/src/mutable/capture.rs",
+      "sha256": "e1e6e5dd9cd4a2d85816fee624701c16319b1a24e1ea6c76d102d66dc2b6897b"
+    },
+    {
+      "path": "crates/protocol/src/permanent.rs",
+      "sha256": "c57372a23c1ddead44912df2b09808877567b80de7693457a21386771f0d7de1"
+    },
+    {
+      "path": "crates/protocol/src/permanent/access.rs",
+      "sha256": "016bcdc4c215e140dbf2901740c939af566313f82591051ffe6c4ac34f067c24"
+    },
+    {
+      "path": "crates/protocol/src/permanent/capture.rs",
+      "sha256": "b0dceacbbc68a10b6a66da0e8f68a44991254ca4aa8acfd27da445f5cc65cc73"
+    },
+    {
+      "path": "crates/protocol/src/proof.rs",
+      "sha256": "42cb1981a93a9df0546315318a254b5d99810d53fc5f161d93567515f66701ea"
+    },
+    {
+      "path": "crates/protocol/src/replay.rs",
+      "sha256": "7d835cb6ed3290a993b8e465001328aca213986eca73c91b48d580d829552010"
+    },
+    {
+      "path": "crates/protocol/src/state.rs",
+      "sha256": "5fbe8b1e090cadafc592412a21b9fefa1ffca1d3fc85bdba100f811139e10898"
+    },
+    {
+      "path": "crates/protocol/src/state/wire.rs",
+      "sha256": "b45a0e129312bc924277e44309bb78474f205cf006fc9fa24ee56c4c7b55972f"
+    },
+    {
+      "path": "crates/protocol/src/table.rs",
+      "sha256": "96664bedc96f7506e710037f04927afa7f8ca679aa0be5b63c68dcf800634997"
+    },
+    {
+      "path": "crates/protocol/src/utxo.rs",
+      "sha256": "059685924782f128890d6556da8130f2d26792f91f8ad57588d24d2507ad95f1"
+    },
+    {
+      "path": "crates/protocol/src/utxo/capture.rs",
+      "sha256": "fc0597b7c559d68a594d2c791cd27c9f8e74faa8c8bebedbd457357f85f1f984"
+    },
+    {
+      "path": "crates/protocol/src/work.rs",
+      "sha256": "0e082630a956e4aed7d5478febf800c3d11da7a69128ea3f0512207ce65764cf"
+    },
+    {
+      "path": "methods/Cargo.toml",
+      "sha256": "460cd106dc09c418b07532c54de2694e73c46e1b70c09688faf02e02346ba4d4"
+    },
+    {
+      "path": "methods/binding.rs",
+      "sha256": "8193c0be967fc00f8471ece277f7b9d59dd1e026529067c9853fccf0e8994b55"
+    },
+    {
+      "path": "methods/build.rs",
+      "sha256": "dd53ad2fd58267b10790e646d5bf661da4b0379271cb9a8d929c8a27461c37cf"
+    },
+    {
+      "path": "methods/guest/Cargo.lock",
+      "sha256": "35e1418a1e380ccdfd3813fa7e47caed9cfb0c75596e3195de16a58badc20246"
+    },
+    {
+      "path": "methods/guest/Cargo.toml",
+      "sha256": "8d4c2b30b8f15d47a968f8a45b9576038cb2654071eb752c0a3b499c408869d9"
+    },
+    {
+      "path": "methods/guest/src/bin/controller.rs",
+      "sha256": "2d01bceb0fda64f6d2e0633e80cc66b0c8196fdf442b1caf0f4ff1fc57e4801d"
+    },
+    {
+      "path": "methods/guest/src/bin/native.rs",
+      "sha256": "b4bf420a4701ad663bc753321a0ff2de7745ac2f7a082fbf4266fa0837f4c3f4"
+    },
+    {
+      "path": "methods/guest_build.py",
+      "sha256": "8f5d323d44580ff71d276d6dbf1ad713a539f778c1fad4204e413a7b52090a4f"
+    },
+    {
+      "path": "methods/src/lib.rs",
+      "sha256": "05f19a6101859f337aee4fa2dc172d2a0c5b398b9f93464ff60b4a1dc28d96eb"
+    },
+    {
+      "path": "rust-toolchain.toml",
+      "sha256": "07487db9d6b45de2f308f9fb578c9c46041381c3ee44ef782eca64150a394772"
+    }
+  ]
+}

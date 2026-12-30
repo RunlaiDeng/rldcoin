@@ -15,7 +15,6 @@ from pathlib import Path
 import re
 import selectors
 import signal
-import ssl
 import subprocess
 import sys
 import tempfile
@@ -24,6 +23,7 @@ import time
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import network
+from network import endpoints
 from genesis import (ATOMS, ROOT, Failure, Lab, digest, identifier, key_args, load,
                      private_file, require, save)
 
@@ -45,7 +45,7 @@ class Pending(Exception):
 def output_id(currency, operation, index=0):
     # codec::tagged("RLD-OUTPUT-ID", currency, &(operation, index: u32)).
     require(type(index) is int and 0 <= index <= 3, 'Unexpected output index')
-    body = (b'\x85\x6dRLD-OUTPUT-ID\x72RLD-PAYMENT-CTRL-2\x58\x20'
+    body = (b'\x85\x6dRLD-OUTPUT-ID\x72RLD-PAYMENT-CTRL-5\x58\x20'
             + bytes.fromhex(identifier(currency)) + b'\x58\x20'
             + bytes.fromhex(identifier(operation)) + bytes([index]))
     return hashlib.sha256(body).hexdigest()
@@ -138,36 +138,8 @@ def check_balance(row, plan, height, party, cover, *, checkpoint, initial_anchor
     return total
 
 
-def endpoints(work, bindings, record):
-    require(record['network'] == 'research' and all(record[k] == v for k, v in bindings.items()),
-            'Active network differs from the admitted domain')
-    api, ports, pins, used = {}, {}, set(), set()
-    require(record['replicas'] == ['replica-2', 'replica-3', 'replica-4']
-            and re.fullmatch('session-[a-z0-9_-]+', record['session']), 'Need four local validators')
-    folder = network.check_folder(work / record['session'])
-    for role in (*ROLES, *record['replicas']):
-        entry = record[role]
-        node = entry['node']
-        match = re.fullmatch(r'https://127\.0\.0\.1:([1-9][0-9]{0,4})', node)
-        require(match, 'Only explicit IPv4 loopback HTTPS endpoints are accepted')
-        if role in ROLES:
-            ports[role] = entry['read_port']
-        for port in [int(match[1])] + ([ports[role]] if role in ROLES else []):
-            require(type(port) is int and 1024 <= port <= 65535 and port not in used, 'Invalid port')
-            used.add(port)
-        cert = Path(entry['tls_certificate'])
-        require(cert == folder / (role + '.pem'),
-                'Certificate outside the private workspace')
-        der = ssl.PEM_cert_to_DER_cert(private_file(cert).read_text('ascii'))
-        pin = identifier(entry['tls_pin'])
-        require(pin not in pins and hashlib.sha256(der).hexdigest() == pin, 'TLS pin mismatch')
-        pins.add(pin)
-        api[role] = ['--node', node, '--tls-pin', pin, '--tls-certificate', str(cert)]
-    return api, ports
-
-
 def admission(lab):
-    record = lab.resume(proving=True)
+    record = lab.resume()
     init = load(lab.work / 'initialized.json')
     require(init['status'] == 'INITIALIZED' and init['height'] == 0 and init['issued_RLD'] == '0'
             and record['network'] == init['network'] == 'research'
@@ -340,10 +312,10 @@ class Trial:
         bindings = admission(lab)
         check_commands(lab, self.verifier)
         self.info = load(lab.work / 'endpoints.json')
-        require(self.info.get('full_replay', False) is lab.full_replay,
+        require(self.info.get('full_replay') is True and lab.full_replay is True,
                 'Network execution profile differs from admitted profile')
         require(self.info['source_digest'] == lab.pin['source_digest'], 'Unexpected source digest')
-        self.api, self.ports = endpoints(lab.work, bindings, self.info)
+        self.api, _ = endpoints(lab.work, bindings, self.info)
         cfg = load(lab.work / 'config.json')
         self.policy = cfg['fee_policy']
         self.initial_anchor = identifier(cfg['initial_anchor'])
@@ -433,11 +405,8 @@ class Trial:
 
         # Each replay client must load its own inventory. Overlap the two
         # independent reads while keeping one client at a time per service.
-        if self.lab.full_replay:
-            with ThreadPoolExecutor(max_workers=len(ROLES)) as pool:
-                primary, observer = pool.map(verify_role, ROLES)
-        else:
-            primary, observer = map(verify_role, ROLES)
+        with ThreadPoolExecutor(max_workers=len(ROLES)) as pool:
+            primary, observer = pool.map(verify_role, ROLES)
         require(primary == observer, 'Certified balances or covers differ between nodes')
         self.state['cover'], amounts = primary
         return amounts
@@ -477,8 +446,7 @@ class Trial:
         require(load(plan) == self.plan, 'Independent plan changed')
         capture = self.folder / ('capture-' + os.urandom(8).hex())
         run_tool(self.lab, sys.executable, '-I', '-B', CAPTURE, '--plan', plan,
-                 '--validator-port', str(self.ports['validator']),
-                 '--observer-port', str(self.ports['observer']), '--output', capture)
+                 '--work', self.lab.work, '--output', capture)
         result = json.loads(run_tool(self.lab, self.verifier, '--plan', plan, '--capture', capture))
         verify_result(result, self.plan, self.checkpoints)
         save(capture / 'verified.json', result)

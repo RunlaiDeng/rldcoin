@@ -41,9 +41,9 @@ class WorkerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "binary changed"):
             worker.binding(Path(__file__), CONFIG, {})
 
-    @unittest.skipUnless(os.getenv("RLD_TEST_BIN_DIR"), "set RLD_TEST_BIN_DIR for real worker smoke")
+    @unittest.skipUnless(os.getenv("RLD_V4_TEST_BIN_DIR"), "set RLD_V4_TEST_BIN_DIR for real worker smoke")
     def test_pinned_worker_with_node(self):
-        binaries = Path(os.environ["RLD_TEST_BIN_DIR"]).resolve()
+        binaries = Path(os.environ["RLD_V4_TEST_BIN_DIR"]).resolve()
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             env = dict(PATH=os.defpath, RLD_V5_WORKER_HOME=folder)

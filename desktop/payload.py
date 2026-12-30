@@ -4,13 +4,11 @@ from __future__ import annotations
 import shutil
 from zipfile import ZipFile
 
-from client import (CLI_NAME, MAINNET_FILES, PINNED_RESEARCH_FILES, PROFILE_FILES,
-                    REPLAY_FILES, require, sha256)
+from client import CLI_NAME, PROFILE_FILES, require, sha256
 
 
 def check_inventory(names):
-    require(names in ({CLI_NAME}, {CLI_NAME} | PROFILE_FILES, {CLI_NAME} | PINNED_RESEARCH_FILES,
-                      {CLI_NAME} | MAINNET_FILES, {CLI_NAME} | REPLAY_FILES))
+    require(names in ({CLI_NAME}, {CLI_NAME} | PROFILE_FILES))
 
 
 def pack_payload(root, destination):

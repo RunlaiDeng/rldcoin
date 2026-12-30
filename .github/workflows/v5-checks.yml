@@ -28,7 +28,6 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tools/v5 -v
           python3 -B -m unittest discover -s tools/v5/zk -v
-          python3 -I -B tools/v5/runtime/succinct.py "$RUNNER_TEMP/candidate"
-          python3 -I -B tools/v5/runtime/external.py "$RUNNER_TEMP/candidate"
-          python3 -I -B tools/v5/runtime/succinct.py "$RUNNER_TEMP/candidate" --audit-lock
+          python3 -I -B tools/pin-executable-profile.py
+          python3 -I -B tools/v5/candidate/test_export.py -v
           git diff --exit-code

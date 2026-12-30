@@ -1,4 +1,4 @@
-name: Measure candidate execution profile
+name: Archive only - reproduce the V4 execution profile
 on:
   push:
     branches: ['verify/reproducible-*']
@@ -10,6 +10,9 @@ on:
         default: false
 permissions:
   contents: read
+defaults:
+  run:
+    working-directory: legacy/v4
 jobs:
   candidate:
     runs-on: ubuntu-latest

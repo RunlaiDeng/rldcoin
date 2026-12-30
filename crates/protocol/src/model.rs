@@ -135,14 +135,7 @@ impl Currency {
     }
     /// A separate currency ID for bounded local research ledgers only.
     pub fn full_replay(&self) -> bool {
-        #[cfg(not(target_os = "zkvm"))]
-        {
-            self.network == "research" && self.proof.backend == crate::replay::BACKEND
-        }
-        #[cfg(target_os = "zkvm")]
-        {
-            false
-        }
+        self.network == "research" && self.proof.backend == crate::replay::BACKEND
     }
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -155,7 +148,7 @@ impl Currency {
         );
         ensure!(
             self.encoding == crate::ENCODING
-                && (self.proof.backend == "risc0-zkvm-3.2.0-succinct" || self.full_replay())
+                && self.full_replay()
                 && self.proof.native_image != Id::ZERO
                 && self.proof.controller_image != Id::ZERO
                 && self.proof.control_root != Id::ZERO
@@ -175,7 +168,7 @@ impl Currency {
             "bootstrap identities"
         );
         ensure!(
-            self.network == "research" || self.network == "monetary",
+            self.network == "research" && matches!(self.bootstrap_validators.len(), 1 | 4),
             "network purpose"
         );
         self.limits.validate()
@@ -247,7 +240,7 @@ impl Configuration {
             "validator roster"
         );
         ensure!(
-            self.signature_profile == Id::digest(b"RLD-ED25519-HEIGHT-POOL-PBFT-SUMMARY-2")
+            self.signature_profile == Id::digest(b"RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1")
                 && self.succession == Id::digest(b"RLD-HANDOFF-1"),
             "unsupported executable consensus/signature profile"
         );

@@ -5,9 +5,6 @@ use crate::{
     record,
 };
 use anyhow::{Context, Result, ensure};
-#[cfg(target_os = "zkvm")]
-use std::rc::Rc as Shared;
-#[cfg(not(target_os = "zkvm"))]
 use std::sync::Arc as Shared;
 
 pub const MAX_PATH: usize = 64;

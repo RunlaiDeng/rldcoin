@@ -6,7 +6,6 @@ use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
     aead::{Aead, Payload},
 };
-use ed25519_dalek::{Signer, SigningKey};
 use fs2::FileExt;
 use hkdf::Hkdf;
 use rand::{RngCore, rngs::OsRng};
@@ -75,16 +74,14 @@ fn random() -> Id {
     Id(b)
 }
 pub fn public(seed: &[u8]) -> Result<Id> {
-    let seed: &[u8; 32] = seed.try_into().map_err(|_| anyhow::anyhow!("seed size"))?;
-    Ok(Id(SigningKey::from_bytes(seed).verifying_key().to_bytes()))
+    Ok(rld_protocol::pq::public(seed.try_into()?))
 }
 fn sign(seed: &[u8], bytes: &[u8]) -> Result<Signature> {
-    let seed: &[u8; 32] = seed.try_into().map_err(|_| anyhow::anyhow!("seed size"))?;
-    let sk = SigningKey::from_bytes(seed);
-    Ok(Signature {
-        key: Id(sk.verifying_key().to_bytes()),
-        bytes: Blob(sk.sign(bytes).to_bytes().to_vec()),
-    })
+    let mut rnd = Zeroizing::new([0u8; 32]);
+    OsRng
+        .try_fill_bytes(&mut *rnd)
+        .map_err(|_| anyhow::anyhow!("signing randomness"))?;
+    rld_protocol::pq::sign(seed.try_into()?, bytes, *rnd)
 }
 fn native_key(binding: &Binding, seed: &[u8], index: u32) -> Result<Zeroizing<[u8; 32]>> {
     let salt = hash(
@@ -93,7 +90,7 @@ fn native_key(binding: &Binding, seed: &[u8], index: u32) -> Result<Zeroizing<[u
         &(binding.domain, binding.identity, binding.epoch),
     );
     let info = tagged(
-        "RLD-NATIVE-ED25519-SEED",
+        "RLD-NATIVE-MLDSA65-SEED",
         binding.currency,
         &(binding.domain, binding.identity, binding.epoch, index),
     );
@@ -147,7 +144,7 @@ fn encrypted(secret: &Secret, salt: Blob, key: &[u8; 32], generation: u64) -> Re
     let mut nonce = vec![0; 24];
     OsRng.fill_bytes(&mut nonce);
     let mut e = Envelope {
-        format: "RLD-CUSTODY-1".into(),
+        format: "RLD-V5-MLDSA65-CUSTODY-1".into(),
         binding: secret.binding.clone(),
         salt,
         nonce: Blob(nonce),
@@ -364,7 +361,7 @@ impl Vault {
             ensure!(Id::digest(&bytes) == new, "custody publication changed");
             let envelope: Envelope = decode(&bytes, MAX_VAULT)?;
             ensure!(
-                envelope.format == "RLD-CUSTODY-1"
+                envelope.format == "RLD-V5-MLDSA65-CUSTODY-1"
                     && envelope.nonce.0.len() == 24
                     && envelope.generation == generation,
                 "custody recovery envelope"
@@ -444,7 +441,7 @@ impl Vault {
         );
         let e: Envelope = decode(&bytes, MAX_VAULT)?;
         ensure!(
-            e.format == "RLD-CUSTODY-1" && e.nonce.0.len() == 24 && e.salt.0.len() == 32,
+            e.format == "RLD-V5-MLDSA65-CUSTODY-1" && e.nonce.0.len() == 24 && e.salt.0.len() == 32,
             "custody envelope"
         );
         let key = key(password, &e.salt.0)?;

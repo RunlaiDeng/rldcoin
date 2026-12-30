@@ -51,9 +51,7 @@ fn open_wallet(root: &Path, role: &str) -> Result<(Vault, Owner)> {
 
 fn final_recipient() -> Result<Owner> {
     // Only observe the final owner's UTXO; a third signing wallet is not needed.
-    Ok(owner(Id::parse(
-        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
-    )?))
+    Ok(owner(rld_protocol::pq::public(&[22; 32])))
 }
 
 fn execute(

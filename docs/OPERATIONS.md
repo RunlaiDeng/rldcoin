@@ -1,5 +1,7 @@
 # Operator and wallet workflow
 
+> Historical V4 reference. For the default V5 build, use the [current guide](operations/NATIVE_V5.zh-CN.md) and the [Linux lab](../tools/research-vm/README.zh-CN.md).
+
 No command in this guide was used to create keys or launch a network during the
 rebuild. The commands describe future operation of an explicitly approved fresh
 network. Read `rld <command> --help` for exact options. Files containing keys,

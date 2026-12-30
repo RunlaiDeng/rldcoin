@@ -22,7 +22,10 @@ import tempfile
 import time
 
 # Reuse the existing host/profile checks, resource monitor and receipt verifier.
-VM = Path(__file__).resolve().parents[1] / 'research-vm' / 'genesis.py'
+ROOT = Path(__file__).resolve().parents[2]
+# This meter measures the historical VM. Standalone exports contain their own VM.
+BASE = ROOT / 'legacy/v4' if (ROOT / 'legacy/v4').is_dir() else ROOT
+VM = BASE / 'tools/research-vm/genesis.py'
 spec = importlib.util.spec_from_file_location('rld_research_vm', VM)
 vm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vm)

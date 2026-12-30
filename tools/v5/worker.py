@@ -18,7 +18,9 @@ import subprocess
 import sys
 import time
 
-PIN = Path(__file__).resolve().parents[2] / "spec" / "EXECUTABLE_PROFILE.json"
+ROOT = Path(__file__).resolve().parents[2]
+BASE = ROOT / "legacy/v4" if (ROOT / "legacy/v4").is_dir() else ROOT
+PIN = BASE / "spec/EXECUTABLE_PROFILE.json"
 BACKEND = "risc0-zkvm-3.2.0-succinct"
 MIB = 1024 * 1024
 

@@ -17,9 +17,16 @@ import stage
 import longrun
 
 
-def run(root, binaries, validators, long_run=False, *, native=False):
+def run(root, binaries, validators, long_run=False, *, native=False, workspace=False):
     source = root / "source"
-    if native:
+    if workspace:
+        if native or long_run:
+            raise ValueError("choose the workspace or a historical experiment")
+        source = HERE.parents[2]
+        digest = subprocess.check_output([sys.executable, "-I", "-B", source / "tools/pin-executable-profile.py"],
+                                         text=True).strip()
+        long_run = True
+    elif native:
         sys.path.insert(0, str(HERE.parent))
         from native.stage import stage as native_stage
         digest = native_stage(source)
@@ -87,6 +94,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, help="directory containing an already built V5 rld")
     parser.add_argument("--validators", type=int, choices=[1, 4], default=4)
+    parser.add_argument("--workspace", action="store_true", help="test the checked-in native V5 build")
     parser.add_argument("--long-run", action="store_true")
     parser.add_argument("--native", action="store_true",
                         help="stage the isolated V5 segmented host without a VM")
@@ -96,4 +104,4 @@ if __name__ == "__main__":
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="rld-v5-") as folder:
         print(json.dumps(run(Path(folder), args.bin_dir.resolve() if args.bin_dir else None,
-                             args.validators, args.long_run, native=args.native), indent=2))
+                             args.validators, args.long_run, native=args.native, workspace=args.workspace), indent=2))

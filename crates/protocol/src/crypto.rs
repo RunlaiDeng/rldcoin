@@ -1,21 +1,9 @@
+pub use crate::pq::{validate_public_key, verify_signature};
 use crate::{
     codec::{Id, sorted_unique, tagged},
     model::*,
 };
 use anyhow::{Result, ensure};
-use ed25519_dalek::{Signature as EdSignature, VerifyingKey};
-
-pub fn validate_public_key(id: Id) -> Result<()> {
-    let key = VerifyingKey::from_bytes(&id.0)?;
-    ensure!(!key.is_weak(), "weak Ed25519 key");
-    Ok(())
-}
-pub fn verify_signature(signature: &Signature, message: &[u8]) -> Result<()> {
-    let key = VerifyingKey::from_bytes(&signature.key.0)?;
-    let sig = EdSignature::from_slice(&signature.bytes.0)?;
-    key.verify_strict(message, &sig)?;
-    Ok(())
-}
 pub fn authorize_use(policy: &Owner, all: &[Authorization], message: &[u8]) -> Result<()> {
     if is_public_policy(policy) {
         Ok(())

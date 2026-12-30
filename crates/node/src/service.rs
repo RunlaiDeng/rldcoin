@@ -1,11 +1,10 @@
 //! Public signed-operation API and bounded pinned-TLS neighbor exchanges.
 mod mining;
-mod proofs;
 mod state_indexer;
 use crate::{
     custody::Vault,
     runtime::{Committed, Node},
-    store::{private_create, read_bounded},
+    store::read_bounded,
     transport::{self, Acknowledgment, Challenge, Challenges, Exchange, Peer, Spool},
     work_pages::{self, WorkCursor},
 };
@@ -21,16 +20,13 @@ use axum::{
     routing::{get, post},
 };
 pub use mining::MiningUpstream;
-pub use proofs::check_prover_profile;
 use rld_protocol::{
-    codec::{Blob, Id, decode, encode},
+    codec::{Id, decode, encode},
     model::*,
-    proof,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
-    fs,
     io::Cursor,
     net::SocketAddr,
     path::{Path, PathBuf},
@@ -49,14 +45,6 @@ pub struct Config {
     pub mining_upstream: Option<MiningUpstream>,
     pub spool: PathBuf,
     pub spool_bytes: u64,
-    pub proof_executable: Option<PathBuf>,
-    pub proof_work: PathBuf,
-    #[serde(default = "proofs::default_bytes")]
-    pub proof_bytes: u64,
-    #[serde(default = "proofs::default_concurrency")]
-    pub proof_concurrency: u8,
-    #[serde(default = "proofs::default_timeout")]
-    pub proof_timeout_seconds: u64,
 }
 struct Shared {
     mining: Option<mining::Follower>,
@@ -606,6 +594,22 @@ fn certificates(path: &Path) -> Result<Vec<rustls::pki_types::CertificateDer<'st
     );
     Ok(certs)
 }
+fn hybrid_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::aws_lc_rs;
+    let mut provider = aws_lc_rs::default_provider();
+    provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+    let supported = provider.signature_verification_algorithms.mapping;
+    let index = supported
+        .iter()
+        .position(|entry| entry.0 == rustls::SignatureScheme::ML_DSA_65)
+        .expect("AWS-LC ML-DSA-65 verification required");
+    provider.signature_verification_algorithms = rustls::crypto::WebPkiSupportedAlgorithms {
+        all: supported[index].1,
+        mapping: &supported[index..=index],
+    };
+    provider
+}
+
 pub fn peer_client(peer: &Peer) -> Result<reqwest::Client> {
     let endpoint = reqwest::Url::parse(&peer.endpoint)?;
     ensure!(
@@ -625,7 +629,7 @@ pub fn peer_client(peer: &Peer) -> Result<reqwest::Client> {
     for c in certs {
         roots.add(c)?;
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(hybrid_provider());
     let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
         Arc::new(roots),
         provider.clone(),
@@ -642,6 +646,7 @@ pub fn peer_client(peer: &Peer) -> Result<reqwest::Client> {
     tls.resumption = rustls::client::Resumption::disabled();
     Ok(reqwest::Client::builder()
         .use_preconfigured_tls(tls)
+        .no_proxy()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3))
@@ -837,19 +842,6 @@ pub async fn serve(node: Node, transport: Vault, config: Config) -> Result<()> {
     for peer in &config.peers {
         clients.push((peer.clone(), peer_client(peer)?));
     }
-    ensure!(
-        (1..=3).contains(&config.proof_concurrency),
-        "proof concurrency must be 1..=3"
-    );
-    ensure!(
-        (1..=604800).contains(&config.proof_timeout_seconds),
-        "proof attempt timeout must be 1..=604800 seconds"
-    );
-    let proof_workspace = config
-        .proof_executable
-        .as_ref()
-        .map(|_| proofs::Workspace::open(&config.proof_work, config.proof_bytes, &node))
-        .transpose()?;
     let currency = node.core.state.currency;
     let spool = Spool::open(&config.spool, currency, config.spool_bytes, 4096)?;
     let shared = Arc::new(Mutex::new(Shared {
@@ -895,23 +887,6 @@ pub async fn serve(node: Node, transport: Vault, config: Config) -> Result<()> {
                 .0
                 .push(tokio::spawn(peer_worker(shared.clone(), peer, client)));
         }
-        let proof_task =
-            config
-                .proof_executable
-                .clone()
-                .zip(proof_workspace)
-                .map(|(exe, workspace)| {
-                    tokio::spawn(proofs::worker(
-                        shared.clone(),
-                        exe,
-                        workspace,
-                        config.proof_concurrency,
-                        Duration::from_secs(config.proof_timeout_seconds),
-                    ))
-                });
-        if let Some(task) = proof_task {
-            tasks.0.push(task);
-        }
         tasks
     })
     .await
@@ -929,36 +904,40 @@ async fn serve_with_workers(
         let certs = certificates(certificate)?;
         let key = rustls_pemfile::private_key(&mut Cursor::new(read_bounded(key, 1024 * 1024)?))?
             .context("TLS private key absent")?;
-        let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
+        return serve_tls(config.listen, certs, key, router, start_workers).await;
+    }
+    anyhow::bail!("V5 listeners require TLS 1.3 certificate and key")
+}
+
+async fn serve_tls(
+    listen: SocketAddr,
+    certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+    key: rustls::pki_types::PrivateKeyDer<'static>,
+    router: Router,
+    start_workers: impl FnOnce() -> ServiceTasks,
+) -> Result<()> {
+    let provider = Arc::new(hybrid_provider());
+    let signing = provider.key_provider.load_private_key(key.clone_key())?;
+    ensure!(
+        signing
+            .choose_scheme(&[rustls::SignatureScheme::ML_DSA_65])
+            .is_some(),
+        "V5 requires an ML-DSA-65 server identity"
+    );
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
-        let listener = tokio::net::TcpListener::bind(config.listen)
-            .await?
-            .into_std()?;
-        let _tasks = start_workers();
-        axum_server::from_tcp_rustls(
-            listener,
-            axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(tls)),
-        )
-        .serve(router.into_make_service())
-        .await
-        .map_err(anyhow::Error::from)
-    } else {
-        ensure!(
-            config.listen.ip().is_loopback()
-                && config.tls_certificate.is_none()
-                && config.tls_key.is_none(),
-            "external listeners require TLS 1.3 certificate and key"
-        );
-        let listener = tokio::net::TcpListener::bind(config.listen).await?;
-        let _tasks = start_workers();
-        axum::serve(listener, router)
-            .await
-            .map_err(anyhow::Error::from)
-    }
+    tls.send_tls13_tickets = 0;
+    let listener = tokio::net::TcpListener::bind(listen).await?.into_std()?;
+    let _tasks = start_workers();
+    axum_server::from_tcp_rustls(
+        listener,
+        axum_server::tls_rustls::RustlsConfig::from_config(Arc::new(tls)),
+    )
+    .serve(router.into_make_service())
+    .await
+    .map_err(anyhow::Error::from)
 }
 
 #[cfg(test)]
@@ -975,58 +954,105 @@ mod startup_tests {
             mining_upstream: None,
             spool: PathBuf::new(),
             spool_bytes: 0,
-            proof_executable: None,
-            proof_work: PathBuf::new(),
-            proof_bytes: 0,
-            proof_concurrency: 1,
-            proof_timeout_seconds: 1,
         }
     }
 
+    // Shared public loopback vector only. This zero seed has no ledger authority.
+    const PEM: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../cli/tests/support/loopback.crt"
+    );
+    fn test_key() -> rustls::pki_types::PrivateKeyDer<'static> {
+        let mut key = hex::decode("3034020100300b060960864801650304031204228020").unwrap();
+        key.extend_from_slice(&[0; 32]);
+        rustls::pki_types::PrivatePkcs8KeyDer::from(key).into()
+    }
+
+    #[test]
+    fn rejects_removed_worker_options_and_pins_the_pq_suite() {
+        let config = plain_config("127.0.0.1:0".parse().unwrap());
+        for name in [
+            "proof_executable",
+            "proof_work",
+            "proof_concurrency",
+            "proof_timeout_seconds",
+            "proof_bytes",
+        ] {
+            let mut input = serde_json::to_value(&config).unwrap();
+            input[name] = serde_json::Value::Null;
+            assert!(serde_json::from_value::<Config>(input).is_err());
+        }
+        let provider = hybrid_provider();
+        assert_eq!(provider.kx_groups.len(), 1);
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+        assert_eq!(
+            provider
+                .signature_verification_algorithms
+                .supported_schemes(),
+            [rustls::SignatureScheme::ML_DSA_65]
+        );
+    }
+
     #[tokio::test]
-    async fn busy_or_disallowed_listeners_never_start_node_workers() {
+    async fn busy_or_plain_listeners_never_start_node_workers() {
         let reserved = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
         let started = AtomicUsize::new(0);
-        let busy = plain_config(reserved.local_addr().unwrap());
-        let rejected = plain_config("0.0.0.0:0".parse().unwrap());
         let record_start = || {
             started.fetch_add(1, Ordering::Relaxed);
             ServiceTasks(vec![])
         };
-        let busy_error = serve_with_workers(&busy, Router::new(), record_start)
-            .await
-            .unwrap_err();
+        let busy = serve_tls(
+            reserved.local_addr().unwrap(),
+            certificates(Path::new(PEM)).unwrap(),
+            test_key(),
+            Router::new(),
+            record_start,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
-            busy_error
-                .downcast_ref::<std::io::Error>()
-                .map(|e| e.kind()),
+            busy.downcast_ref::<std::io::Error>().map(|e| e.kind()),
             Some(std::io::ErrorKind::AddrInUse)
         );
-        let rejected_error = serve_with_workers(&rejected, Router::new(), record_start)
+        for addr in ["127.0.0.1:0", "0.0.0.0:0"] {
+            let error = serve_with_workers(
+                &plain_config(addr.parse().unwrap()),
+                Router::new(),
+                record_start,
+            )
             .await
             .unwrap_err();
-        assert!(
-            rejected_error
-                .to_string()
-                .contains("external listeners require TLS")
-        );
+            assert!(error.to_string().contains("require TLS 1.3"));
+        }
         assert_eq!(started.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
-    async fn valid_loopback_binds_before_starting_workers_and_serves_http() {
+    async fn pinned_loopback_binds_before_starting_workers_and_serves_https() {
         let reserved = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
         let addr = reserved.local_addr().unwrap();
         drop(reserved);
         let (started, observing) = tokio::sync::oneshot::channel();
+        let certs = certificates(Path::new(PEM)).unwrap();
+        let mut peer = Peer {
+            identity: Id::ZERO,
+            domain: Id::ZERO,
+            endpoint: format!("https://{addr}"),
+            certificate_pem: PEM.to_owned(),
+            certificate_sha256: Id::ZERO,
+        };
+        assert!(peer_client(&peer).is_err());
+        peer.certificate_sha256 = Id::digest(certs[0].as_ref());
         let server = tokio::spawn(async move {
-            let config = plain_config(addr);
             let router = Router::new().route("/v1/status", get(|| async { "ready" }));
-            serve_with_workers(&config, router, || {
+            serve_tls(addr, certs, test_key(), router, || {
                 let second_bind = std::net::TcpListener::bind(addr).unwrap_err();
                 assert_eq!(second_bind.kind(), std::io::ErrorKind::AddrInUse);
                 started.send(()).unwrap();
@@ -1034,20 +1060,19 @@ mod startup_tests {
             })
             .await
         });
-        tokio::time::timeout(Duration::from_secs(3), observing)
+        tokio::time::timeout(Duration::from_secs(5), observing)
             .await
-            .expect("listener startup deadline")
-            .expect("workers never started");
-        let response = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(3))
-            .build()
             .unwrap()
-            .get(format!("http://{addr}/v1/status"))
+            .unwrap();
+        let response = peer_client(&peer)
+            .unwrap()
+            .get(format!("https://{addr}/v1/status"))
             .send()
             .await
             .unwrap();
         assert_eq!(response.text().await.unwrap(), "ready");
+        peer.endpoint = format!("http://{addr}");
+        assert!(peer_client(&peer).is_err());
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }

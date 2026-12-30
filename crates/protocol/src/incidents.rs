@@ -138,11 +138,9 @@ impl Incidents {
         );
         Ok(values)
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn access(&self, key: Id) -> Result<(Option<Membership>, Option<crate::merkle::Absence>)> {
         self.inner.access(key)
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn on_empty_storage(
         self,
         s: std::sync::Arc<dyn crate::permanent::Storage<Value>>,
@@ -156,29 +154,24 @@ impl Incidents {
             ..self
         })
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn seal(&mut self) -> Result<()> {
         self.inner.seal()
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn snapshot(&self) -> Result<Vec<u8>> {
         self.inner.snapshot()
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn historical(&self, bytes: &[u8]) -> Result<Self> {
         Ok(Self {
             inner: self.inner.historical(bytes)?,
             ..self.clone()
         })
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn empty_storage(&self) -> Result<Self> {
         Ok(Self {
             inner: self.inner.empty_storage()?,
             ..self.clone()
         })
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn capture(
         self,
         budget: crate::permanent::capture::Budget,

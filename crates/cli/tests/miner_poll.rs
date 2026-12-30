@@ -1,3 +1,4 @@
+mod support;
 use rld_node::custody::Vault;
 use rld_protocol::{
     codec::{Amount, Id, encode},
@@ -79,7 +80,7 @@ impl Fixture {
             }],
             initial_anchor: Id([4; 32]),
             succession: currency.succession,
-            signature_profile: Id::digest(b"RLD-ED25519-HEIGHT-POOL-PBFT-SUMMARY-2"),
+            signature_profile: Id::digest(b"RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1"),
             custody_profile: Id([5; 32]),
             limits: Limits::default(),
             fee_policy: FeePolicy {
@@ -119,13 +120,13 @@ impl Fixture {
         first_retry_after: Option<u64>,
     ) -> (Output, usize) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let endpoint = format!("https://{}", listener.local_addr().unwrap());
         let seen = Arc::new(AtomicUsize::new(0));
         let server_seen = seen.clone();
         let server = tokio::spawn(async move {
             let mut advertised_at: Option<Instant> = None;
             for (index, (status, body)) in replies.into_iter().enumerate() {
-                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut stream = support::accept(&listener).await;
                 let mut request = Vec::new();
                 while !request.ends_with(b"\r\n\r\n") {
                     assert!(request.len() < 4096, "bounded test request");
@@ -167,6 +168,10 @@ impl Fixture {
                 "mine",
                 "--node",
                 &endpoint,
+                "--tls-certificate",
+                support::CERT,
+                "--tls-pin",
+                &support::pin(),
                 "--key",
                 "wallet",
                 "--key-head",

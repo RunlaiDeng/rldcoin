@@ -1,9 +1,6 @@
 use super::*;
 use crate::merkle::{self, Absence};
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(target_os = "zkvm")]
-use std::{cell::RefCell as Usage, rc::Rc as Shared};
-#[cfg(not(target_os = "zkvm"))]
 use std::{sync::Arc as Shared, sync::Mutex as Usage};
 pub const FORMAT: &str = "RLD-NATIVE-PERMANENT-ACCESS-1";
 #[derive(
@@ -155,16 +152,9 @@ impl<T: Record + 'static> Tape<T> {
             }
             _ => anyhow::bail!("permanent access requires exact typed member or absence"),
         }
-        #[cfg(not(target_os = "zkvm"))]
         self.set
             .used
             .lock()
-            .map_err(|_| anyhow::anyhow!("permanent access observation unavailable"))?
-            .insert(i);
-        #[cfg(target_os = "zkvm")]
-        self.set
-            .used
-            .try_borrow_mut()
             .map_err(|_| anyhow::anyhow!("permanent access observation unavailable"))?
             .insert(i);
         Ok(s.value.clone())
@@ -230,18 +220,10 @@ impl<T: Record + 'static> Tape<T> {
         Ok(())
     }
     pub(crate) fn finish(&self) -> Result<()> {
-        #[cfg(not(target_os = "zkvm"))]
         let used = self
             .set
             .used
             .lock()
-            .map_err(|_| anyhow::anyhow!("permanent access observation unavailable"))?
-            .len();
-        #[cfg(target_os = "zkvm")]
-        let used = self
-            .set
-            .used
-            .try_borrow()
             .map_err(|_| anyhow::anyhow!("permanent access observation unavailable"))?
             .len();
         ensure!(

@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 #[command(
     name = "rld",
     version,
-    about = "RLD controller protocol node, wallet, public-work miner and operator tools",
+    about = "RLD V5 research node, ML-DSA-65 wallet, public-work miner and operator tools",
     after_help = "Experimental software; not a launched monetary network. The package version is not proof-profile or release qualification. Use `rld profile` for the pinned host profile."
 )]
 struct Cli {
@@ -38,12 +38,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Show pinned host values, optionally checking a local prover first
-    Profile {
-        /// Run the trusted local executable's profile command and require all fields to match
-        #[arg(long)]
-        prover: Option<PathBuf>,
-    },
+    /// Show this build's pinned V5 segmented replay profile
+    Profile,
     Key {
         #[command(subcommand)]
         command: KeyCommand,
@@ -71,12 +67,12 @@ enum Command {
     /// Search for candidate issuance work (experimental)
     #[command(
         long_about = "Search for candidate issuance work using a previously configured node and local encrypted wallet. Experimental software; not a launched monetary network.",
-        after_help = "Requires an independently authenticated currency descriptor and intended node. Configure both certificate and pin for pinned HTTPS. A found solution or queue acknowledgement is not an earned RLD reward; certified inclusion is required. Mining may earn nothing."
+        after_help = "Requires an independently authenticated currency descriptor and intended node. Supply the required certificate and pin for pinned HTTPS. A found solution or queue acknowledgement is not an earned RLD reward; certified inclusion is required. Mining may earn nothing."
     )]
     Mine(MineArgs),
     /// Check miner configuration offline before opening a wallet
     #[command(
-        after_help = "Reads the local public currency descriptor and optional TLS certificate. Does not contact a node, open a wallet, mine, or qualify a release."
+        after_help = "Reads the local public currency descriptor and required TLS certificate. Does not contact a node, open a wallet, mine, or qualify a release."
     )]
     MineCheck(MiningConfig),
     Draft {
@@ -185,6 +181,23 @@ struct HandoffDraft {
     prestate: Id,
     next: Configuration,
 }
+
+impl HandoffDraft {
+    fn validate(&self) -> Result<()> {
+        self.currency.validate()?;
+        ensure!(
+            rld_node::matches_executable(&self.currency)?,
+            "handoff profile"
+        );
+        for config in [&self.previous, &self.next] {
+            config.validate()?;
+            ensure!(config.currency == self.currency.id(), "handoff currency");
+            config.fee_policy.validate_for(&self.currency)?;
+        }
+        ensure!(self.previous.domain == self.next.domain, "handoff domain");
+        Ok(())
+    }
+}
 #[derive(Subcommand)]
 enum RelayAction {
     Export {
@@ -223,7 +236,7 @@ struct StoreArgs {
 }
 #[derive(Clone, ClapArgs)]
 struct Api {
-    /// Explicit node URL (unencrypted HTTP only on a literal loopback address)
+    /// Pinned HTTPS node URL (TLS 1.3, X25519MLKEM768)
     #[arg(long)]
     node: String,
     /// Trusted TLS certificate PEM file; supply together with --tls-pin
@@ -264,11 +277,12 @@ enum CurrencyCommand {
         bootstrap_identity: PathBuf,
         #[arg(long, required = true)]
         bootstrap_validator: Vec<String>,
+        /// Optional independent copy of this binary's pinned V5 profile
         #[arg(long)]
-        proof_profile: PathBuf,
-        #[arg(long, default_value = "research")]
+        proof_profile: Option<PathBuf>,
+        #[arg(long, default_value = "research", value_parser = ["research"])]
         network: String,
-        /// First eligible Mint in Unix seconds. Mandatory and future for monetary drafts.
+        /// First eligible research Mint in Unix seconds.
         #[arg(long)]
         issuance_start: Option<u64>,
         #[arg(long)]
@@ -281,7 +295,7 @@ enum CurrencyCommand {
 }
 #[derive(Subcommand)]
 enum DomainCommand {
-    /// Check every public key for a detached research inventory. No zkVM receipt.
+    /// Verify the full public inventory of a new V5 research domain.
     ReplayAdmission {
         #[arg(long)]
         input: PathBuf,
@@ -450,6 +464,7 @@ enum NodeCommand {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Export a bounded, complete Mint index from local history
     MintIndexWitness {
         #[command(flatten)]
         store: StoreArgs,
@@ -458,13 +473,12 @@ enum NodeCommand {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Rebuild and verify the complete Mint index locally
     MintIndexCertificate {
         #[command(flatten)]
         store: StoreArgs,
         #[arg(long)]
         at: u64,
-        #[arg(long)]
-        receipt: PathBuf,
         #[arg(long)]
         output: PathBuf,
     },
@@ -546,13 +560,12 @@ enum ControllerCommand {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Verify a native controller witness locally and propose its release
     Release {
         #[command(flatten)]
         api: Api,
         #[arg(long)]
         witness: PathBuf,
-        #[arg(long)]
-        receipt: PathBuf,
     },
     CancelDraft {
         #[command(flatten)]
@@ -614,7 +627,7 @@ struct MiningConfig {
     /// Require this domain ID on every work page before spending CPU
     #[arg(long, value_parser = Id::parse)]
     expected_domain: Option<Id>,
-    /// Signed domain genesis to verify locally with the three expected IDs (required for monetary)
+    /// Signed research domain genesis to verify locally with the three expected IDs
     #[arg(long)]
     genesis: Option<PathBuf>,
     /// Independently authenticated genesis checkpoint ID
@@ -678,6 +691,7 @@ fn open_node(args: &StoreArgs) -> Result<Node> {
 }
 fn read_currency(path: &Path) -> Result<Currency> {
     let c: Currency = json(path)?;
+    ensure!(c.network == "research", "V5 requires a research currency");
     c.validate()?;
     ensure!(
         rld_node::matches_executable(&c)?,
@@ -687,6 +701,7 @@ fn read_currency(path: &Path) -> Result<Currency> {
 }
 fn client(api: &Api) -> Result<reqwest::Client> {
     let url = reqwest::Url::parse(&api.node)?;
+    ensure!(url.scheme() == "https", "pinned HTTPS required");
     ensure!(
         url.username().is_empty()
             && url.password().is_none()
@@ -703,33 +718,7 @@ fn client(api: &Api) -> Result<reqwest::Client> {
             certificate_sha256: Id::parse(pin)?,
         });
     }
-    ensure!(
-        api.tls_certificate.is_none() && api.tls_pin.is_none(),
-        "certificate and pin must be supplied together"
-    );
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .min_tls_version(reqwest::tls::Version::TLS_1_3)
-        .timeout(Duration::from_secs(30));
-    if url.scheme() == "http" {
-        ensure!(
-            url.host_str()
-                .map(|host| {
-                    // URL serialization brackets IPv6; IpAddr parsing does not.
-                    host.strip_prefix('[')
-                        .and_then(|inside| inside.strip_suffix(']'))
-                        .unwrap_or(host)
-                })
-                .and_then(|host| host.parse::<std::net::IpAddr>().ok())
-                .is_some_and(|ip| ip.is_loopback()),
-            "unencrypted API is restricted to literal loopback"
-        );
-        // Keep the accepted unencrypted request on the local machine.
-        builder = builder.no_proxy();
-    } else {
-        ensure!(url.scheme() == "https", "HTTPS required");
-    }
-    Ok(builder.build()?)
+    bail!("TLS certificate and pin must be supplied together (--tls-certificate and --tls-pin)")
 }
 async fn response(mut response: reqwest::Response) -> Result<Vec<u8>> {
     let status = response.status();
@@ -873,6 +862,11 @@ fn check_cancel_draft(c: &Controller, cancel: &Cancellation) -> Result<()> {
             && cancel.qc.votes.is_empty(),
         "cancellation draft does not match controller, birth or owner policy"
     );
+    c.configuration.validate()?;
+    ensure!(
+        c.coupon.proof == rld_node::executable_profile()?,
+        "cancellation must use this executable's V5 profile"
+    );
     proof::validate_controller(c)?;
     proof::validate_terminal(c, cancel.source_header.id(), &cancel.terminal, 2)?;
     check_partial_authorization(&cancel.authorization, &proof::cancellation_bytes(c))
@@ -910,6 +904,26 @@ fn add_signature(op: &mut Operation, policy: Option<Owner>, key: &KeyFile) -> Re
     op.authorizations.sort_by_key(|a| a.owner.id(op.currency));
     Ok(())
 }
+fn mint_index_witness(node: &Node, at: u64) -> Result<rld_protocol::mints::index::Witness> {
+    let state = node.core.state_at(at)?;
+    let currency = &node.core.initial.currency;
+    let budget =
+        rld_protocol::permanent::capture::Budget::new(currency.limits.receipt_bytes as usize, 0)?;
+    let mut records = Vec::new();
+    for record in state.mints.records() {
+        let record = record?;
+        budget.charge(&record)?;
+        records.push(record);
+    }
+    Ok(rld_protocol::mints::index::Witness {
+        currency: currency.clone(),
+        home: state.domain,
+        predecessor: None,
+        complete: Some(records),
+        steps: vec![],
+    })
+}
+
 fn controller_witness(node: &Node, id: Id) -> Result<proof::ControllerWitness> {
     let creation = node.core.creation(id)?;
     let c = &creation.controller;
@@ -966,10 +980,7 @@ async fn main() -> Result<()> {
         .init();
     let args = Cli::parse();
     match args.command {
-        Command::Profile { prover } => {
-            if let Some(path) = prover {
-                service::check_prover_profile(&path).await?;
-            }
+        Command::Profile => {
             println!(
                 "{}",
                 serde_json::to_string_pretty(
@@ -1037,8 +1048,7 @@ async fn main() -> Result<()> {
                 output,
             } => {
                 let draft: HandoffDraft = json(&draft)?;
-                draft.currency.validate()?;
-                draft.next.fee_policy.validate_for(&draft.currency)?;
+                draft.validate()?;
                 let config = if new { &draft.next } else { &draft.previous };
                 let mut vault = open_key(&key)?;
                 ensure!(
@@ -1078,6 +1088,7 @@ async fn main() -> Result<()> {
                 output,
             } => {
                 let draft: HandoffDraft = json(&draft)?;
+                draft.validate()?;
                 let mut old = old_attestation
                     .iter()
                     .map(|p| json::<Signature>(p))
@@ -1302,12 +1313,11 @@ async fn main() -> Result<()> {
                     .map(|s| Id::parse(s))
                     .collect::<Result<Vec<_>>>()?;
                 validators.sort();
-                let now = utc_seconds()?;
-                let issuance_start = issuance_start.unwrap_or(now);
-                ensure!(
-                    network != "monetary" || issuance_start > now,
-                    "a monetary draft requires an explicit future --issuance-start"
-                );
+                let issuance_start = issuance_start.unwrap_or(utc_seconds()?);
+                let proof = match proof_profile {
+                    Some(path) => json(&path)?,
+                    None => rld_node::executable_profile()?,
+                };
                 let currency = Currency {
                     bootstrap: identity.id(),
                     roots: rld_protocol::ROOTS,
@@ -1315,7 +1325,7 @@ async fn main() -> Result<()> {
                     reward: Amount(rld_protocol::REWARD),
                     atoms: Amount(rld_protocol::ATOMS),
                     cap: Amount(rld_protocol::CAP),
-                    proof: json(&proof_profile)?,
+                    proof,
                     limits: Limits::default(),
                     succession: Id::digest(b"RLD-HANDOFF-1"),
                     work_profile: work::profile_id(),
@@ -1327,7 +1337,7 @@ async fn main() -> Result<()> {
                 currency.validate()?;
                 ensure!(
                     rld_node::matches_executable(&currency)?,
-                    "draft must use this source-bound executable's real compiled proof profile"
+                    "draft must use this executable's pinned V5 profile"
                 );
                 save(&output, &currency)?;
                 println!("{}", currency.id());
@@ -1392,16 +1402,12 @@ async fn main() -> Result<()> {
                     validators,
                     initial_anchor: Id::ZERO,
                     succession: Id::digest(b"RLD-HANDOFF-1"),
-                    signature_profile: Id::digest(b"RLD-ED25519-HEIGHT-POOL-PBFT-SUMMARY-2"),
+                    signature_profile: Id::digest(b"RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1"),
                     custody_profile: Id::digest(b"RLD-SOFTWARE-CUSTODY-UNQUALIFIED-1"),
                     limits: Limits::default(),
                     fee_policy: if let Some(path) = fee_policy {
                         json(&path)?
                     } else {
-                        ensure!(
-                            currency.network == "research",
-                            "monetary genesis requires a costed --fee-policy"
-                        );
                         let owner = Owner {
                             threshold: 1,
                             keys: vec![identity.key],
@@ -1467,6 +1473,11 @@ async fn main() -> Result<()> {
             } => {
                 let currency = read_currency(&currency)?;
                 let configuration: Configuration = json(&configuration)?;
+                configuration.validate()?;
+                ensure!(
+                    configuration.currency == currency.id(),
+                    "admission currency mismatch"
+                );
                 let mut inventories = inventory
                     .iter()
                     .map(|p| json::<PublicInventory>(p))
@@ -1486,9 +1497,17 @@ async fn main() -> Result<()> {
                 configuration,
                 output,
             } => {
-                let mut vault = open_key(&key)?;
                 let identity: DomainIdentity = json(&identity)?;
                 let config: Configuration = json(&configuration)?;
+                config.validate()?;
+                ensure!(config.domain == identity.id(), "domain identity mismatch");
+                let mut vault = open_key(&key)?;
+                let signer = vault.binding().identity;
+                ensure!(
+                    signer == identity.key
+                        || config.validators.iter().any(|v| v.identity == signer),
+                    "not a domain or validator identity"
+                );
                 let signature = vault.sign_approval(
                     rld_protocol::codec::hash(
                         "RLD-DOMAIN-ADMISSION-SCOPE",
@@ -1807,25 +1826,21 @@ async fn main() -> Result<()> {
                 private_create(
                     &output,
                     &rld_protocol::codec::encode_bounded(
-                        &node.core.proof_context().mint_index_input(at)?,
+                        &NativeInput::MintIndex(Box::new(mint_index_witness(&node, at)?)),
                         rld_node::store::MAX_RECORD,
                     )?,
                 )?;
             }
-            NodeCommand::MintIndexCertificate {
-                store,
-                at,
-                receipt,
-                output,
-            } => {
+            NodeCommand::MintIndexCertificate { store, at, output } => {
+                use rld_protocol::mints::index;
                 let mut node = open_node(&store)?;
-                let certificate = rld_protocol::mints::index::Certificate {
-                    claim: node.core.proof_context().mint_claim_at(at)?,
-                    receipt: decode(
-                        &read_bounded(&receipt, rld_protocol::MAX_RECEIPT + 128)?,
-                        rld_protocol::MAX_RECEIPT + 128,
-                    )?,
-                };
+                let witness = mint_index_witness(&node, at)?;
+                let certificate = index::certify(&witness)?;
+                index::verify(&witness.currency, &certificate)?;
+                ensure!(
+                    certificate.claim == node.core.proof_context().mint_claim_at(at)?,
+                    "local Mint index mismatch"
+                );
                 node.mint_index_certificate(at, certificate.clone())?;
                 save(&output, &certificate)?;
             }
@@ -1956,27 +1971,34 @@ async fn main() -> Result<()> {
                 let node = open_node(&store)?;
                 private_create(
                     &output,
-                    &encode(&controller_witness(&node, Id::parse(&controller)?)?),
+                    &rld_protocol::codec::encode_bounded(
+                        &controller_witness(&node, Id::parse(&controller)?)?,
+                        node.core.initial.currency.limits.receipt_bytes as usize,
+                    )?,
                 )?;
             }
-            ControllerCommand::Release {
-                api,
-                witness,
-                receipt,
-            } => {
-                let w: proof::ControllerWitness =
-                    decode(&read_bounded(&witness, MAX_RECORD)?, MAX_RECORD)?;
+            ControllerCommand::Release { api, witness } => {
+                let raw = read_bounded(&witness, rld_protocol::MAX_RECEIPT)?;
+                let w: proof::ControllerWitness = decode(&raw, rld_protocol::MAX_RECEIPT)?;
+                w.currency.validate()?;
+                ensure!(
+                    rld_node::matches_executable(&w.currency)?
+                        && w.cancellation_authorization.is_none()
+                        && raw.len() <= w.currency.limits.receipt_bytes as usize,
+                    "invalid V5 release witness"
+                );
                 let r = Release {
                     creation: w.creation,
                     terminal: w.terminal,
-                    receipt: decode(
-                        &read_bounded(&receipt, rld_protocol::MAX_RECEIPT + 128)?,
-                        rld_protocol::MAX_RECEIPT + 128,
-                    )?,
+                    receipt: Blob(raw),
                     qc: Quorum { votes: vec![] },
                     covers: w.covers,
                     material: w.material,
                 };
+                proof::Verifier {
+                    currency: &w.currency,
+                }
+                .release_candidate(&r)?;
                 submit_controller_candidate(
                     &api,
                     &rld_protocol::consensus::Payload::Export(Box::new(r)),
@@ -2669,7 +2691,7 @@ fn checked_mining_config(args: &MiningConfig) -> Result<(reqwest::Client, Curren
         args.expected_domain != Some(Id::ZERO),
         "expected a nonzero mining domain"
     );
-    // Validate the endpoint and optional pin/certificate before asking for a
+    // Validate the endpoint and required pin/certificate before asking for a
     // password or opening a wallet. Constructing a client makes no request.
     let client = client(&args.api).context("invalid miner node endpoint or TLS configuration")?;
     let currency = read_currency(&args.currency)
@@ -2679,10 +2701,7 @@ fn checked_mining_config(args: &MiningConfig) -> Result<(reqwest::Client, Curren
         args.expected_genesis,
         args.expected_initial_anchor,
     ) {
-        (None, None, None) if currency.network == "research" => {}
-        (None, None, None) => {
-            bail!("monetary mining requires signed --genesis and all three expected IDs")
-        }
+        (None, None, None) => {}
         (Some(path), Some(head), Some(anchor)) => {
             ensure!(
                 head != Id::ZERO && anchor != Id::ZERO && args.expected_domain.is_some(),
@@ -2880,6 +2899,19 @@ async fn mine(args: MineArgs) -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_tls;
+
+#[cfg(test)]
+fn test_api(node: &str) -> Api {
+    Api {
+        node: node.into(),
+        tls_certificate: Some(test_tls::CERT.into()),
+        tls_pin: Some(test_tls::pin()),
+    }
+}
+
+#[cfg(test)]
 mod mining_api_tests;
 
 #[cfg(test)]
@@ -2887,28 +2919,45 @@ mod node_endpoint_tests {
     use super::*;
     use tokio::{io::AsyncReadExt, io::AsyncWriteExt, net::TcpListener, time::timeout};
 
-    fn api(node: &str) -> Api {
-        Api {
-            node: node.into(),
-            tls_certificate: None,
-            tls_pin: None,
-        }
-    }
-
     #[test]
-    fn plaintext_uses_only_literal_loopback_endpoints() {
-        for endpoint in ["http://127.0.0.1:8777", "http://[0:0:0:0:0:0:0:1]:8777"] {
-            assert!(client(&api(endpoint)).is_ok(), "{endpoint}");
-        }
+    fn v5_requires_pinned_https_including_loopback() {
         for endpoint in [
+            "http://127.0.0.1:8777",
+            "http://[::1]:8777",
             "http://localhost:8777",
             "http://192.0.2.1:8777",
             "http://[2001:db8::1]:8777",
             "http://[::ffff:127.0.0.1]:8777",
         ] {
-            let err = client(&api(endpoint)).unwrap_err();
-            assert!(err.to_string().contains("literal loopback"), "{endpoint}");
+            let mut api = test_api(endpoint);
+            assert!(client(&api).is_err(), "{endpoint}");
+            api.tls_certificate = None;
+            api.tls_pin = None;
+            assert!(client(&api).is_err(), "{endpoint}");
         }
+        let api = test_api("https://127.0.0.1:8777");
+        assert!(client(&api).is_ok());
+        assert!(
+            client(&Api {
+                tls_pin: None,
+                ..api.clone()
+            })
+            .is_err()
+        );
+        assert!(
+            client(&Api {
+                tls_certificate: None,
+                ..api.clone()
+            })
+            .is_err()
+        );
+        assert!(
+            client(&Api {
+                tls_pin: Some("00".repeat(32)),
+                ..api
+            })
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -2925,9 +2974,9 @@ mod node_endpoint_tests {
             }
             Err(error) => panic!("cannot bind IPv6 loopback: {error}"),
         };
-        let api = api(&format!("http://{}", listener.local_addr().unwrap()));
+        let api = test_api(&format!("https://{}", listener.local_addr().unwrap()));
         let peer = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut stream = test_tls::accept(&listener).await;
             let mut head = Vec::new();
             while !head.ends_with(b"\r\n\r\n") {
                 assert!(head.len() < 4096);

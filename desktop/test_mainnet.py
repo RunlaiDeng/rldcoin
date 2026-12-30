@@ -12,17 +12,19 @@ import prepare_profile
 from client import Bundle, CLI_NAME, Checkpoint, Unavailable, sha256
 from payload import pack_payload, unpack_payload
 from test_client import CURRENT, CURRENCY, DOMAIN, PUB
+from test_cli_wallet import CERT
 
 
 ANCHOR = 'e' * 64
 GENESIS = '1' * 64
 HEAD = '2' * 64
-SOURCE = '3' * 64
+SPEC = json.loads((Path(__file__).resolve().parents[1] / 'spec/EXECUTABLE_PROFILE.json').read_bytes())
+SOURCE = SPEC['source_digest']
 # Matching the isolated-network payment fixture for CURRENCY and operation DOMAIN.
-OUTPUT = '74dc76e3f222faeae23632d0953b60fb3d4fbda15c072305ed9e0833b9d40fcc'
+OUTPUT = 'a1cd3f96b66735b579fb8797140442c7f4bc0f433d97ec07c11b261a087863c8'
 
 
-class MainnetProfileTests(unittest.TestCase):
+class ResearchProfileTests(unittest.TestCase):
     """Public fixture metadata only. The CLI verifier itself is tested in Rust."""
 
     def setUp(self):
@@ -33,30 +35,36 @@ class MainnetProfileTests(unittest.TestCase):
         self.cli.write_bytes(b'non-executable test marker')
         self.source = self.root / 'fixture'
         self.source.mkdir()
-        self.manifest = self.source / 'mainnet.json'
+        self.manifest = self.source / 'research.json'
         self.currency = self.source / 'currency.json'
         self.genesis = self.source / 'genesis.json'
         self.cert = self.source / 'node.pem'
-        self.cert.write_bytes(b'-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----\n')
-        self.host = dict(source_digest=SOURCE, proof_profile={'backend': 'risc0-zkvm-3.2.0-succinct'})
-        self.descriptor = dict(CURRENT, network='monetary', bootstrap=DOMAIN, proof=self.host['proof_profile'])
+        self.cert.write_bytes(CERT.read_bytes())
+        self.inventory = self.source / 'admission.cbor'
+        self.inventory.write_bytes(b'public test data')
+        self.host = dict(source_digest=SOURCE, proof_profile=SPEC['proof_profile'])
+        self.descriptor = dict(CURRENT, bootstrap=DOMAIN, proof=self.host['proof_profile'])
         self.currency.write_text(json.dumps(self.descriptor))
-        self.genesis.write_text(json.dumps(dict(configuration={'initial_anchor': ANCHOR})))
-        self.record = dict(format='rld-earth-mainnet-v4', currency=CURRENCY, domain=DOMAIN,
+        self.config = dict(initial_anchor=ANCHOR, domain=DOMAIN, currency=CURRENCY,
+                           signature_profile=client.SIGNATURE_PROFILE)
+        self.genesis.write_text(json.dumps(dict(configuration=self.config)))
+        self.record = dict(format='rld-earth-research-v5', currency=CURRENCY, domain=DOMAIN,
                            genesis=GENESIS, initial_anchor=ANCHOR, source_digest=SOURCE,
-                           node='https://node.invalid', tls_pin=client.certificate_chain(self.cert),
+                           node='https://127.0.0.1:9944', tls_pin=client.certificate_chain(self.cert),
+                           inventory_sha256=sha256(self.inventory),
                            currency_sha256=sha256(self.currency), genesis_sha256=sha256(self.genesis))
         self.manifest.write_text(json.dumps(self.record))
         self.report = dict(status='configuration_checked_offline', currency=CURRENCY,
                            expected_domain=DOMAIN, verified_genesis=GENESIS,
                            expected_initial_anchor=ANCHOR, initial_allocation_RLD='0',
-                           network='monetary', threads=1, minimum_worker_memory_mib=64,
+                           network='research', threads=1, minimum_worker_memory_mib=64,
                            node_contacted=False, wallet_opened=False, mining_started=False)
 
     def native_fixture(self, command, **kwargs):
         if command[1] == 'profile':
             return json.dumps(self.host).encode()
         self.assertEqual(command[1], 'mine-check')
+        self.assertEqual(kwargs['inventory'], Path(command[0]).parent / 'admission.cbor')
         return json.dumps(self.report).encode()
 
     def package(self):
@@ -65,23 +73,17 @@ class MainnetProfileTests(unittest.TestCase):
         (self.source / CLI_NAME).write_bytes(self.cli.read_bytes())
         return Bundle.inspect(self.source, sealed)
 
-    def test_explicit_mainnet_builder_digest_and_genesis_verification(self):
+    def test_v5_sealed_research_only_and_native_verification(self):
         staged = self.root / 'staged'
-        with self.assertRaises(Unavailable):
-            build_desktop.stage(staged, self.cli, None, mainnet=self.source)
-        with patch('build_desktop.run_cli', return_value=b'--stop-on-stdin-eof'):
-            with self.assertRaisesRegex(Unavailable, 'digest'):
-                build_desktop.stage(self.root / 'bad', self.cli, None,
-                                    mainnet=self.source, manifest_sha256=SOURCE)
-            with patch('client.run_cli', side_effect=self.native_fixture):
-                build_desktop.stage(staged, self.cli, None, mainnet=self.source,
-                                    manifest_sha256=sha256(self.manifest))
+        with (patch('build_desktop.run_cli', return_value=b'--stop-on-stdin-eof'),
+              patch('client.run_cli', side_effect=self.native_fixture)):
+            build_desktop.stage(staged, self.cli, self.source)
         archive, unpacked = self.root / 'runtime.zip', self.root / 'unpacked'
         unpacked.mkdir()
         sealed, digest = pack_payload(staged, archive)
         with patch('client.run_cli', side_effect=self.native_fixture):
             bundle = Bundle.inspect(*unpack_payload(archive, sealed, digest, unpacked))
-            self.assertEqual(bundle.network, 'monetary')
+            self.assertEqual(bundle.network, 'research')
             args = bundle.check()
             for option, expected in [('--expected-genesis', GENESIS), ('--expected-domain', DOMAIN),
                                      ('--expected-initial-anchor', ANCHOR),
@@ -90,7 +92,10 @@ class MainnetProfileTests(unittest.TestCase):
                 self.assertEqual(args[args.index(option) + 1], expected)
 
     def test_mixed_or_missing_credentials_and_mismatched_release_rejected(self):
-        cases = [dict(format='rld-earth-research-v4'), dict(currency_sha256=PUB), dict(domain=PUB),
+        cases = [dict(format='rld-earth-research-v4'), dict(format='rld-earth-mainnet-v4'),
+                 dict(inventory_sha256=PUB), dict(node='http://127.0.0.1:9944'),
+                 dict(node='https://x@host'), dict(node='https://host/a'),
+                 dict(node='https://example.org?q=1'), dict(currency_sha256=PUB), dict(domain=PUB),
                  dict(tls_pin=PUB), dict(source_digest=PUB), dict(genesis_sha256=PUB),
                  dict(initial_anchor='0'*64), dict(genesis='0'*64), dict(node='http://node.invalid'),
                  dict(node='https://node.invalid:0'), dict(extra='unreviewed')]
@@ -100,9 +105,14 @@ class MainnetProfileTests(unittest.TestCase):
                 with self.assertRaises(Unavailable):
                     self.package()
         self.manifest.write_text(json.dumps(self.record))
-        self.currency.write_text(json.dumps(dict(self.descriptor, network='research')))
-        with self.assertRaisesRegex(Unavailable, '发行参数'):
-            self.package()
+        for change in [dict(cap=str(21_000_000 * 10**24), reward='5126953125000000000000'),
+                       dict(cap=str(4_096_000_001 * 10**24)), dict(reward='1'), dict(roots=1),
+                       dict(atoms='1'), dict(slots=1_000_001), dict(network='monetary'),
+                       dict(bootstrap_validators=[]), dict(bootstrap_validators=[PUB]*4),
+                       dict(encoding='RLD-CBOR-2')]:
+            self.currency.write_text(json.dumps({**self.descriptor, **change}))
+            with self.subTest(change=change), self.assertRaisesRegex(Unavailable, '发行参数'):
+                self.package()
         self.currency.write_text(json.dumps(self.descriptor))
         self.genesis.unlink()
         with self.assertRaises(Unavailable):
@@ -110,68 +120,83 @@ class MainnetProfileTests(unittest.TestCase):
         with self.assertRaises(Unavailable):
             client.parse_object('{"currency": "a", "currency": "b"}')
 
-    def test_no_monetary_start_without_explicit_native_genesis_result(self):
+    def test_no_research_start_without_explicit_native_genesis_result(self):
         with patch('client.run_cli', side_effect=self.native_fixture):
             bundle = self.package()
             for key, incorrect in [('expected_initial_anchor', None), ('verified_genesis', PUB),
-                                   ('network', 'research'), ('initial_allocation_RLD', '1'),
+                                   ('network', 'monetary'), ('initial_allocation_RLD', '1'),
                                    ('node_contacted', True), ('expected_domain', PUB)]:
                 with self.subTest(field=key), patch.dict(self.report, {key: incorrect}):
                     with self.assertRaises(Unavailable):
                         bundle.check()
-        with self.assertRaises(Unavailable):
-            Bundle(bundle.cli, CURRENCY, bundle.api, bundle.node, DOMAIN, 'monetary').check()
         with patch('client.run_cli', side_effect=Unavailable('test')):
             with self.assertRaisesRegex(Unavailable, '创世签名'):
                 bundle.check()
 
-    def test_anchored_rehearsal_cannot_open_mainnet_wallet(self):
-        self.currency.write_text(json.dumps(dict(self.descriptor, network='research')))
-        self.manifest.rename(self.source / 'research.json')
-        (self.source / 'research.json').write_text(json.dumps(dict(
-            self.record, format='rld-earth-research-v4', currency_sha256=sha256(self.currency))))
-        self.report['network'] = 'research'
-        with patch('client.run_cli', side_effect=self.native_fixture):
-            session = self.package()
-            self.assertEqual(session.network, 'research')
-            self.assertIn('--genesis', session.check())
+    def test_previous_ledger_and_mixed_profile_rejected_even_if_self_consistent(self):
+        conf = dict(self.config, signature_profile=PUB)
+        self.genesis.write_text(json.dumps(dict(configuration=conf)))
+        self.manifest.write_text(json.dumps(dict(self.record, genesis_sha256=sha256(self.genesis))))
+        with patch('client.run_cli', side_effect=self.native_fixture), self.assertRaises(Unavailable):
+            self.package()
+        self.genesis.write_text(json.dumps(dict(configuration=self.config)))
+        for backend in ('risc0-zkvm-3.2.0-succinct', 'rld-research-full-replay-1',
+                        'rld-v5-ml-dsa-65-replay-1'):
+            proof = dict(SPEC['proof_profile'], backend=backend)
+            self.currency.write_text(json.dumps(dict(self.descriptor, proof=proof)))
+            self.manifest.write_text(json.dumps(dict(self.record, currency_sha256=sha256(self.currency))))
+            with (self.subTest(backend=backend), patch.dict(self.host, proof_profile=proof),
+                  patch('client.run_cli', side_effect=self.native_fixture), self.assertRaises(Unavailable)):
+                self.package()
+
+    def test_builder_rejects_old_cli_even_without_profile(self):
+        with (patch('client.run_cli', return_value=json.dumps(dict(
+                self.host, proof_profile={'backend': 'rld-research-full-replay-1'}))),
+              self.assertRaises(Unavailable)):
+            build_desktop.stage(self.root / 'offline', self.cli, None)
+
+    def test_different_v5_build_rejected_even_with_consistent_profile(self):
+        import hashlib
+        digest = '3' * 64
+        backend = client.REPLAY_BACKEND
+        alternate = {'backend': backend}
+        for field in set(SPEC['proof_profile']) - {'backend'}:
+            tag = f'{backend}/{field}'.encode('ascii')
+            alternate[field] = hashlib.sha256(tag + bytes.fromhex(digest)).hexdigest()
+        with (patch('client.run_cli', return_value=json.dumps(dict(
+                source_digest=digest, proof_profile=alternate))),
+              self.assertRaisesRegex(Unavailable, 'Rebuild')):
+            build_desktop.stage(self.root / 'stale', self.cli, None)
+
+    def test_profile_cannot_open_legacy_or_mainnet_wallet(self):
         with patch('client.sys.platform', 'linux'), patch.dict('os.environ', {'XDG_DATA_HOME': str(self.root)}):
             research = client.profile_dir(CURRENCY)
-            monetary = client.profile_dir(CURRENCY, 'monetary')
-            self.assertNotEqual(research, monetary)
-            self.assertEqual(monetary.parent.name, 'monetary')
-            self.assertEqual(research.parent.name, 'research')
-            self.assertFalse(monetary.exists() or research.exists())
+            self.assertEqual(research, self.root / 'Rldcoin' / 'v5' / 'research' / CURRENCY)
+            self.assertFalse(research.exists())
+            with self.assertRaises(Unavailable):
+                client.profile_dir(CURRENCY, 'monetary')
 
     def test_prepare_release_candidates_only_from_reviewed_inputs(self):
         args = SimpleNamespace(cli=self.cli, network='monetary', currency=self.currency,
                                genesis=self.genesis, tls_certificate=self.cert,
                                node=self.record['node'], tls_pin=self.record['tls_pin'],
                                expected_currency=CURRENCY, expected_genesis=GENESIS,
-                               expected_domain=DOMAIN, inventory=None,
-                               output=self.root / 'mainnet-public')
-        with (patch('prepare_profile.run_cli', side_effect=self.native_fixture),
-              patch('client.run_cli', side_effect=self.native_fixture)):
+                               expected_domain=DOMAIN, inventory=self.inventory,
+                               output=self.root / 'v5-public')
+        with patch('client.run_cli', side_effect=self.native_fixture):
+            with self.assertRaises(Unavailable):
+                prepare_profile.prepare(args)
+            args.network = 'research'
             with patch.dict(self.report, {'verified_genesis': PUB}):
                 with self.assertRaises(Unavailable):
                     prepare_profile.prepare(args)
             self.assertFalse(args.output.exists())
             result = prepare_profile.prepare(args)
-            self.assertEqual({p.name for p in args.output.iterdir()}, client.MAINNET_FILES)
-            self.assertEqual(result['sha256'], sha256(args.output / 'mainnet.json'))
-            with self.assertRaises(Unavailable):
-                prepare_profile.prepare(args)
-            args.output = self.root / 'rehearsal'
-            args.inventory = self.root / 'admission.cbor'
-            args.inventory.write_bytes(b'public test data')
-            with self.assertRaises(Unavailable):
-                prepare_profile.prepare(args)
-            args.network = self.report['network'] = 'research'
-            self.currency.write_text(json.dumps(dict(self.descriptor, network='research',
-                                                     proof={'backend': client.REPLAY_BACKEND})))
-            result = prepare_profile.prepare(args)
             self.assertEqual(result['manifest'], 'research.json')
-            self.assertEqual({p.name for p in args.output.iterdir()}, client.REPLAY_FILES)
+            self.assertEqual({p.name for p in args.output.iterdir()}, client.PROFILE_FILES)
+            self.assertEqual(result['sha256'], sha256(args.output / 'research.json'))
+            with self.assertRaises(Unavailable):
+                prepare_profile.prepare(args)
             hashes = json.loads((args.output / 'research.json').read_bytes())
             self.assertEqual(hashes['inventory_sha256'], sha256(args.inventory))
             (args.output / 'admission.cbor').write_bytes(b'changed')
@@ -182,6 +207,13 @@ class MainnetProfileTests(unittest.TestCase):
             self.assertNotIn('RLD_PUBLIC_INVENTORY', client.cli_environment())
             self.assertEqual(client.cli_environment(args.inventory)['RLD_PUBLIC_INVENTORY'],
                              str(args.inventory))
+
+    def test_unverified_certificate_refused_at_packaging(self):
+        import ssl
+        der = ssl.PEM_cert_to_DER_cert(self.cert.read_text())
+        self.cert.write_text(ssl.DER_cert_to_PEM_cert(der[:-1] + bytes([der[-1] ^ 1])))
+        with self.assertRaises(Unavailable):
+            prepare_profile.checked_certificate(self.cert)
 
 
 class ConfirmedRewards(unittest.TestCase):
@@ -200,10 +232,15 @@ class ConfirmedRewards(unittest.TestCase):
     def test_confirm_exact_output_and_never_infer_from_the_balance(self):
         self.assertEqual(client.mint_output(CURRENCY, DOMAIN), OUTPUT)
         self.assertEqual(self.read().reward_outputs, {OUTPUT})
-        for change in [dict(id=PUB), dict(home=PUB), dict(owner=dict(threshold=1, keys=[DOMAIN])),
-                       dict(components=[dict(cover=GENESIS, amount='1')])]:
+        for change in [dict(id=PUB), dict(components=[dict(cover=GENESIS, amount='1')])]:
             with self.subTest(change=change):
                 self.assertNotIn(OUTPUT, self.read(outputs=[dict(self.output, **change)]).reward_outputs)
+        for change in [dict(home=PUB), dict(owner=dict(threshold=1, keys=[DOMAIN])),
+                       dict(owner=dict(threshold=True, keys=[PUB])), dict(id='0'*64)]:
+            with self.subTest(change=change), self.assertRaises(Unavailable):
+                self.read(outputs=[dict(self.output, **change)])
+        with self.assertRaises(Unavailable):
+            self.read(outputs=[self.output, self.output])
         self.assertFalse(self.read(quarantined_atomic='1').reward_outputs)
         self.assertFalse(self.read(outputs=[]).reward_outputs)
         with self.assertRaises(Unavailable):

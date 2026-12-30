@@ -3,15 +3,19 @@
 import argparse
 import http.client
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
-CAPSULE = 16 * 1024 * 1024
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "research-vm"))
+import network
+from genesis import PROFILE
+
 PLAN_LIMIT = 16384
 HEX_ID = re.compile(r"[0-9a-f]{64}")
 FIELDS = {"currency", "domain", "genesis", "operations", "parties", "outputs", "payments", "fees"}
-REWARD = 10**24  # One v4 Mint, in atoms.
+REWARD = 10**24  # One V5 research Mint, in atoms.
 
 
 def require(ok, message):
@@ -53,28 +57,10 @@ def plan_from(raw):
     return plan
 
 
-def read_local(port, path):
-    # No redirects, endpoint discovery, proxy configuration, signing or POST.
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
-    try:
-        conn.request("GET", "/v1/" + path, headers={"Connection": "close"})
-        reply = conn.getresponse()
-        require(reply.status == 200, f"port {port} HTTP {reply.status}, retry only after receipts exist")
-        require(reply.getheader("Content-Encoding") in (None, "identity"), "encoded response")
-        length = reply.getheader("Content-Length")
-        if length is not None:
-            require(length.isdecimal() and int(length) <= CAPSULE, "invalid response length")
-        data = reply.read(CAPSULE + 1)
-        require(0 < len(data) <= CAPSULE and (length is None or int(length) == len(data)),
-                "missing, oversized or truncated response")
-        return data
-    finally:
-        conn.close()
-
-
 def status(data, plan):
     row = parse(data)
-    require(isinstance(row, dict) and row.get("currency") == plan["currency"]
+    require(isinstance(row, dict) and row.get("protocol") == "RLD-PAYMENT-CTRL-5"
+            and row.get("currency") == plan["currency"]
             and row.get("domain") == plan["domain"], "unexpected currency or domain")
     require(type(row.get("height")) is int and row["height"] == 3
             and type(row.get("latest_execution_receipt")) is int
@@ -84,9 +70,10 @@ def status(data, plan):
     return row
 
 
-def collect(raw, ports, output, get=read_local):
+def collect(raw, ports, output, get):
+    """Collect through an explicit reader. The CLI always supplies pinned HTTPS."""
     plan = plan_from(raw)
-    require(len(ports) == 2 and all(type(p) is int and 1 <= p <= 65535 for p in ports)
+    require(len(ports) == 2 and all(type(p) is int and 1024 <= p <= 65535 for p in ports)
             and ports[0] != ports[1], "need two distinct loopback ports")
     # A failed attempt leaves its evidence in a separate, explicitly incomplete directory.
     output.mkdir(mode=0o700)
@@ -115,18 +102,37 @@ def collect(raw, ports, output, get=read_local):
     (output / "COLLECTED").write_text("unverified research capture v1\n", encoding="ascii")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def collect_pinned(raw, work, output):
+    plan = plan_from(raw)
+    work = network.check_folder(work).resolve(strict=True)
+    session = network.load(work / "endpoints.json")
+    bindings = {k: plan[k] for k in ("currency", "domain", "genesis")}
+    bindings["source_digest"] = parse(PROFILE.read_bytes())["source_digest"]
+    _, ports = network.endpoints(work, bindings, session)
+    peers = {ports[name]: session[name] for name in ("validator", "observer")}
+
+    def read(port, path):
+        body = network.get(peers[port], "/v1/" + path, timeout=60)
+        if path == "status":
+            require(status(body, plan).get("executable_source_digest") == bindings["source_digest"],
+                    "unexpected source digest")
+        return body
+
+    collect(raw, [ports["validator"], ports["observer"]], output, get=read)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--plan", type=Path, required=True)
-    parser.add_argument("--validator-port", type=int, required=True)
-    parser.add_argument("--observer-port", type=int, required=True)
+    parser.add_argument("--work", type=Path, required=True, help="Private V5 research network directory")
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         with args.plan.open("rb") as stream:
             raw = stream.read(PLAN_LIMIT + 1)
-        collect(raw, [args.validator_port, args.observer_port], args.output)
-    except (ValueError, OSError, http.client.HTTPException, RecursionError) as exc:
+        collect_pinned(raw, args.work, args.output)
+    except (network.Failure, KeyError, TypeError, ValueError, OSError,
+            http.client.HTTPException, RecursionError) as exc:
         print(f"Capture failed: {exc}", file=sys.stderr)
         return 1
     print("Collected unverified public evidence only. Run the Rust settlement example to verify.")
@@ -134,4 +140,5 @@ def main():
 
 
 if __name__ == "__main__":
+    os.umask(0o077)
     sys.exit(main())

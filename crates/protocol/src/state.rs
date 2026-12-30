@@ -571,7 +571,6 @@ impl State {
                 && batch.operations.len() <= 64,
             "batch currency/count"
         );
-        #[cfg(not(target_os = "zkvm"))]
         if currency.full_replay() {
             crate::replay::check_batch(self.sequence, batch)?;
         }
@@ -666,14 +665,29 @@ impl State {
             "input order/count"
         );
         let mut result = Vec::new();
+        let bytes = op.signing_bytes();
+        let mut checked = Vec::new();
         for id in ids {
             let o = self
                 .outputs
                 .get(*id)?
                 .ok_or_else(|| anyhow::anyhow!("input missing/spent"))?;
             self.usable(&o.components)?;
-            crypto::authorize(&o.owner, &op.authorizations, &op.signing_bytes())?;
+            if !checked.contains(&o.owner) {
+                crypto::authorize(&o.owner, &op.authorizations, &bytes)?;
+                checked.push(o.owner.clone());
+            }
             result.push(o.components.clone());
+        }
+        if matches!(&op.command, Command::LocalTransfer { .. }) {
+            ensure!(
+                checked.len() == op.authorizations.len()
+                    && op
+                        .authorizations
+                        .windows(2)
+                        .all(|w| w[0].owner.id(self.currency) < w[1].owner.id(self.currency)),
+                "exactly one ordered authorization per owner"
+            );
         }
         Ok(result)
     }

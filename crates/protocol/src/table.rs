@@ -9,9 +9,6 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use minicbor::{Encode, Encoder, encode::Write};
 use serde::{Serialize, Serializer};
-#[cfg(target_os = "zkvm")]
-use std::rc::Rc as Shared;
-#[cfg(not(target_os = "zkvm"))]
 use std::sync::Arc as Shared;
 use std::{cmp::Ordering, fmt, ops::Index};
 

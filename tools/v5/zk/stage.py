@@ -4,12 +4,12 @@ from pathlib import Path
 import shutil
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
+ROOT = HERE.parents[2] / "legacy/v4"
 
 
 def stage(out):
     out = out.resolve()
-    if out.is_relative_to(ROOT):
+    if out.is_relative_to(HERE.parents[2]):
         raise ValueError("choose a fresh directory outside the checkout")
     out.mkdir(mode=0o700)
     for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml"):

@@ -62,6 +62,7 @@ class PackageTests(unittest.TestCase):
                       patch.object(builder.platform, 'machine', return_value='test'),
                       patch.object(builder, 'CLI_NAME', name),
                       patch('payload.CLI_NAME', name),
+                      patch.object(builder, 'checked_profile'),
                       patch.object(builder, 'run_cli', return_value=b'--stop-on-stdin-eof'),
                       patch.object(builder.subprocess, 'run', side_effect=external),
                       contextlib.redirect_stdout(io.StringIO())):

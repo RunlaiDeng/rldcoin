@@ -15,9 +15,24 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "research-vm"))
-from network import HOST, STATUS, check_folder, endpoint as rsa_endpoint, get, load, private_file, require
+from network import HOST, STATUS, check_folder, get, load, private_file, require
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import certs
+import hashlib
+
+
+def rsa_endpoint(folder, role, port, env):
+    cert = folder / (role + '.pem')
+    cmd = ['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '30',
+           '-sha256', '-subj', '/CN=' + HOST, '-addext', 'subjectAltName=IP:' + HOST,
+           '-addext', 'basicConstraints=critical,CA:FALSE', '-addext', 'extendedKeyUsage=serverAuth',
+           '-addext', 'keyUsage=critical,digitalSignature', '-out', cert,
+           '-keyout', folder / (role + '.key')]
+    subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                   check=True, timeout=30, umask=0o077)
+    der = ssl.PEM_cert_to_DER_cert(private_file(cert).read_text())
+    return dict(node=f'https://{HOST}:{port}', tls_certificate=str(cert),
+                tls_pin=hashlib.sha256(der).hexdigest())
 
 
 def client(binary, url, *args):

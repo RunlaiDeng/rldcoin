@@ -1,73 +1,48 @@
-"""Native disposable wallet + lifetime-pipe checks against a loopback 503 only."""
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+"""Disposable V5 wallet and lifetime-pipe tests without a running node."""
 import json
 import os
 from pathlib import Path
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from client import Bundle, Wallet, passphrase, wipe, Unavailable, run_cli, mine, event
+from client import Wallet, passphrase, wipe, Unavailable, run_cli, event, certificate_chain, v5_profile
+
+CERT = Path(__file__).resolve().parents[1] / 'crates/cli/tests/support/loopback.crt'
 
 
 def check_descriptor(command, wallet, data, pub, endpoint):
-    # Isolated fixture. The desktop's production URL parser still requires pinned HTTPS.
+    # Test only the native command here. A GUI profile additionally needs signed genesis.
     base = wallet.folder
     identity = str(base / 'identity.json')
     profile = base / 'proof.json'
     descriptor = str(base / 'currency.json')
     domain = run_cli([*command, 'domain', 'identity', *wallet.args, '--output', identity],
                      data).decode('ascii').strip()
-    host = json.loads(run_cli([*command, 'profile']))
+    host = v5_profile(command)
     profile.write_text(json.dumps(host['proof_profile']), encoding='utf-8')
     currency = run_cli([
         *command, 'currency', 'draft', '--bootstrap-identity', identity,
         '--bootstrap-validator', pub, '--proof-profile', str(profile),
         '--network', 'research', '--issuance-start', '1893456000', '--output', descriptor,
     ]).decode('ascii').strip()
-    bundle = Bundle(command, currency, ('--node', endpoint, '--currency', descriptor), endpoint, domain)
-    bundle.check()
-    return bundle
-
-
-class NoWork(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
-    def do_GET(self):
-        if self.path.split('?', 1)[0] == '/v1/work':
-            self.server.seen.set()
-        else:
-            self.server.unexpected.set()
-        self.send_response(503)
-        self.send_header('Content-Length', '0')
-        self.end_headers()
-
-    def do_POST(self):
-        self.server.unexpected.set()
-        self.send_error(405)
-
-
-def check_frontend(bundle, wallet, data):
-    stop = threading.Event()
-    observed = []
-
-    def notify(kind, _):
-        if kind == 'offline':
-            observed.append(time.monotonic())
-            stop.set()
-
-    timeout = threading.Timer(30, stop.set)
-    timeout.start()
-    try:
-        mine(bundle, wallet, 1, data.copy(), stop, notify)
-    finally:
-        timeout.cancel()
-    if not observed or time.monotonic() - observed[0] >= 4:
-        raise RuntimeError('Desktop controller failed to stop the waiting child promptly.')
+    flags = ['--node', endpoint, '--currency', descriptor, '--expected-domain', domain,
+             '--tls-certificate', str(CERT), '--tls-pin', certificate_chain(CERT)]
+    report = json.loads(run_cli([*command, 'mine-check', *flags]))
+    if (report['currency'] != currency or report['network'] != 'research'
+            or report['node_contacted'] or report['wallet_opened'] or report['mining_started']):
+        raise RuntimeError('Unexpected V5 research preflight.')
+    for bad in (flags[:-2], flags[:-4], ['--node', endpoint.replace('https:', 'http:'), *flags[2:]]):
+        try:
+            run_cli([*command, 'mine-check', *bad])
+        except Unavailable:
+            continue
+        raise RuntimeError('Unpinned or plaintext endpoint accepted.')
+    return flags
 
 
 # For the parent-crash case the direct parent, and only writer, exits without
@@ -137,31 +112,19 @@ def check_pipe(command, folder, data, parent_exit):
 
 
 def check_no_work(command, wallet, data, pub):
-    with ThreadingHTTPServer(('127.0.0.1', 0), NoWork) as server:
-        server.seen, server.unexpected = threading.Event(), threading.Event()
-        endpoint = f'http://127.0.0.1:{server.server_port}'
-        service = threading.Thread(target=server.serve_forever, daemon=True)
-        service.start()
-        try:
-            bundle = check_descriptor(command, wallet, data, pub, endpoint)
-            if server.seen.is_set():
-                raise RuntimeError('Offline preflight contacted the fixture.')
-            check_frontend(bundle, wallet, data)
-            if not server.seen.is_set():
-                raise RuntimeError('The desktop did not request work from the fixture.')
-            args = [*command, 'mine', *bundle.check(), *wallet.args, '--stop-on-stdin-eof']
-            for parent_exit in (False, True):
-                server.seen.clear()
-                check_pipe(args, wallet.folder, data, parent_exit)
-                if not server.seen.is_set() or server.unexpected.is_set():
-                    raise RuntimeError('Only the isolated work endpoint may be requested.')
-        finally:
-            server.shutdown()
-            service.join(timeout=5)
+    # Hold a local port without listening. No work, server key or external network.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as port:
+        port.bind(('127.0.0.1', 0))
+        endpoint = f'https://127.0.0.1:{port.getsockname()[1]}'
+        flags = check_descriptor(command, wallet, data, pub, endpoint)
+        args = [*command, 'mine', *flags, *wallet.args, '--stop-on-stdin-eof']
+        for parent_exit in (False, True):
+            check_pipe(args, wallet.folder, data, parent_exit)
 
 
 def check(executable):
     command = (str(Path(executable).resolve(strict=True)),)
+    v5_profile(command)
     if b'--stop-on-stdin-eof' not in run_cli([*command, 'mine', '--help']):
         raise RuntimeError('Bundled CLI does not support monitored mining.')
     with tempfile.TemporaryDirectory(prefix='rld-desktop-') as folder:
@@ -180,7 +143,7 @@ def check(executable):
                 raise RuntimeError('Unexpected test wallet unlock.')
         finally:
             wipe(data)
-    print('Disposable wallet, offline descriptor, loopback 503, EOF and owner-exit checks passed.')
+    print('Disposable wallet, offline descriptor, pinned HTTPS, EOF and owner-exit checks passed.')
 
 
 if __name__ == '__main__':

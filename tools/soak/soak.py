@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from contextlib import closing
+import hashlib
 import http.client
 import json
 import os
@@ -15,7 +16,11 @@ import time
 import uuid
 
 
-PROTOCOL = "RLD-PAYMENT-CTRL-2"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "research-vm"))
+import network
+from v5_certs import verify_leaf
+
+PROTOCOL = "RLD-PAYMENT-CTRL-5"
 INTERVAL_MS = 60_000
 SLOTS = 30 * 24 * 60
 CLOCK_TOLERANCE_MS = 2_000
@@ -63,13 +68,16 @@ def validate_plan(plan):
             and identifier(plan["currency"]) and identifier(plan["source_digest"]),
             "invalid research pins")
     ports = plan["ports"]
+    pins = plan.get("tls_pins")
+    require(isinstance(pins, dict) and isinstance(ports, dict) and pins.keys() == ports.keys()
+            and all(identifier(pin) for pin in pins.values()), "need V5 certificate pins")
     require(isinstance(ports, dict) and len(ports) == 3 and all(map(identifier, ports))
             and plan["currency"] not in ports
-            and all(type(p) is int and 1 <= p <= 65535 for p in ports.values())
+            and all(type(p) is int and 1024 <= p <= 65535 for p in ports.values())
             and len(set(ports.values())) == 3, "need three distinct domain IDs and local ports")
 
 
-def make_plan(rld, descriptor, currency, domains):
+def make_plan(rld, descriptor, currency, domains, tls_dir):
     def inspect(*cmd):
         result = subprocess.run([str(rld.resolve(strict=True)), *cmd],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -82,33 +90,32 @@ def make_plan(rld, descriptor, currency, domains):
         domain, _, port = entry.partition("=")
         require(port.isascii() and port.isdecimal(), "expected ID=PORT")
         ports[domain] = int(port)
+    pins = {domain: hashlib.sha256(verify_leaf(network.private_file(tls_dir / f"{port}.pem"))).hexdigest()
+            for domain, port in ports.items()}
     profile = inspect("profile")
     plan = dict(currency=currency, ports=ports, network="research", protocol=PROTOCOL,
-                source_digest=profile["source_digest"])
+                source_digest=profile["source_digest"], tls_pins=pins)
     validate_plan(plan)
     info = inspect("currency", "inspect", "--input", str(descriptor.resolve(strict=True)))
     require(info["network"] == "research" and info["currency"] == currency
             and info["initial_allocation_RLD"] == "0" and info["cap_RLD"] == "4096000000"
-            and isinstance(profile["proof_profile"], dict) and profile["proof_profile"]
+            and isinstance(profile["proof_profile"], dict) and profile["proof_profile"].get("backend") == network.FULL_REPLAY_BACKEND
             and info["proof"] == profile["proof_profile"], "research descriptor mismatch")
     return plan
 
 
-def read_local(port):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    try:
-        conn.request("GET", "/v1/status", headers={"Connection": "close"})
-        reply = conn.getresponse()
-        require(reply.status == 200, f"http_{reply.status}")
-        require(reply.getheader("Content-Encoding") in (None, "identity"), "encoding")
-        length = reply.getheader("Content-Length")
-        if length is not None:
-            require(length.isdecimal() and 0 < int(length) <= BODY_LIMIT, "body_size")
-        raw = reply.read(BODY_LIMIT + 1)
-        require(length is None or len(raw) == int(length), "truncated")
-        return raw
-    finally:
-        conn.close()
+def reader(plan, tls_dir):
+    pins = {port: plan["tls_pins"][domain] for domain, port in plan["ports"].items()}
+
+    def read(port):
+        peer = dict(node=f"https://127.0.0.1:{port}", tls_certificate=str(tls_dir / f"{port}.pem"),
+                    tls_pin=pins[port])
+        try:
+            return network.get(peer, network.STATUS, timeout=5)
+        except network.Failure as exc:
+            raise ValueError("tls_or_reply") from exc
+
+    return read
 
 
 def status(raw, plan, domain):
@@ -188,7 +195,7 @@ def discontinuity(before, after):
     return wall < 0 or mono < 0 or abs(wall - mono) > CLOCK_TOLERANCE_MS
 
 
-def sample_round(db, start, plan, session, get=read_local):
+def sample_round(db, start, plan, session, get):
     # Reserve the minute durably before any I/O. Missing sample rows survive a crash.
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -247,12 +254,13 @@ def sample_round(db, start, plan, session, get=read_local):
     return slot
 
 
-def run(path, once):
+def run(path, once, tls_dir):
     with closing(open_db(path, "rw")) as db:
         start, plan = trial(db)
+        get = reader(plan, tls_dir)
         session = uuid.uuid4().hex
         while True:
-            slot = sample_round(db, start, plan, session)
+            slot = sample_round(db, start, plan, session, get)
             if slot is None or once:
                 return
             wait_ms = start + (slot + 1) * INTERVAL_MS - clock()[0]
@@ -381,17 +389,19 @@ def main():
     init.add_argument("--domain", required=True, action="append", metavar="ID=PORT")
     collect = commands.add_parser("run")
     collect.add_argument("--once", action="store_true")
+    for sub in (init, collect):
+        sub.add_argument("--tls-dir", required=True, type=Path, help="trusted directory of PORT.pem files")
     for sub in (init, collect, commands.add_parser("report")):
         sub.add_argument("--db", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "init":
-            initialize(args.db, make_plan(args.rld, args.descriptor, args.currency, args.domain))
+            initialize(args.db, make_plan(args.rld, args.descriptor, args.currency, args.domain, args.tls_dir))
         elif args.command == "run":
-            run(args.db, args.once)
+            run(args.db, args.once, args.tls_dir)
         else:
             print(json.dumps(report(args.db), sort_keys=True, indent=2))
-    except (ValueError, TypeError, KeyError, OSError, sqlite3.Error, RecursionError,
+    except (network.Failure, ValueError, TypeError, KeyError, OSError, sqlite3.Error, RecursionError,
             subprocess.SubprocessError) as exc:
         print(f"Research sampler stopped. {exc}", file=sys.stderr)
         return 1

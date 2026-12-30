@@ -1,5 +1,6 @@
 //! Process-level regressions for wallet-free offline CLI startup.
 //! These tests never create/open a wallet, perform work, or contact a node.
+mod support;
 use rld_protocol::{
     codec::{Amount, Id},
     model::{Currency, Limits},
@@ -111,7 +112,7 @@ fn resource_bounds_fail_with_specific_messages_before_file_access() {
 #[test]
 fn bad_endpoint_and_incomplete_tls_configuration_fail_before_file_access() {
     check_invalid("ftp://invalid.example", &[], "HTTPS required");
-    check_invalid("http://invalid.example", &[], "literal loopback");
+    check_invalid("http://invalid.example", &[], "HTTPS required");
     check_invalid(
         "https://invalid.example/?x=1",
         &[],
@@ -197,6 +198,14 @@ impl PublicDescriptor {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if !extra.contains(&"--tls-certificate") && !extra.contains(&"--tls-pin") {
+            cmd.args([
+                "--tls-certificate",
+                support::CERT,
+                "--tls-pin",
+                &support::pin(),
+            ]);
+        }
         cmd
     }
 
@@ -214,6 +223,74 @@ impl PublicDescriptor {
 impl Drop for PublicDescriptor {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn currency_draft_defaults_to_pinned_v5_research_and_rejects_downgrades() {
+    let fixture = PublicDescriptor::new();
+    let identity = rld_protocol::model::DomainIdentity {
+        key: rld_protocol::pq::public(&[22; 32]),
+        nonce: Id([1; 32]),
+    };
+    fs::write(
+        fixture.path.join("identity.json"),
+        serde_json::to_vec(&identity).unwrap(),
+    )
+    .unwrap();
+    let validator = rld_protocol::pq::public(&[23; 32]).to_string();
+    let draft = |name: &str, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rld"))
+            .current_dir(&fixture.path)
+            .args([
+                "currency",
+                "draft",
+                "--bootstrap-identity",
+                "identity.json",
+                "--bootstrap-validator",
+                &validator,
+                "--issuance-start",
+                "1767225600",
+                "--output",
+                name,
+            ])
+            .args(extra)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let profile = fixture.path.join("profile.json");
+    fs::write(
+        &profile,
+        serde_json::to_vec(&fixture.currency.proof).unwrap(),
+    )
+    .unwrap();
+    for (name, extra) in [
+        ("default.json", &[][..]),
+        ("explicit.json", &["--proof-profile", "profile.json"][..]),
+    ] {
+        let output = draft(name, extra);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let currency: Currency =
+            serde_json::from_slice(&fs::read(fixture.path.join(name)).unwrap()).unwrap();
+        assert_eq!(currency.bootstrap, identity.id());
+        assert_eq!(currency.network, "research");
+        assert_eq!(currency.proof, fixture.currency.proof);
+    }
+    let mut mismatched = fixture.currency.proof.clone();
+    mismatched.native_image = Id([53; 32]);
+    fs::write(&profile, serde_json::to_vec(&mismatched).unwrap()).unwrap();
+    for extra in [
+        ["--network", "monetary"],
+        ["--proof-profile", "profile.json"],
+    ] {
+        let output = draft("invalid.json", &extra);
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(!fixture.path.join("invalid.json").exists());
     }
 }
 
@@ -247,13 +324,13 @@ fn currency_inspection_rejects_legacy_units_even_with_current_images() {
 }
 
 #[tokio::test]
-async fn monetary_mining_requires_signed_genesis_before_wallet_or_work() {
+async fn monetary_mining_is_rejected_before_wallet_or_work() {
     let mut fixture = PublicDescriptor::new();
     fixture.currency.network = "monetary".into();
     fixture.write();
-    let output = fixture.check("http://127.0.0.1:18443", &[]).await;
+    let output = fixture.check("https://127.0.0.1:18443", &[]).await;
     assert!(!output.status.success() && output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("monetary mining requires signed"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("V5 requires a research currency"));
 }
 
 #[tokio::test]
@@ -269,7 +346,7 @@ async fn historic_programs_are_rejected_without_touching_the_descriptor() {
     assert_ne!(active, fixture.currency.id());
     let path = fixture.path.join("currency.json");
     let before = fs::read(&path).unwrap();
-    let output = fixture.check("http://127.0.0.1:18443", &[]).await;
+    let output = fixture.check("https://127.0.0.1:18443", &[]).await;
     assert!(!output.status.success() && output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("unbound proof programs"));
     assert_eq!(fs::read(path).unwrap(), before);
@@ -280,7 +357,7 @@ async fn mine_check_needs_no_wallet_and_makes_no_connection() {
     let fixture = PublicDescriptor::new();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let endpoint = format!("https://{}", listener.local_addr().unwrap());
     for (extra, workers, refresh) in [
         (&[][..], 1, 2),
         (&["--threads", "3", "--refresh-seconds", "5"][..], 3, 5),
@@ -318,7 +395,7 @@ async fn mine_check_needs_no_wallet_and_makes_no_connection() {
 #[tokio::test]
 async fn mine_check_rejects_bad_config_without_a_success_report() {
     let mut fixture = PublicDescriptor::new();
-    let loopback = "http://127.0.0.1:18443";
+    let loopback = "https://127.0.0.1:18443";
     for (endpoint, extra, expected) in [
         (
             loopback,
@@ -335,7 +412,7 @@ async fn mine_check_rejects_bad_config_without_a_success_report() {
             &["--refresh-seconds", "0"][..],
             "--refresh-seconds must be in 1..=60",
         ),
-        ("http://invalid.example", &[][..], "literal loopback"),
+        ("http://invalid.example", &[][..], "HTTPS required"),
         (
             "https://invalid.example",
             &["--tls-certificate", "missing.pem"][..],
@@ -366,9 +443,9 @@ async fn status_response(body: Vec<u8>) -> Output {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let endpoint = format!("https://{}", listener.local_addr().unwrap());
     let peer = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut stream = support::accept(&listener).await;
         let mut head = Vec::new();
         while !head.ends_with(b"\r\n\r\n") {
             assert!(head.len() < 4096);
@@ -390,7 +467,16 @@ async fn status_response(body: Vec<u8>) -> Output {
     let output = tokio::time::timeout(
         Duration::from_secs(10),
         tokio::process::Command::new(env!("CARGO_BIN_EXE_rld"))
-            .args(["node", "status", "--node", &endpoint])
+            .args([
+                "node",
+                "status",
+                "--node",
+                &endpoint,
+                "--tls-certificate",
+                support::CERT,
+                "--tls-pin",
+                &support::pin(),
+            ])
             .kill_on_drop(true)
             .stdin(Stdio::null())
             .output(),
@@ -480,59 +566,25 @@ async fn status_cli_rejects_successful_responses_that_are_not_node_observations(
     }
 }
 
-#[cfg(unix)]
 #[test]
-fn profile_requires_exact_prover_output_and_a_successful_exit() {
-    use std::os::unix::fs::PermissionsExt;
-    let directory = std::env::temp_dir().join(format!(
-        "rld-profile-test-{}-{:016x}",
-        std::process::id(),
-        rand::random::<u64>()
-    ));
-    fs::create_dir(&directory).unwrap();
-    let program = directory.join("profile-fixture");
-    // A local process fixture for the JSON interface only. No proofs or keys.
-    let invoke = |body: &str, exit: i32| {
-        fs::write(&program, format!(
-            "#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = profile ] || exit 2\nprintf '%s' '{body}'\nexit {exit}\n"
-        )).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-        run(&["profile", "--prover", program.to_str().unwrap()])
-    };
-    let binding: Value = serde_json::from_str(PROFILE).unwrap();
-    let expected = &binding["proof_profile"];
-    let checked = invoke(&expected.to_string(), 0);
-    assert!(
-        checked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&checked.stderr)
-    );
-    assert_eq!(checked.stdout, run(&["profile"]).stdout);
-    for field in expected.as_object().unwrap().keys() {
-        let mut changed = expected.clone();
-        changed[field] = json!("00".repeat(32));
-        let result = invoke(&changed.to_string(), 0);
-        assert!(!result.status.success() && result.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&result.stderr).contains(field));
-    }
-    let positional = json!([
-        expected["native_image"],
-        expected["controller_image"],
-        expected["control_root"],
-        expected["verifier_parameters"],
-        expected["backend"]
-    ]);
-    for (text, status) in [
-        (positional.to_string(), 0),
-        (expected.to_string(), 1),
-        ("{}".to_string(), 0),
-        (format!("{expected} {expected}"), 0),
-        (format!("{expected}{}", " ".repeat(16384)), 0),
+fn profile_rejects_external_provers() {
+    let output = run(&["profile", "--prover", "not-a-program"]);
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected argument"));
+    let help = run(&["profile", "--help"]);
+    assert!(help.status.success());
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("--prover"));
+    for (command, subcommand) in [
+        ("node", "mint-index-certificate"),
+        ("controller", "release"),
     ] {
-        let result = invoke(&text, status);
-        assert!(!result.status.success() && result.stdout.is_empty());
+        let help = run(&[command, subcommand, "--help"]);
+        assert!(help.status.success());
+        assert!(!String::from_utf8_lossy(&help.stdout).contains("--receipt"));
+        let output = run(&[command, subcommand, "--receipt", "not-a-receipt"]);
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected argument"));
     }
-    fs::remove_dir_all(&directory).unwrap();
 }
 
 #[test]
@@ -540,7 +592,7 @@ fn remote_drafts_require_explicit_research_checkpoint_and_local_payment() {
     let mut fixture = PublicDescriptor::new();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let endpoint = format!("https://{}", listener.local_addr().unwrap());
     let valid = Id([3; 32]).to_string();
     let zero = Id::ZERO.to_string();
     fs::write(
@@ -564,6 +616,10 @@ fn remote_drafts_require_explicit_research_checkpoint_and_local_payment() {
                 "remote-draft",
                 "--node",
                 &endpoint,
+                "--tls-certificate",
+                support::CERT,
+                "--tls-pin",
+                &support::pin(),
                 "--currency",
                 "currency.json",
                 "--domain",

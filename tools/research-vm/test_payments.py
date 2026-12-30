@@ -1,12 +1,10 @@
-"""Offline shape and failure-path tests. No network, rld, prover or mining."""
+"""Offline shape and failure-path tests. No external network, rld or mining."""
 import argparse
 import copy
-import hashlib
 import io
 import json
 import os
 from pathlib import Path
-import ssl
 import subprocess
 import sys
 import tempfile
@@ -65,9 +63,9 @@ def balance(party, height, entries):
 class Accounting(unittest.TestCase):
     def test_canonical_output_id_and_requests(self):
         self.assertEqual(p.output_id(token(1), token(2)),
-                         '4e03ddb81f61bbe37d462320a9c2d8565bc45f9387360119b6e67568938ef07b')
+                         'd91d8166c8efb207ac227e41c44f7dcefa0a42b52e56f5bdeffab681ae2af5c4')
         self.assertEqual(p.output_id(token(1), token(2), 3),
-                         'e4ba2196409e0e55dc8be349f9ddb128a434897f616fe0f2cf8f5a3cb0de68a7')
+                         '753b1742c89da7e622881a06c3366ea9c9fccc983c41a74fdfacfe9609aa9e89')
         for h in (1, 2):
             self.assertEqual(p.request_for(plan(h), h, COVER), {
                 'kind': 'local_payment', 'cover': COVER, 'inputs': [plan(h)['outputs'][-1]],
@@ -146,7 +144,8 @@ class Safety(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name)
-        self.lab = Mock(work=self.work, rld=self.work / 'rld', full_replay=False, env={})
+        self.lab = Mock(work=self.work, rld=self.work / 'rld', full_replay=True,
+                        env={'RLD_PUBLIC_INVENTORY': str(self.work / 'admission.cbor')})
 
     def test_no_ci_or_unbounded_search(self):
         for env, limit in [({'CI': 'true'}, 30), ({}, 0), ({}, 86401)]:
@@ -222,7 +221,9 @@ class Safety(unittest.TestCase):
 
     def test_refuse_missing_receipt_or_different_genesis(self):
         initial = dict(BINDINGS, status='INITIALIZED', network='research',
-                       height=0, issued_RLD='0', validators=4)
+                       height=0, issued_RLD='0', validators=4,
+                       full_replay=True, backend=p.network.FULL_REPLAY_BACKEND)
+        write_new(self.work / 'admission.cbor', b'fixture')
         self.lab.resume.return_value = initial
         save(self.work / 'initialized.json', initial)
         self.lab.assemble.side_effect = FileNotFoundError()
@@ -234,21 +235,17 @@ class Safety(unittest.TestCase):
             p.admission(self.lab)
 
     def test_only_distinct_pinned_loopback_endpoints(self):
-        info = dict(BINDINGS, network='research', session='session-test',
+        info = dict(BINDINGS, network='research', session='session-test', full_replay=True,
+                    backend=p.network.FULL_REPLAY_BACKEND,
                     replicas=['replica-2', 'replica-3', 'replica-4'])
         session = self.work / info['session']
         session.mkdir(0o700)
         for i, role in enumerate((*p.ROLES, *info['replicas'])):
-            cert = session / (role + '.pem')
-            # Only test parsing and pinning in memory. No TLS server is started.
-            der = role.encode()
-            write_new(cert, ssl.DER_cert_to_PEM_cert(der).encode('ascii'))
-            info[role] = dict(node=f'https://127.0.0.1:{18443 + i}', read_port=18081 + i,
-                              tls_certificate=str(cert), tls_pin=hashlib.sha256(der).hexdigest())
+            info[role] = p.network.endpoint(session, role, 18443 + i, {'PATH': os.defpath})
         api, ports = p.endpoints(self.work, BINDINGS, info)
-        self.assertEqual(ports, dict(validator=18081, observer=18082))
+        self.assertEqual(ports, dict(validator=18443, observer=18444))
         self.assertIn(info['observer']['tls_pin'], api['observer'])
-        for field, value in [('node', 'https://example.com:18443'), ('read_port', 18082),
+        for field, value in [('node', 'https://example.com:18443'), ('node', info['observer']['node']),
                              ('tls_pin', token(20)), ('tls_certificate', '/tmp/cert.pem')]:
             modified = copy.deepcopy(info)
             modified['validator'][field] = value
@@ -368,16 +365,16 @@ class Safety(unittest.TestCase):
     def test_verifier_inherits_only_selected_inventory(self):
         lab = p.Lab(self.work, self.work)
         with patch.dict(os.environ, {'RLD_PUBLIC_INVENTORY': '/wrong'}):
-            for replay in (False, True, False):
-                lab.select_backend(replay)
-                observed = p.run_tool(lab, sys.executable, '-I', '-B', '-c',
-                                      'import os,tempfile;print(tempfile.gettempdir());'
-                                      'print(os.getenv("RLD_PUBLIC_INVENTORY","unset"))')
-                scratch, inventory = observed.splitlines()
-                self.assertEqual(Path(scratch).parent, self.work)
-                self.assertFalse(Path(scratch).exists())
-                self.assertEqual(inventory, str(self.work.resolve() / 'admission.cbor')
-                                 if replay else 'unset')
+            with self.assertRaises(Failure):
+                lab.select_backend(False)
+            lab.select_backend(True)
+            observed = p.run_tool(lab, sys.executable, '-I', '-B', '-c',
+                                  'import os,tempfile;print(tempfile.gettempdir());'
+                                  'print(os.environ["RLD_PUBLIC_INVENTORY"])')
+            scratch, inventory = observed.splitlines()
+            self.assertEqual(Path(scratch).parent, self.work)
+            self.assertFalse(Path(scratch).exists())
+            self.assertEqual(inventory, str(self.work.resolve() / 'admission.cbor'))
 
     def test_status_retries_transient_disconnect_only(self):
         trial = object.__new__(p.Trial)
@@ -530,11 +527,11 @@ class Safety(unittest.TestCase):
         trial = object.__new__(p.Trial)
         trial.folder, trial.plan, trial.checkpoints = self.work, plan(3), CHECKPOINTS
         trial.lab, trial.verifier = self.lab, self.work / 'settlement'
-        trial.ports = dict(validator=18081, observer=18082)
         with patch('payments.run_tool', side_effect=['COLLECTED', json.dumps({'queued': True})]) as run:
             with self.assertRaises(Failure):
                 trial.replay()
-        self.assertIn(p.CAPTURE, run.call_args_list[0].args)
+        self.assertEqual(run.call_args_list[0].args[4:9],
+                         (p.CAPTURE, '--plan', self.work / 'plan.json', '--work', self.work))
         self.assertIn(trial.verifier, run.call_args_list[1].args)
         self.assertEqual(list(self.work.rglob('verified.json')), [])
 

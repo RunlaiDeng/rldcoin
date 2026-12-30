@@ -1,5 +1,7 @@
 # Implementation and unresolved obligations
 
+> Historical V4 reference. For the default V5 build, use the [current guide](operations/NATIVE_V5.zh-CN.md) and the [Linux lab](../tools/research-vm/README.zh-CN.md).
+
 ## Monetary rules implemented in the native relation
 
 The currency descriptor fixes 4,096 roots, 1,000,000 slots per root, a reward of

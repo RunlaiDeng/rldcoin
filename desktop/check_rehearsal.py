@@ -25,8 +25,8 @@ def check(work, cli):
     info = load(work / 'endpoints.json')
     payments.endpoints(work, bindings, info)  # authenticated loopback endpoints only
     observer = info['observer']
-    replay = initial.get('full_replay', False)
-    require(type(replay) is bool and info.get('full_replay', False) is replay,
+    require(initial.get('full_replay') is True and info.get('full_replay') is True
+            and initial.get('backend') == client.REPLAY_BACKEND,
             'Unexpected research backend')
     folder = network.check_folder(work / 'payments')
     progress = load(folder / 'progress.json')
@@ -53,7 +53,7 @@ def check(work, cli):
             node=observer['node'], tls_pin=observer['tls_pin'],
             expected_currency=bindings['currency'], expected_domain=bindings['domain'],
             expected_genesis=bindings['genesis'],
-            inventory=work / 'admission.cbor' if replay else None, output=source))
+            inventory=work / 'admission.cbor', output=source))
         manifest = client.parse_object((source / 'research.json').read_bytes())
         require(manifest['source_digest'] == identifier(info['source_digest']),
                 'CLI does not match running nodes')
@@ -66,7 +66,7 @@ def check(work, cli):
         require(all(row.height == 3 and row.head == checkpoint for row in rows)
                 and [row.amount for row in rows] == expected, 'Desktop balance or head mismatch')
         return dict(status='VERIFIED_DESKTOP_RESEARCH_BALANCES', network=bundle.network,
-                    full_replay=replay, height=3, checkpoint=checkpoint,
+                    full_replay=True, height=3, checkpoint=checkpoint,
                     balances_atomic={name: str(row.amount) for name, row in zip('ABC', rows)},
                     mainnet_qualified=False)
 

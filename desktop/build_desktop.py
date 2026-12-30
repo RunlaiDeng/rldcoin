@@ -8,50 +8,41 @@ import sys
 import tempfile
 from zipfile import ZipFile
 
-from client import (Bundle, CLI_NAME, MAINNET_FILES, PINNED_RESEARCH_FILES, PROFILE_FILES, REPLAY_FILES, certificate_chain,
-                    require, run_cli, sha256)
+from client import Bundle, CLI_NAME, PROFILE_FILES, require, run_cli, sha256
+from prepare_profile import checked_profile, checked_certificate
 from payload import pack_payload
 
 HERE = Path(__file__).resolve().parent
 APP = 'RldcoinResearch'
 
 
-def stage(source, cli, profile, *, mainnet=None, manifest_sha256=None):
-    require((mainnet is None) == (manifest_sha256 is None)
-            and (mainnet is None or profile is None),
-            'A mainnet build requires its own profile and independently verified manifest digest.')
+def stage(source, cli, profile):
     source.mkdir()
-    require(cli.is_file())
+    require(cli.is_file() and not cli.is_symlink())
     shutil.copy2(cli, source / CLI_NAME)
+    checked_profile(source / CLI_NAME)
     require(b'--stop-on-stdin-eof' in run_cli([str(source / CLI_NAME), 'mine', '--help']))
-    folder = mainnet if mainnet is not None else profile
-    if folder is not None:
-        expected = MAINNET_FILES if mainnet is not None else PROFILE_FILES
-        if mainnet is None and (folder / 'genesis.json').exists():
-            expected = REPLAY_FILES if (folder / 'admission.cbor').exists() else PINNED_RESEARCH_FILES
-        require(folder.is_dir() and not folder.is_symlink()
-                and {p.name for p in folder.iterdir()} == expected,
-                'Only reviewed public profile files may be packaged.')
-        for name in expected:
-            original = folder / name
+    if profile is not None:
+        require(profile.is_dir() and not profile.is_symlink()
+                and {p.name for p in profile.iterdir()} == PROFILE_FILES,
+                'Only the complete public V5 research profile may be packaged.')
+        for name in PROFILE_FILES:
+            original = profile / name
             require(original.is_file() and not original.is_symlink())
             shutil.copy2(original, source / name)
+        checked_certificate(source / 'node.pem')
         sealed = {p.name: sha256(p) for p in source.iterdir()}
-        if mainnet is not None:
-            require(sealed['mainnet.json'] == manifest_sha256,
-                    'The supplied release digest does not match the mainnet manifest.')
-        certificate_chain(source / "node.pem")
         Bundle.inspect(source, sealed).check()
 
 
-def build(cli, output, profile=None, *, mainnet=None, manifest_sha256=None):
+def build(cli, output, profile=None):
     mac = sys.platform == 'darwin'
-    app = 'RldcoinMiner' if mainnet is not None else APP
+    app = APP
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='rld-build-') as work:
         root = Path(work).resolve()
         source, dist = root / 'runtime', root / 'dist'
-        stage(source, cli, profile, mainnet=mainnet, manifest_sha256=manifest_sha256)
+        stage(source, cli, profile)
         sealed, digest = pack_payload(source, root / 'runtime.zip')
         (root / '_desktop_release.py').write_text(
             f'SEALED = {sealed!r}\nDIGEST = {digest!r}\n', encoding='utf-8')
@@ -61,7 +52,7 @@ def build(cli, output, profile=None, *, mainnet=None, manifest_sha256=None):
             '--paths', str(root), '--hidden-import', '_desktop_release',
             '--add-data', 'runtime.zip:.', str(HERE / 'app.py'),
         ], cwd=root, check=True)
-        suffix = 'mainnet' if mainnet is not None else 'offline' if profile is None else 'research'
+        suffix = 'offline' if profile is None else 'research'
         target = output / f'{app}-{platform.system()}-{platform.machine()}-{suffix}.zip'
         # Check the recovered artifact, including native file modes, app layout
         # and resource symlinks. A build-directory-only check can miss these.
@@ -94,13 +85,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cli', type=Path, default=Path('target/release') / CLI_NAME)
     parser.add_argument('--output', type=Path, default=Path('target/desktop'))
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--research-dir', type=Path, help='Reviewed public research profile.')
-    mode.add_argument('--mainnet-dir', type=Path, help='Reviewed public monetary profile.')
-    parser.add_argument('--mainnet-manifest-sha256',
-                        help='Mainnet only, SHA-256 from an independently authenticated release.')
+    parser.add_argument('--research-dir', type=Path, help='Reviewed public V5 research profile.')
     args = parser.parse_args()
-    if (args.mainnet_dir is None) != (args.mainnet_manifest_sha256 is None):
-        parser.error('Supply --mainnet-dir and --mainnet-manifest-sha256 together.')
-    build(args.cli.resolve(), args.output.resolve(), args.research_dir,
-          mainnet=args.mainnet_dir, manifest_sha256=args.mainnet_manifest_sha256)
+    build(args.cli.resolve(), args.output.resolve(), args.research_dir)

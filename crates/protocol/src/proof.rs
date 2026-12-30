@@ -5,18 +5,9 @@ use crate::{
     record,
 };
 use anyhow::{Result, ensure};
-use bincode::Options;
-use risc0_zkvm::{
-    InnerReceipt, Receipt,
-    sha::{Digest, Digestible},
-};
 
 pub struct Verifier<'a> {
     pub currency: &'a Currency,
-}
-pub fn default_parameters() -> (Id, Id) {
-    let p = risc0_zkvm::SuccinctReceiptVerifierParameters::default();
-    (Id(p.control_root.into()), Id(p.digest().into()))
 }
 pub fn native_journal(h: &Checkpoint) -> Vec<u8> {
     tagged("RLD-CHECKPOINT", h.currency, h)
@@ -30,51 +21,7 @@ impl Verifier<'_> {
             p.configuration == config.id() && config.currency == self.currency.id(),
             "inventory admission binding"
         );
-        #[cfg(not(target_os = "zkvm"))]
-        if self.currency.full_replay() {
-            return crate::replay::check_inventory(self.currency, config, &p.receipt);
-        }
-        self.receipt(
-            self.currency.proof.native_image,
-            &admission_journal(config),
-            &p.receipt,
-        )
-    }
-    pub fn receipt(&self, image: Id, journal: &[u8], seal: &Blob) -> Result<()> {
-        ensure!(
-            self.currency.proof.backend == "risc0-zkvm-3.2.0-succinct",
-            "succinct proof backend required"
-        );
-        let (root, params) = default_parameters();
-        ensure!(
-            self.currency.proof.control_root == root
-                && self.currency.proof.verifier_parameters == params,
-            "unsupported verifier/control parameters"
-        );
-        ensure!(
-            seal.0.len() <= self.currency.limits.receipt_bytes as usize,
-            "receipt bytes"
-        );
-        #[cfg(target_os = "zkvm")]
-        {
-            risc0_zkvm::guest::env::verify(Digest::from(image.0), journal)
-                .map_err(|e| anyhow::anyhow!("recursive verification: {e:?}"))?;
-        }
-        #[cfg(not(target_os = "zkvm"))]
-        {
-            let receipt: Receipt = bincode::DefaultOptions::new()
-                .with_fixint_encoding()
-                .with_limit(crate::MAX_RECEIPT as u64)
-                .reject_trailing_bytes()
-                .deserialize(&seal.0)?;
-            ensure!(
-                matches!(&receipt.inner,InnerReceipt::Succinct(s) if Id(s.verifier_parameters.into())==params),
-                "only pinned unconditional succinct receipts accepted"
-            );
-            ensure!(receipt.journal.bytes == journal, "receipt journal mismatch");
-            receipt.verify(Digest::from(image.0))?;
-        }
-        Ok(())
+        crate::replay::check_inventory(self.currency, config, &p.receipt)
     }
     pub fn native(&self, p: &Certified) -> Result<()> {
         ensure!(
@@ -85,28 +32,7 @@ impl Verifier<'_> {
                 && p.header.profile == "RLD-NATIVE-RELATION-1",
             "native binding"
         );
-        #[cfg(not(target_os = "zkvm"))]
-        if self.currency.full_replay() {
-            return crate::replay::check_checkpoint(self.currency, p);
-        }
-        self.receipt(
-            self.currency.proof.native_image,
-            &native_journal(&p.header),
-            &p.receipt,
-        )?;
-        crypto::verify_quorum(
-            &p.configuration,
-            p.header.domain,
-            None,
-            &p.qc,
-            3,
-            p.header.id(),
-        )?;
-        ensure!(
-            p.qc.votes[0].sequence == p.header.sequence,
-            "checkpoint sequence"
-        );
-        Ok(())
+        crate::replay::check_checkpoint(self.currency, p)
     }
     pub fn witness(
         &self,
@@ -140,6 +66,9 @@ impl Verifier<'_> {
     }
     pub fn creation(&self, p: &Creation) -> Result<()> {
         self.native(&p.source)?;
+        self.creation_membership(p)
+    }
+    pub(crate) fn creation_membership(&self, p: &Creation) -> Result<()> {
         let c = &p.controller;
         ensure!(
             p.source.header.domain == c.source
@@ -169,7 +98,14 @@ impl Verifier<'_> {
         validate_controller(c)?;
         Ok(())
     }
-    pub fn release(&self, r: &Release) -> Result<()> {
+    /// Proposals have no quorum yet and cannot be used for credit or recovery.
+    pub fn release_candidate(&self, r: &Release) -> Result<()> {
+        ensure!(r.qc.votes.is_empty(), "unexpected proposal votes");
+        self.release_witness(r)
+    }
+
+    fn release_witness(&self, r: &Release) -> Result<()> {
+        self.currency.validate()?;
         ensure!(
             crate::codec::encode(r).len() + crate::MAX_RECEIPT + 256 * 1024
                 <= self.currency.limits.capsule_bytes as usize,
@@ -200,11 +136,28 @@ impl Verifier<'_> {
                 && material.outputs == material_outputs(c),
             "current material terms"
         );
-        self.receipt(
-            self.currency.proof.controller_image,
-            &terminal_journal(&r.terminal),
-            &r.receipt,
-        )?;
+        let witness: ControllerWitness =
+            crate::codec::decode(&r.receipt.0, self.currency.limits.receipt_bytes as usize)?;
+        ensure!(
+            witness.currency == *self.currency
+                && witness.creation == r.creation
+                && witness.terminal == r.terminal
+                && witness.material == r.material
+                && witness.covers == r.covers
+                && witness.cancellation_authorization.is_none(),
+            "controller witness must match the entire release"
+        );
+        // creation() has already verified the full source history above.
+        ensure!(
+            controller_outcome(&witness)? == r.terminal,
+            "controller execution"
+        );
+        Ok(())
+    }
+
+    pub fn release(&self, r: &Release) -> Result<()> {
+        self.release_witness(r)?;
+        let c = &r.creation.controller;
         crypto::verify_quorum(
             &c.configuration,
             c.id,
@@ -781,6 +734,9 @@ pub fn execute_controller(w: &ControllerWitness) -> Result<Terminal> {
         currency: &w.currency,
     };
     v.creation(&w.creation)?;
+    controller_outcome(w)
+}
+pub(crate) fn controller_outcome(w: &ControllerWitness) -> Result<Terminal> {
     let c = &w.creation.controller;
     validate_terminal(
         c,
@@ -823,7 +779,7 @@ pub fn execute_controller(w: &ControllerWitness) -> Result<Terminal> {
                             key: key.clone(),
                             signature: Signature {
                                 key: key.key,
-                                bytes: Blob(vec![0; 64]),
+                                bytes: Blob(vec![0; crate::pq::SIZE]),
                             },
                         })
                         .collect(),
@@ -852,21 +808,6 @@ pub fn execute_controller(w: &ControllerWitness) -> Result<Terminal> {
         _ => anyhow::bail!("unknown controller decision"),
     }
     Ok(w.terminal.clone())
-}
-
-pub fn encode_receipt(receipt: &Receipt) -> Result<Blob> {
-    ensure!(
-        matches!(receipt.inner, InnerReceipt::Succinct(_)),
-        "succinct required"
-    );
-    let bytes = bincode::DefaultOptions::new()
-        .with_fixint_encoding()
-        .serialize(receipt)?;
-    ensure!(
-        bytes.len() <= crate::MAX_RECEIPT,
-        "receipt exceeds monetary profile"
-    );
-    Ok(Blob(bytes))
 }
 
 #[derive(

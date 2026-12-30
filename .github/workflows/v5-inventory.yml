@@ -37,8 +37,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo fetch --locked
-          cargo fetch --locked --manifest-path methods/guest/Cargo.toml
+          cargo fetch --locked --manifest-path legacy/v4/Cargo.toml
+          cargo fetch --locked --manifest-path legacy/v4/methods/guest/Cargo.toml
           compiler="$RUNNER_TEMP/guest-rust.tar.gz"
           curl --fail --show-error --silent --location --retry 2 \
             --connect-timeout 15 --max-time 360 --max-filesize 490849318 \
@@ -50,7 +50,7 @@ jobs:
           tar xzf "$compiler" -C "$RUNNER_TEMP/guest-rust"
           echo "RLD_GUEST_TOOLCHAIN=$RUNNER_TEMP/guest-rust" >> "$GITHUB_ENV"
       - name: Check bundled 4.2.0 recursion programs
-        run: python3 -I -B tools/check-recursion.py
+        run: python3 -I -B legacy/v4/tools/check-recursion.py
       - name: Pin the external CPU prover and create an isolated workspace
         run: |
           set -euo pipefail

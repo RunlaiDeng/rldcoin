@@ -42,7 +42,7 @@ jobs:
           echo "LAB=$RUNNER_TEMP/succinct" >> "$GITHUB_ENV"
           python3 -I -B tools/v5/runtime/succinct.py "$RUNNER_TEMP/succinct"
           python3 -I -B tools/v5/runtime/external.py "$RUNNER_TEMP/succinct"
-          cargo fetch --locked --manifest-path methods/guest/Cargo.toml
+          cargo fetch --locked --manifest-path legacy/v4/methods/guest/Cargo.toml
           cd "$RUNNER_TEMP/succinct"
           cargo fetch --locked
           cargo fetch --locked --manifest-path methods/guest/Cargo.toml
@@ -56,7 +56,7 @@ jobs:
       - name: Stage pinned compiler and verify guest graph
         run: |
           set -euo pipefail
-          python3 -I -B tools/check-recursion.py
+          python3 -I -B legacy/v4/tools/check-recursion.py
           cd "$LAB"
           cargo fetch --locked --offline --manifest-path methods/guest/Cargo.toml
           compiler="$RUNNER_TEMP/guest-rust.tar.gz"

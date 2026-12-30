@@ -7,7 +7,9 @@ import shutil
 import sys
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
+CHECKOUT = HERE.parents[2]
+# Reproduce the archived experiments from their original, isolated input.
+ROOT = CHECKOUT / "legacy/v4"
 sys.path.insert(0, str(HERE))
 import locks
 import transport
@@ -68,7 +70,7 @@ def bind(out, original, long_run=False):
 
 def stage(out, *, long_run=False):
     out = out.resolve()
-    if out.is_relative_to(ROOT):
+    if out.is_relative_to(CHECKOUT):
         raise ValueError("use a fresh build directory outside the checkout")
     original = json.loads((ROOT / "spec/EXECUTABLE_PROFILE.json").read_bytes())
     for file in original["source_files"]:

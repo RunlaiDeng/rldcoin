@@ -363,23 +363,10 @@ impl Core {
                             .contains(&r.creation.controller, self.state.currency)?,
                     "prospective release"
                 );
-                let w = proof::ControllerWitness {
-                    currency: self.initial.currency.clone(),
-                    creation: r.creation.clone(),
-                    terminal: r.terminal.clone(),
-                    material: r.material.clone(),
-                    covers: r.covers.clone(),
-                    cancellation_authorization: None,
-                };
-                proof::execute_controller(&w)?;
                 Verifier {
                     currency: &self.initial.currency,
                 }
-                .receipt(
-                    self.initial.currency.proof.controller_image,
-                    &proof::terminal_journal(&r.terminal),
-                    &r.receipt,
-                )?;
+                .release_candidate(r)?;
             }
             Payload::Cancel(c) => {
                 consensus::validate_cancel_candidate(&self.state, &self.initial.currency, c)?
@@ -644,8 +631,15 @@ impl Core {
                     // The history is authenticated at commit and during recovery.
                     // Rebuild a portable transcript without trusting a relay or
                     // requiring a separate background prover for this network.
+                    let start = rld_protocol::replay::segment_start(h.sequence)?;
+                    let prior = if start == 0 {
+                        None
+                    } else {
+                        let boundary = self.proofs.get(start)?.context("missing prior segment")?;
+                        Some(Id::digest(&boundary.receipt.0))
+                    };
                     let mut steps = Vec::new();
-                    for block in self.history.range(0, h.sequence) {
+                    for block in self.history.range(start, h.sequence) {
                         let block = block?;
                         steps.push(proof::NativeStep {
                             batch: block.batch.clone(),
@@ -657,12 +651,17 @@ impl Core {
                         header: h.clone(),
                         configuration: c.configuration.clone(),
                         qc: c.qc.clone(),
-                        receipt: rld_protocol::replay::transcript(&self.initial.genesis, steps)?,
+                        receipt: rld_protocol::replay::transcript(
+                            &self.initial.genesis,
+                            steps,
+                            prior,
+                        )?,
                     };
                     Verifier {
                         currency: &self.initial.currency,
                     }
                     .native(&proof)?;
+                    rld_protocol::replay::retain_segment(&proof)?;
                     self.proofs.insert_verified(&proof)?;
                 }
                 for op in &c.batch.operations {

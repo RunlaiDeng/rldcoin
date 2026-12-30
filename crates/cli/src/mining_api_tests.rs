@@ -39,10 +39,10 @@ async fn fake_reply(
     reply: Option<(&'static str, Vec<u8>)>,
 ) -> Result<OperationQueueAcknowledgement> {
     let server = TcpListener::bind(("127.0.0.1", 0)).await?;
-    let endpoint = format!("http://{}", server.local_addr()?);
+    let endpoint = format!("https://{}", server.local_addr()?);
     let expected = encode(operation);
     let server = tokio::spawn(async move {
-        let (stream, _) = server.accept().await.unwrap();
+        let stream = test_tls::accept(&server).await;
         let mut stream = BufReader::new(stream);
         let mut line = String::new();
         stream.read_line(&mut line).await.unwrap();
@@ -81,11 +81,7 @@ async fn fake_reply(
         }
         stream.shutdown().await.unwrap();
     });
-    let api = Api {
-        node: endpoint,
-        tls_certificate: None,
-        tls_pin: None,
-    };
+    let api = test_api(&endpoint);
     let client = client(&api)?;
     let submit_url = format!("{}/v1/submit", api.node);
     let result = tokio::time::timeout(
@@ -267,9 +263,7 @@ fn fixture_grant(config: &Configuration, root: u32, creation: Id) -> Grant {
 }
 
 fn fixture_frontier() -> (Currency, Configuration, Grant, Segment) {
-    // Published RFC 8032 test-vector public key, not a test secret.
-    let public =
-        Id::parse("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a").unwrap();
+    let public = rld_protocol::pq::public(&[21; 32]);
     let currency = Currency {
         bootstrap: Id([1; 32]),
         roots: rld_protocol::ROOTS,
@@ -304,7 +298,7 @@ fn fixture_frontier() -> (Currency, Configuration, Grant, Segment) {
         }],
         initial_anchor: Id([4; 32]),
         succession: currency.succession,
-        signature_profile: Id::digest(b"RLD-ED25519-HEIGHT-POOL-PBFT-SUMMARY-2"),
+        signature_profile: Id::digest(b"RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1"),
         custody_profile: Id([5; 32]),
         limits: Limits::default(),
         fee_policy: FeePolicy {
@@ -352,11 +346,7 @@ async fn poll_pinned(
     expected_initial_anchor: Option<Id>,
 ) -> Result<MiningPoll> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-    let api = Api {
-        node: format!("http://{}", listener.local_addr()?),
-        tls_certificate: None,
-        tls_pin: None,
-    };
+    let api = test_api(&format!("https://{}", listener.local_addr()?));
     let covers = vec![fixture_cover(config)];
     let payload = encode(&(
         currency,
@@ -366,7 +356,7 @@ async fn poll_pinned(
         work::MintPace::default(),
     ));
     let mock = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let stream = test_tls::accept(&listener).await;
         let mut stream = BufReader::new(stream);
         let mut line = String::new();
         stream.read_line(&mut line).await.unwrap();
@@ -740,14 +730,10 @@ async fn fresh_work_discovery_pages_and_wraps_after_a_disappearing_tail() {
         (Some("1"), None, bytes(vec![second.clone()]), None),
     ];
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let api = Api {
-        node: format!("http://{}", listener.local_addr().unwrap()),
-        tls_certificate: None,
-        tls_pin: None,
-    };
+    let api = test_api(&format!("https://{}", listener.local_addr().unwrap()));
     let peer = tokio::spawn(async move {
         for (limit, after, payload, next) in cases {
-            let (stream, _) = listener.accept().await.unwrap();
+            let stream = test_tls::accept(&listener).await;
             let mut stream = BufReader::new(stream);
             let mut line = String::new();
             stream.read_line(&mut line).await.unwrap();
@@ -817,14 +803,10 @@ async fn bounded_node_reads_retry_overload_without_hiding_unavailability() {
         (vec![("503 Service Unavailable", "90")], false),
     ] {
         let server = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let api = Api {
-            node: format!("http://{}", server.local_addr().unwrap()),
-            tls_certificate: None,
-            tls_pin: None,
-        };
+        let api = test_api(&format!("https://{}", server.local_addr().unwrap()));
         let task = tokio::spawn(async move {
             for (status, retry_after) in replies {
-                let (stream, _) = server.accept().await.unwrap();
+                let stream = test_tls::accept(&server).await;
                 let mut stream = BufReader::new(stream);
                 let mut line = String::new();
                 stream.read_line(&mut line).await.unwrap();
@@ -924,18 +906,44 @@ fn monetary_policy_bounds_the_combined_minima_and_rejects_research_defaults() {
 }
 
 #[test]
+fn handoff_drafts_reject_downgrades_before_signing() {
+    let (currency, previous, _, _) = fixture_frontier();
+    let mut next = previous.clone();
+    next.epoch = 1;
+    next.first_sequence = 2;
+    let mut draft = HandoffDraft {
+        currency,
+        previous,
+        prestate: Id([7; 32]),
+        next,
+    };
+    draft.validate().unwrap();
+    let profile = draft.previous.signature_profile;
+    draft.previous.signature_profile = Id([3; 32]);
+    assert!(draft.validate().is_err());
+    draft.previous.signature_profile = profile;
+    draft.next.signature_profile = Id([4; 32]);
+    assert!(draft.validate().is_err());
+    draft.next.signature_profile = profile;
+    draft.next.domain = Id([8; 32]);
+    assert!(draft.validate().is_err());
+    draft.next.domain = draft.previous.domain;
+    draft.currency.network = "monetary".into();
+    assert!(draft.validate().is_err());
+}
+
+#[test]
 fn full_transcripts_are_a_distinct_research_currency() {
     let (mut currency, _, _, _) = fixture_frontier();
-    let old = currency.id();
-    currency.proof.backend = rld_protocol::replay::BACKEND.into();
-    assert_ne!(old, currency.id());
+    assert_eq!(currency.proof.backend, rld_protocol::replay::BACKEND);
+    let mut old = currency.clone();
+    old.proof.backend = "rld-research-full-replay-1".into();
+    assert_ne!(old.id(), currency.id());
+    assert!(old.validate().is_err());
+    assert!(!rld_node::matches_executable(&old).unwrap());
     assert!(currency.validate().is_ok());
     assert!(rld_node::matches_executable(&currency).unwrap());
     let image = currency.proof.native_image;
-    let verifier = proof::Verifier {
-        currency: &currency,
-    };
-    assert!(verifier.receipt(image, &[], &Blob(vec![])).is_err());
     currency.proof.native_image = Id([55; 32]);
     assert!(!rld_node::matches_executable(&currency).unwrap());
     currency.proof.native_image = image;

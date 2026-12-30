@@ -1,8 +1,9 @@
 [Unit]
-Description=Rldcoin monetary node
+Description=Rldcoin V5 native research node
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=/etc/rldcoin/currency.json
+ConditionPathExists=/var/lib/rldcoin/public/admission.cbor
 ConditionPathExists=/var/lib/rldcoin/node/MANIFEST
 ConditionPathExists=/var/lib/rldcoin/heads/node.cbor
 
@@ -12,6 +13,7 @@ User=rldcoin
 Group=rldcoin
 WorkingDirectory=/var/lib/rldcoin
 UMask=0077
+Environment=RLD_PUBLIC_INVENTORY=/var/lib/rldcoin/public/admission.cbor
 LoadCredentialEncrypted=vault-password:/etc/credstore.encrypted/rldcoin-vault-password
 StandardInput=file:%d/vault-password
 ExecStartPre=/opt/rldcoin/current/rld currency inspect --input /etc/rldcoin/currency.json

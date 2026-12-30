@@ -11,7 +11,6 @@ use crate::{
     table::{Key, Record, Table},
 };
 use anyhow::{Context, Result, ensure};
-#[cfg(not(target_os = "zkvm"))]
 use std::sync::Arc;
 record!(Slot {root:u32 => 0,slot:u32 => 1,event:Id => 2});
 pub fn slot_key(root: u32, slot: u32) -> Id {
@@ -46,7 +45,6 @@ impl Record for Slot {
         }
     }
 }
-#[cfg(not(target_os = "zkvm"))]
 pub trait Storage: std::fmt::Debug + Send + Sync {
     fn currency(&self) -> Id;
     fn home(&self) -> Id;
@@ -74,7 +72,6 @@ enum Backing {
         events: Table<MintRecord>,
         slots: Table<Slot>,
     },
-    #[cfg(not(target_os = "zkvm"))]
     Stored(Arc<dyn Storage>),
 }
 #[derive(Clone)]
@@ -105,11 +102,9 @@ impl PartialEq for Mints {
                     },
                 ) => a.same(b) && sa.same(sb),
                 (Backing::Tape { .. }, _) | (_, Backing::Tape { .. }) => false,
-                #[cfg(not(target_os = "zkvm"))]
                 (Backing::Stored(a), Backing::Stored(b)) => {
                     a.root() == b.root() && a.count() == b.count()
                 }
-                #[cfg(not(target_os = "zkvm"))]
                 (Backing::Stored(a), Backing::Full { events: b, .. })
                 | (Backing::Full { events: b, .. }, Backing::Stored(a)) => {
                     a.count() == b.len() as u64
@@ -164,7 +159,6 @@ impl Mints {
         match &self.backing {
             Backing::Full { events, .. } => events.len() as u64,
             Backing::Tape { events, .. } => events.count(),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.count(),
         }
     }
@@ -222,7 +216,6 @@ impl Mints {
                 );
                 Ok(events.root())
             }
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => Ok(s.root()),
         }
     }
@@ -233,7 +226,6 @@ impl Mints {
                 slots.commitment(self.currency, &format!("{}/mint-slots-aux", self.home))?
             }
             Backing::Tape { slots, .. } => slots.root(),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.slot_root(),
         };
         Ok(index::Claim {
@@ -244,7 +236,6 @@ impl Mints {
             count: self.len(),
         })
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn slot_access(&self, key: Id) -> Result<(Option<Membership>, Option<Absence>)> {
         match &self.backing {
             Backing::Full { slots, .. } => slots.query(key),
@@ -256,7 +247,6 @@ impl Mints {
         let v = match &self.backing {
             Backing::Full { events, .. } => events.get(event).cloned(),
             Backing::Tape { events, .. } => events.get(event)?,
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.get(event)?,
         };
         if let Some(v) = &v {
@@ -293,7 +283,6 @@ impl Mints {
                     Ok(v)
                 })
                 .transpose()?,
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.slot_before_or_at(key)?,
         };
         if let Some(v) = &v {
@@ -354,7 +343,6 @@ impl Mints {
                 *slots = s;
                 Ok(())
             }
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => {
                 let n = s.insert(value)?;
                 *s = n;
@@ -368,7 +356,6 @@ impl Mints {
             Backing::Tape { .. } => Box::new(std::iter::once(Err(anyhow::anyhow!(
                 "partial Mint cannot export complete records"
             )))),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.records(),
         };
         Box::new(iter.map(|v| {
@@ -386,11 +373,9 @@ impl Mints {
         match &self.backing {
             Backing::Full { events, .. } => events.witness(key),
             Backing::Tape { .. } => anyhow::bail!("partial Mint cannot issue arbitrary membership"),
-            #[cfg(not(target_os = "zkvm"))]
             Backing::Stored(s) => s.access(key)?.0.context("Mint event absent"),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn access(&self, key: Id) -> Result<(Option<Membership>, Option<Absence>)> {
         match &self.backing {
             Backing::Full { events, .. } => events.query(key),
@@ -398,7 +383,6 @@ impl Mints {
             Backing::Stored(s) => s.access(key),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn on_empty_storage(self, s: Arc<dyn Storage>) -> Result<Self> {
         ensure!(
             self.is_complete()
@@ -414,7 +398,6 @@ impl Mints {
             ..self
         })
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn seal(&mut self) -> Result<()> {
         if let Backing::Stored(s) = &mut self.backing {
             let n = s.seal()?;
@@ -422,14 +405,12 @@ impl Mints {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn snapshot(&self) -> Result<Vec<u8>> {
         match &self.backing {
             Backing::Stored(s) => s.snapshot(),
             _ => anyhow::bail!("Mint storage unavailable"),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn historical(&self, b: &[u8]) -> Result<Self> {
         match &self.backing {
             Backing::Stored(s) => Ok(Self {
@@ -439,7 +420,6 @@ impl Mints {
             _ => anyhow::bail!("Mint storage unavailable"),
         }
     }
-    #[cfg(not(target_os = "zkvm"))]
     pub fn empty_storage(&self) -> Result<Self> {
         match &self.backing {
             Backing::Stored(s) => Self::new(self.currency, self.home).on_empty_storage(s.empty()),
@@ -486,5 +466,4 @@ impl<C> minicbor::Encode<C> for Mints {
 
 pub mod index;
 record!(IndexedAccess {certificate:index::Certificate => 0,events:Access<MintRecord> => 1,slots:Access<Slot> => 2});
-#[cfg(not(target_os = "zkvm"))]
 mod capture;

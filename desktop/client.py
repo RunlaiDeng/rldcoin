@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import hashlib
-import ssl
 import json
 import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import sys
 import threading
@@ -15,13 +15,13 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 CLI_NAME = 'rld.exe' if os.name == 'nt' else 'rld'
-PROFILE_FILES = {'research.json', 'node.pem', 'currency.json'}
-PINNED_RESEARCH_FILES = PROFILE_FILES | {'genesis.json'}
-REPLAY_FILES = PINNED_RESEARCH_FILES | {'admission.cbor'}
-REPLAY_BACKEND = 'rld-research-full-replay-1'
-MAINNET_FILES = {'mainnet.json', 'node.pem', 'currency.json', 'genesis.json'}
-PINNED_KEYS = {'format', 'currency', 'domain', 'node', 'tls_pin', 'genesis',
-               'initial_anchor', 'currency_sha256', 'genesis_sha256', 'source_digest'}
+PROFILE_FILES = {'research.json', 'node.pem', 'currency.json', 'genesis.json', 'admission.cbor'}
+REPLAY_BACKEND = 'rld-v5-ml-dsa-65-segmented-replay-1'
+RESEARCH_FORMAT = 'rld-earth-research-v5'
+SIGNATURE_SCHEME = 'RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1'
+SIGNATURE_PROFILE = hashlib.sha256(SIGNATURE_SCHEME.encode('ascii')).hexdigest()
+PINNED_KEYS = {'format', 'currency', 'domain', 'node', 'tls_pin', 'genesis', 'initial_anchor',
+               'currency_sha256', 'genesis_sha256', 'inventory_sha256', 'source_digest'}
 GENESIS_NOTE = '网络启动资料未通过校验，已禁止使用本地钱包和挖矿。'
 ATOMS = 10**24
 ROOTS, SLOTS = 4096, 1_000_000
@@ -60,8 +60,12 @@ def check_windows_volume(root, drive_type=None):
     require(drive_type(root.anchor) == 3, message)
 
 
+def identifier(value):
+    return isinstance(value, str) and re.fullmatch(HEXDIGEST, value) and value != '0' * 64
+
+
 def profile_dir(currency, network='research'):
-    require(re.fullmatch(HEXDIGEST, currency) and network in ('research', 'monetary'))
+    require(identifier(currency) and network == 'research')
     if sys.platform == 'win32':
         root = Path(os.environ.get('LOCALAPPDATA', ''))
         check_windows_volume(root)
@@ -70,7 +74,7 @@ def profile_dir(currency, network='research'):
     else:
         root = Path(os.environ.get('XDG_DATA_HOME') or (Path.home() / '.local' / 'share'))
     require(root.is_absolute(), '无法定位用户目录。')
-    return root / 'Rldcoin' / network / currency
+    return root / 'Rldcoin' / 'v5' / network / currency
 
 
 def cli_environment(inventory=None):
@@ -170,14 +174,13 @@ class Wallet:
         self.folder.mkdir(parents=True, mode=0o700, exist_ok=True)
         report = parse_object(run_cli([*cli, 'key', 'create', *self.args], data))
         public = report.get('public_key')
-        require(isinstance(public, str) and re.fullmatch(HEXDIGEST, public)
-                and self.exists(), '请核对本地钱包文件。')
+        require(identifier(public) and self.exists(), '请核对本地钱包文件。')
         return public
 
     def unlock(self, cli, data):
         require(self.exists(), '请先建立本地钱包。')
         public = run_cli([*cli, 'key', 'public', *self.args], data).strip()
-        require(re.fullmatch(HEXDIGEST.encode(), public), '无法核对钱包地址。')
+        require(re.fullmatch(HEXDIGEST.encode(), public) and public != b'0'*64, '无法核对钱包地址。')
         return public.decode('ascii')
 
 
@@ -194,8 +197,8 @@ def local_wallets(primary):
 
 def mint_output(currency, operation):
     # codec::tagged("RLD-OUTPUT-ID", currency, &(operation, 0u32)).
-    require(re.fullmatch(HEXDIGEST, currency) and re.fullmatch(HEXDIGEST, operation))
-    body = (b'\x85\x6dRLD-OUTPUT-ID\x72RLD-PAYMENT-CTRL-2\x58\x20'
+    require(identifier(currency) and identifier(operation))
+    body = (b'\x85\x6dRLD-OUTPUT-ID\x72RLD-PAYMENT-CTRL-5\x58\x20'
             + bytes.fromhex(currency) + b'\x58\x20' + bytes.fromhex(operation) + b'\x00')
     return hashlib.sha256(body).hexdigest()
 
@@ -214,36 +217,40 @@ class Checkpoint:
         return f'{whole}.{rest:024d}'.rstrip('0').rstrip('.')
 
     @classmethod
-    def read(cls, raw, currency, domain, previous=None, *, anchor=None, public=None):
+    def read(cls, raw, currency, domain, previous=None, *, anchor, public):
         obj = parse_object(raw)
         height, amount = obj.get('height'), obj.get('spendable_atomic')
         note = '余额暂未核实，请稍后重试。'
-        require(re.fullmatch(HEXDIGEST, domain) and obj.get('domain') == domain,
+        require(identifier(currency) and identifier(public) and identifier(domain)
+                and obj.get('domain') == domain,
                 '账户所属域与软件包不匹配，已拒绝此余额。')
         require(obj.get('currency') == currency and type(height) is int
-                and 0 <= height < 2**64 and obj.get('prepared_escrow_excluded') is True
+                and 1 <= height <= 65_536 and obj.get('prepared_escrow_excluded') is True
                 and isinstance(obj.get('outputs'), list) and isinstance(amount, str)
                 and len(amount) <= len(str(CAP_ATOMIC))
                 and re.fullmatch(r'0|[1-9][0-9]*', amount)
                 and int(amount) <= CAP_ATOMIC, note)
         head = obj.get('checkpoint')
-        if anchor is not None:
-            require(obj.get('initial_anchor') == anchor and isinstance(head, str)
-                    and re.fullmatch(HEXDIGEST, head) and head != '0'*64 and height > 0,
-                    '余额检查点或创世锚不匹配，当前余额未知。')
-        rewards = set()
-        # The CLI has verified the native receipt. A pending operation is only
-        # attributed to this wallet if its exact unspent output can be identified.
-        # Conservatively defer attribution if any of the wallet's funds are blocked.
-        if public and head and obj.get('quarantined_atomic') == '0':
-            for out in obj['outputs']:
-                parts = out.get('components', [])
-                if (out.get('home') == domain
-                        and out.get('owner') == {'threshold': 1, 'keys': [public]}
-                        and len(parts) == 1 and parts[0].get('amount') == str(REWARD_ATOMIC)
-                        and isinstance(out.get('id'), str) and re.fullmatch(HEXDIGEST, out['id'])):
-                    rewards.add(out['id'])
-            require(len(rewards) * REWARD_ATOMIC <= int(amount), note)
+        require(identifier(anchor) and obj.get('initial_anchor') == anchor and identifier(head),
+                '余额检查点或创世锚不匹配，当前余额未知。')
+        seen, rewards = set(), set()
+        # The native verifier replays the ledger before querying this key commitment.
+        # Bind every returned output to the wallet, even when funds are quarantined.
+        for out in obj['outputs']:
+            require(isinstance(out, dict) and identifier(out.get('id')) and out['id'] not in seen
+                    and out.get('home') == domain, note)
+            seen.add(out['id'])
+            owner, parts = out.get('owner'), out.get('components')
+            require(isinstance(owner, dict) and isinstance(owner.get('keys'), list)
+                    and public in owner['keys'] and type(owner.get('threshold')) is int
+                    and 1 <= owner['threshold'] <= len(owner['keys'])
+                    and isinstance(parts, list) and parts, note)
+            if (obj.get('quarantined_atomic') == '0'
+                    and owner == {'threshold': 1, 'keys': [public]}
+                    and len(parts) == 1 and isinstance(parts[0], dict)
+                    and parts[0].get('amount') == str(REWARD_ATOMIC)):
+                rewards.add(out['id'])
+        require(len(rewards) * REWARD_ATOMIC <= int(amount), note)
         result = cls(height, int(amount), domain, head, frozenset(rewards))
         require(previous is None or result == previous or
                 (result.domain == previous.domain and result.height > previous.height),
@@ -251,106 +258,112 @@ class Checkpoint:
         return result
 
 
+def v5_profile(cli):
+    """Check the replay identifiers derived from the CLI's compiled source digest."""
+    host = parse_object(run_cli([*cli, 'profile']))
+    digest = host.get('source_digest')
+    require(identifier(digest), GENESIS_NOTE)
+    proof = {'backend': REPLAY_BACKEND}
+    for field in ('native_image', 'controller_image', 'control_root', 'verifier_parameters'):
+        tag = f'{REPLAY_BACKEND}/{field}'.encode('ascii')
+        proof[field] = hashlib.sha256(tag + bytes.fromhex(digest)).hexdigest()
+    require(host.get('proof_profile') == proof, GENESIS_NOTE)
+    return host
+
+
+def https_origin(node):
+    require(isinstance(node, str), GENESIS_NOTE)
+    try:
+        parts = urlsplit(node)
+        port = parts.port
+    except ValueError as exc:
+        raise Unavailable('节点地址无效。') from exc
+    require(parts.scheme == 'https' and parts.hostname and parts.path in ('', '/')
+            and not (parts.query or parts.fragment or '@' in parts.netloc)
+            and all(33 <= ord(c) <= 126 and c not in '\\?#' for c in node)
+            and (port is None or 1 <= port <= 65535), GENESIS_NOTE)
+    return node
+
+
 @dataclass(frozen=True)
 class Bundle:
     cli: tuple[str, ...]
     currency: str
-    api: tuple[str, ...]
     node: str
     domain: str
+    genesis: str
+    anchor: str
+    tls_pin: str
+    folder: Path
     network: str = 'research'
-    genesis: str | None = None
-    anchor: str | None = None
-    genesis_path: Path | None = None
-    inventory: Path | None = None
+
+    @property
+    def inventory(self):
+        return self.folder / 'admission.cbor'
+
+    @property
+    def api(self):
+        require(self.network == 'research' and all(identifier(value) for value in
+                (self.currency, self.domain, self.genesis, self.anchor, self.tls_pin)), GENESIS_NOTE)
+        return ('--node', https_origin(self.node), '--currency', str(self.folder / 'currency.json'),
+                '--tls-certificate', str(self.folder / 'node.pem'), '--tls-pin', self.tls_pin)
 
     @classmethod
     def inspect(cls, root, sealed_files):
-        # The file inventory is embedded at build time, never loaded from user settings.
+        # Versions without genesis and public inventory have no upgrade path.
         if not sealed_files:
             raise MissingProfile('开发预览没有网络配置，无法开始挖矿。')
-        require(set(sealed_files) in ({CLI_NAME}, PROFILE_FILES | {CLI_NAME}, REPLAY_FILES | {CLI_NAME},
-                                      PINNED_RESEARCH_FILES | {CLI_NAME}, MAINNET_FILES | {CLI_NAME}))
+        require(set(sealed_files) in ({CLI_NAME}, PROFILE_FILES | {CLI_NAME}))
         for name, expected in sealed_files.items():
             path = root / name
             require(path.is_file() and not path.is_symlink() and sha256(path) == expected)
         if len(sealed_files) == 1:
             raise MissingProfile('此离线包未附网络配置，挖矿和钱包均未启用。')
-        # A previously sealed CLI and descriptor can agree on a retired supply.
-        # Check the package denomination before opening or creating a wallet.
         descriptor = parse_object((root / 'currency.json').read_bytes())
-        mainnet = 'mainnet.json' in sealed_files
-        pinned = 'genesis.json' in sealed_files
-        replay = 'admission.cbor' in sealed_files
-        network = 'monetary' if mainnet else 'research'
-        require(descriptor.get('network') == network
-                and ((descriptor.get('proof') or {}).get('backend') == REPLAY_BACKEND) == replay
+        validators = descriptor.get('bootstrap_validators')
+        require(descriptor.get('network') == 'research' and descriptor.get('encoding') == 'RLD-CBOR-5'
+                and isinstance(validators, list) and len(validators) in (1, 4)
+                and all(identifier(v) for v in validators) and sorted(set(validators)) == validators
                 and type(descriptor.get('roots')) is int and descriptor['roots'] == ROOTS
                 and type(descriptor.get('slots')) is int and descriptor['slots'] == SLOTS
                 and descriptor.get('atoms') == str(ATOMS)
                 and descriptor.get('reward') == str(REWARD_ATOMIC)
                 and descriptor.get('cap') == str(CAP_ATOMIC),
-                '网络或发行参数与 v4 不匹配，已禁止挖矿。')
-        manifest = parse_object((root / ('mainnet.json' if mainnet else 'research.json')).read_bytes())
-        fields = PINNED_KEYS if pinned else {'node', 'currency', 'domain', 'tls_pin'}
-        if replay:
-            fields = fields | {'inventory_sha256'}
-        require(set(manifest) == fields and
-                all(isinstance(v, str) for v in manifest.values()))
-        node = manifest['node']
-        try:
-            parts = urlsplit(node)
-            port = parts.port
-        except ValueError as exc:
-            raise Unavailable('节点地址无效。') from exc
-        require(parts.scheme == 'https' and parts.hostname and parts.path in ('', '/')
-                and not (parts.query or parts.fragment or '@' in parts.netloc)
-                and all(33 <= ord(c) <= 126 and c not in '\\?#' for c in node)
-                and (port is None or 1 <= port <= 65535)
-                and all(re.fullmatch(HEXDIGEST, manifest[k]) and manifest[k] != '0'*64
-                        for k in fields - {'format', 'node'}))
+                '网络或发行参数与 V5 研究配置不匹配，已禁止挖矿。')
+        manifest = parse_object((root / 'research.json').read_bytes())
+        require(set(manifest) == PINNED_KEYS and manifest['format'] == RESEARCH_FORMAT
+                and isinstance(manifest['node'], str)
+                and all(identifier(manifest[k]) for k in PINNED_KEYS - {'format', 'node'}), GENESIS_NOTE)
+        node = https_origin(manifest['node'])
+        config = parse_object((root / 'genesis.json').read_bytes()).get('configuration')
+        require(isinstance(config, dict) and config.get('signature_profile') == SIGNATURE_PROFILE
+                and config.get('currency') == manifest['currency']
+                and config.get('domain') == descriptor.get('bootstrap') == manifest['domain']
+                and config.get('initial_anchor') == manifest['initial_anchor']
+                and manifest['currency_sha256'] == sealed_files['currency.json']
+                and manifest['genesis_sha256'] == sealed_files['genesis.json']
+                and manifest['inventory_sha256'] == sealed_files['admission.cbor']
+                and certificate_chain(root / 'node.pem') == manifest['tls_pin'], GENESIS_NOTE)
         cli = (str(root / CLI_NAME),)
-        if pinned:
-            expected = 'rld-earth-mainnet-v4' if mainnet else 'rld-earth-research-v4'
-            require(manifest['format'] == expected
-                    and descriptor.get('bootstrap') == manifest['domain']
-                    and manifest['currency_sha256'] == sealed_files['currency.json']
-                    and manifest['genesis_sha256'] == sealed_files['genesis.json']
-                    and certificate_chain(root / 'node.pem') == manifest['tls_pin'], GENESIS_NOTE)
-            host = parse_object(run_cli([*cli, 'profile']))
-            require(host.get('source_digest') == manifest['source_digest']
-                    and isinstance(host.get('proof_profile'), dict), GENESIS_NOTE)
-            proof = host['proof_profile'].copy()
-            if replay:
-                require(network == 'research'
-                        and manifest['inventory_sha256'] == sealed_files['admission.cbor'], GENESIS_NOTE)
-                proof['backend'] = REPLAY_BACKEND
-            require(proof == descriptor.get('proof'), GENESIS_NOTE)
-        api = ('--node', node, '--currency', str(root / 'currency.json'),
-               '--tls-certificate', str(root / 'node.pem'), '--tls-pin', manifest['tls_pin'])
-        return cls(cli, manifest['currency'], api, node, manifest['domain'], network,
-                   manifest.get('genesis'), manifest.get('initial_anchor'),
-                   root / 'genesis.json' if pinned else None,
-                   root / 'admission.cbor' if replay else None)
+        host = v5_profile(cli)
+        require(host['source_digest'] == manifest['source_digest']
+                and host['proof_profile'] == descriptor.get('proof'), GENESIS_NOTE)
+        return cls(cli, manifest['currency'], node, manifest['domain'], manifest['genesis'],
+                   manifest['initial_anchor'], manifest['tls_pin'], root)
 
     def check(self, workers=1):
         require(type(workers) is int and 1 <= workers <= MAX_THREADS, 'CPU 线程数超出范围。')
-        args = [*self.api, '--threads', str(workers), '--expected-domain', self.domain]
-        pinned = self.network == 'monetary' or self.genesis_path is not None
-        if pinned:
-            require(self.genesis and self.anchor and self.genesis_path, GENESIS_NOTE)
-            args.extend(['--genesis', str(self.genesis_path), '--expected-genesis', self.genesis,
-                         '--expected-initial-anchor', self.anchor])
+        args = [*self.api, '--threads', str(workers), '--expected-domain', self.domain,
+                '--genesis', str(self.folder / 'genesis.json'), '--expected-genesis', self.genesis,
+                '--expected-initial-anchor', self.anchor]
         try:
             obj = parse_object(run_cli([*self.cli, 'mine-check', *args], inventory=self.inventory))
         except Unavailable as exc:
             raise Unavailable('本地网络资料、证书或创世签名校验失败。') from exc
-        if pinned:
-            require(obj.get('verified_genesis') == self.genesis
-                    and obj.get('expected_initial_anchor') == self.anchor
-                    and obj.get('initial_allocation_RLD') == '0', GENESIS_NOTE)
-        require(self.network in ('research', 'monetary')
-                and obj.get('network') == self.network and obj.get('currency') == self.currency
+        require(obj.get('verified_genesis') == self.genesis
+                and obj.get('expected_initial_anchor') == self.anchor
+                and obj.get('initial_allocation_RLD') == '0', GENESIS_NOTE)
+        require(obj.get('network') == 'research' and obj.get('currency') == self.currency
                 and obj.get('expected_domain') == self.domain
                 and obj.get('status') == 'configuration_checked_offline'
                 and type(obj.get('threads')) is int and obj['threads'] == workers
@@ -360,7 +373,7 @@ class Bundle:
         return args
 
     def balance(self, public, previous=None):
-        require(re.fullmatch(HEXDIGEST, public))
+        require(identifier(public))
         try:
             raw = run_cli([*self.cli, 'wallet', 'remote-balance', *self.api,
                            '--public-key', public], timeout=100, inventory=self.inventory)

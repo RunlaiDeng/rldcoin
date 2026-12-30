@@ -11,7 +11,7 @@ import app
 from client import (ATOMS, Bundle, CLI_NAME, Checkpoint, MissingProfile, Unavailable, Wallet,
                     local_wallets, mint_output, passphrase)
 from payload import pack_payload, unpack_payload
-from test_client import STUB, CURRENCY, DOMAIN, PUB
+from test_client import STUB, CURRENCY, DOMAIN, PUB, stub_bundle
 
 
 class PayloadTests(unittest.TestCase):
@@ -67,7 +67,7 @@ class ControllerTests(unittest.TestCase):
         base = Path(temp.name)
         mock_cli = base / 'fake_cli.py'
         mock_cli.write_text(STUB, encoding='utf-8')
-        self.bundle = Bundle((sys.executable, str(mock_cli)), CURRENCY, ('--node', 'https://test.invalid'), 'https://test.invalid', DOMAIN)
+        self.bundle = stub_bundle((sys.executable, str(mock_cli)), base)
         self.wallet = Wallet(base / 'wallet')
         ui = self.ui = app.Desktop.__new__(app.Desktop)
         for field in ('root', 'wallet_label', 'account', 'another', 'badge', 'amount',
@@ -99,6 +99,13 @@ class ControllerTests(unittest.TestCase):
         self.ui.primary()
         self.assertEqual(self.ui.button['state'], 'disabled')
         self.assertIsNone(self.ui.stop)
+
+    def test_non_research_bundle_cannot_enable_wallet(self):
+        from dataclasses import replace
+        self.ui.handle('setup', (replace(self.bundle, network='monetary'), self.wallet, False))
+        self.assertEqual(self.ui.state, 'setup_error')
+        self.assertEqual(self.ui.button['state'], 'disabled')
+        self.assertIsNone(self.ui.bundle)
 
     def test_setup_error_is_distinct_from_offline_preview(self):
         self.ui.handle('setup', Unavailable('本地钱包文件不完整'))
@@ -136,14 +143,11 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(ui.has_wallet)
 
     def test_queued_reward_checked_only_via_matching_verified_output(self):
-        from dataclasses import replace
         from threading import Event
         ui = self.ui
         self.wallet.create(self.bundle.cli, passphrase('test phrase'))
-        package = replace(self.bundle, network='monetary', genesis='1'*64, anchor='2'*64,
-                          genesis_path=Path('never-read'))
-        ui.handle('setup', (package, self.wallet, True))
-        self.assertIn('主网', ui.badge['text'])
+        ui.handle('setup', (self.bundle, self.wallet, True))
+        self.assertIn('V5 研究版', ui.badge['text'])
         self.assertIsNone(ui.stop)
         ui.stop = Event()
         ui.handle('connecting', PUB)
@@ -254,7 +258,7 @@ class NativeWindow(unittest.TestCase):
                 root.update()
                 time.sleep(.01)
             self.assertTrue(ui.button.instate(['disabled']))
-            ui.handle('setup', (Bundle(('not-run',), CURRENCY, ('--node', 'https://test.invalid'), 'https://test.invalid', DOMAIN),
+            ui.handle('setup', (stub_bundle(('not-run',), Path('not-used')),
                                 Wallet(Path('not-used')), False))
             root.update_idletasks()
             self.assertFalse(ui.button.instate(['disabled']))

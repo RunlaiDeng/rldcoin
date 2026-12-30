@@ -1,6 +1,6 @@
 # Rldcoin V5 研发与复测
 
-[V5 隔离运行环境与 V4 降本实测](runtime/README.zh-CN.md)包含 Rust 钱包、验证人签名、混合密钥交换、独立复验和节点共享回执。默认 V4 继续使用 Ed25519，V5 只接受新建的研究账本，未启动主网。下文的公开库存与签名工具独立于 Rust 运行环境。
+[V5 隔离运行环境与 V4 降本实测](runtime/README.zh-CN.md)包含 Rust 钱包、验证人签名、混合密钥交换、独立复验和节点共享回执。[默认构建](../../docs/operations/NATIVE_V5.zh-CN.md)已切换至 ML-DSA-65，只接受新建的 V5 研究账本，未启动主网。下文的公开库存与签名工具独立于 Rust 运行环境。
 
 [集成验证与成本对照](INTEGRATION.zh-CN.md)汇总分段运行、压缩证明候选、[分片递归](zk/README.zh-CN.md)和[冷启动成本对照](cost_gate.zh-CN.md)的复测条件。
 
@@ -52,17 +52,17 @@ python3 -B tools/v5/signature_bench.py
 
 若需复现表格中的 CPU 亲和性，给两条 bench 命令加上 `taskset -c 4-7`，或选择本机实际可用的四个逻辑 CPU。`fixture_check.py` 另做四人全量复核，删除一片缓存后重算该片，校验 127 片复用，修改某片根并要求拒绝，再分别对原生第 4,096 号和控制器第 65,535 号位置签名及验证。位置从零开始。
 
-## 真实证明测量
+## 归档 V4 证明测量
 
-按[Linux 构建说明](../research-vm/README.zh-CN.md)核对程序，BIN 指向可信的 Linux 发布目录。3.0.6 旧域保留原始二进制、参数和历史证据，在隔离环境中读取。3.2.0 新建测试域，禁止把旧收据当作新收据。下列命令需要独立的私有工作目录，保留在 Git 之外。证明步骤可能耗时很长。
+按[V4 归档说明](../../legacy/v4/README.md)核对旧版程序，BIN 指向可信的 Linux 发布目录。3.0.6 旧域保留原始二进制、参数和历史证据，在隔离环境中读取。3.2.0 新建测试域，禁止把旧收据当作新收据。下列命令需要独立的私有工作目录，保留在 Git 之外。证明步骤可能耗时很长。
 
 ```bash
 umask 077
-BIN="$PWD/target/release"
+BIN="$PWD/legacy/v4/target/release"
 LAB=$(mktemp -d)
-python3 -I -B tools/pin-executable-profile.py --prover "$BIN/rld-prover"
-RLD_TEST_BIN_DIR="$BIN" python3 -B -m unittest discover -s tools/v5
-python3 -I -B tools/research-vm/genesis.py prepare --work "$LAB/domain" --bin-dir "$BIN" --validators 1
+python3 -I -B legacy/v4/tools/pin-executable-profile.py --prover "$BIN/rld-prover"
+RLD_V4_TEST_BIN_DIR="$BIN" python3 -B -m unittest discover -s tools/v5
+python3 -I -B legacy/v4/tools/research-vm/genesis.py prepare --work "$LAB/domain" --bin-dir "$BIN" --validators 1
 opts=(--work "$LAB/domain" --bin-dir "$BIN" --threads 4 --segment-po2 19 --progress-seconds 20)
 python3 -I -B tools/v5/meter.py measure "${opts[@]}" > "$LAB/execution.json"
 python3 -I -B tools/v5/meter.py prove "${opts[@]}" --repeat 3 > "$LAB/base.json"

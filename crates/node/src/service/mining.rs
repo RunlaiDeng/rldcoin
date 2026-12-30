@@ -69,7 +69,6 @@ impl Follower {
             node.can_follow_mining()
                 && config.listen.ip().is_loopback()
                 && config.peers.is_empty()
-                && config.proof_executable.is_none()
                 && up.domain == node.core.state.domain
                 && reqwest::Url::parse(&up.endpoint)?.path() == "/",
             "mining upstream requires a loopback observer and same-domain HTTPS origin"

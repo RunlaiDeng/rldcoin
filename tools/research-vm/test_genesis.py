@@ -1,4 +1,4 @@
-"""Offline checks. No test invokes a real prover or starts a network.
+"""Offline checks. No test starts a network.
 
 Set RLD_TEST_BIN_DIR to a trusted directory with rld for the native inventory runs.
 Only the CLI from that directory is used and all identities are disposable.
@@ -31,73 +31,45 @@ class PrivateWorkspace(unittest.TestCase):
     def args(self, stage):
         return [stage, '--bin-dir', self.bin.as_posix(), '--work', self.work.as_posix()]
 
-    def test_optional_segment_setting_preserves_input_and_output(self):
-        for value in (None, 18, 19, 20):
-            report = {}
-            limits = argparse.Namespace(segment_po2=value)
-            cmd = genesis.native_command('prover', 'source', 'receipt', limits, report)
-            self.assertEqual(cmd[:4], ['prover', 'native', '--input', 'source'])
-            self.assertEqual(cmd[-2:], ['--output', 'receipt'])
-            self.assertEqual(cmd[4:-2], [] if value is None else ['--segment-po2', str(value)])
-            self.assertEqual(report['segment_po2'], value)
-        for value in (True, 17, 21, '19'):
-            with self.assertRaises(genesis.Failure):
-                genesis.native_command('p', 'i', 'o', argparse.Namespace(segment_po2=value), {})
+    def test_prepare_requires_replay_and_rejects_unsupported_modes(self):
+        with self.assertRaisesRegex(genesis.Failure, 'requires --full-replay'):
+            genesis.main(self.args('prepare'))
+        self.assertFalse(self.work.exists())
+        for argv in (self.args('measure'), [*self.args('prove'), '--segment-po2', '19'],
+                     [*self.args('prepare'), '--full-replay', '--network', 'monetary']):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                genesis.main(argv)
+        self.assertFalse(self.work.exists())
 
-    def test_measurement_is_bound_to_the_inventory_and_cannot_publish(self):
-        self.work.mkdir(mode=0o700)
-        lab = genesis.Lab(self.bin, self.work)
-        witness = self.work / 'admission.cbor'
-        genesis.write_new(witness, b'input')
-        record = dict(validators=1, inventory_keys=131072, currency='a' * 64, domain='b' * 64,
-                      source_digest=lab.pin['source_digest'], sha256={witness.name: genesis.digest(witness)})
-        limits = argparse.Namespace(scratch_parent=None, segment_po2=19)
-        stats = dict(status='ADMISSION_EXECUTED_ONLY', proof_generated=False, validators=1,
-                     inventory_keys=131072, witness_sha256=genesis.digest(witness), journal_sha256='f' * 64,
-                     image=lab.pin['proof_profile']['native_image'], segment_limit_po2=19,
-                     segment_po2_counts={'19': 2, '17': 1}, segments=3, user_cycles=1100000,
-                     padded_cycles=1179648, execution_ms=1)
-        with patch.object(lab, 'resume', return_value=record), patch.object(genesis, 'measure') as run:
-            lab.select_backend(True)
-            with self.assertRaises(genesis.Failure):
-                lab.measure_admission(limits)
-            run.assert_not_called()
-            lab.select_backend(False)
-            run.return_value = stats
-            measured = lab.measure_admission(limits)
-            self.assertEqual(run.call_args.args[0], [lab.prover, 'measure-admission', '--input',
-                                                     witness, '--segment-po2', '19'])
-            self.assertFalse(measured['admission_verified'])
-            self.assertFalse(measured['proof_generated'])
-            self.assertEqual(measured['padded_cycles'], 1179648)
-            for bad in (dict(proof_generated=True), dict(status='ADMISSION_VERIFIED'),
-                        dict(witness_sha256='b' * 64), dict(image='a' * 64), dict(inventory_keys=1),
-                        dict(segment_limit_po2=20), dict(segment_po2_counts={'55': 1}),
-                        dict(user_cycles=2000000), dict(padded_cycles=1), dict(segments=1)):
-                run.return_value = dict(stats, **bad)
-                with self.assertRaises(genesis.Failure):
-                    lab.measure_admission(limits)
-        self.assertFalse((self.work / 'receipt.cbor').exists())
-        self.assertFalse((self.work / 'genesis.json').exists())
+    def test_rejects_non_v5_pins_before_starting_processes(self):
+        original = json.loads(genesis.PROFILE.read_bytes())
+        profile = self.root / 'other.json'
+        for changes in (dict(format='other'), dict(succinct=True), dict(signature_scheme='other'),
+                        dict(proof_profile=dict(original['proof_profile'], backend='other'))):
+            profile.write_text(json.dumps({**original, **changes}))
+            with patch.object(genesis, 'PROFILE', profile), self.assertRaisesRegex(genesis.Failure, 'V5'):
+                genesis.Lab(self.bin, self.work)
 
     def test_measurement_does_not_follow_linked_directories(self):
         outside = self.root / 'other'
         outside.mkdir()
-        (outside / 'outside.bincode').write_bytes(b'a')
+        (outside / 'payload').write_bytes(b'a' * 65536)
         (self.bin / 'linked').symlink_to(outside, target_is_directory=True)
         (self.bin / 'nested').mkdir()
-        (self.bin / 'nested' / 'inside.bincode').write_bytes(b'b')
-        self.assertEqual(genesis.usage(os.getpgrp(), self.bin)[2], 1)
+        payload = self.bin / 'nested' / 'inside'
+        payload.write_bytes(b'b')
+        expected = sum(p.lstat().st_blocks * 512 for p in (self.bin / 'linked', payload.parent, payload))
+        self.assertEqual(genesis.usage(os.getpgrp(), self.bin)[1], expected)
 
     def test_never_overwrite_or_use_checkout(self):
         self.work.mkdir()
         marker = self.work / 'password'
         marker.write_bytes(b'old')
         with self.assertRaises(FileExistsError):
-            genesis.main(self.args('prepare'))
+            genesis.main([*self.args('prepare'), '--full-replay'])
         self.assertEqual(marker.read_bytes(), b'old')
         with self.assertRaisesRegex(genesis.Failure, 'outside Git'):
-            genesis.main(['prepare', '--bin-dir', str(self.bin), '--work', str(genesis.ROOT)])
+            genesis.main(['prepare', '--full-replay', '--bin-dir', str(self.bin), '--work', str(genesis.ROOT)])
 
     def test_linked_or_shared_workspace_rejected(self):
         target = self.root / 'target'
@@ -148,19 +120,15 @@ class PrivateWorkspace(unittest.TestCase):
             path = self.work / 'currency.json'
             genesis.save(path, {**current, **change})
             with self.subTest(change=change), patch.object(lab, 'cli') as cli:
-                with self.assertRaisesRegex(genesis.Failure, 'v4 supply'):
+                with self.assertRaisesRegex(genesis.Failure, 'research supply'):
                     lab.validate_currency({'network': 'research'})
                 cli.assert_not_called()
             path.unlink()
 
-    def test_no_external_prover_settings_inherited(self):
-        with patch.dict(os.environ, {'RISC0_PROVER': 'remote', 'RISC0_DEV_MODE': '1',
-                                     'RLD_PUBLIC_INVENTORY': '/untrusted', 'BONSAI_API_KEY': 'not-a-key'}):
+    def test_no_caller_inventory_or_services_inherited(self):
+        with patch.dict(os.environ, {'RLD_PUBLIC_INVENTORY': '/untrusted', 'HTTP_PROXY': 'ignored'}):
             env = genesis.Lab(self.bin, self.work).env
-        self.assertEqual(env['RISC0_PROVER'], 'local')
-        self.assertNotIn('RLD_PUBLIC_INVENTORY', env)
-        self.assertNotIn('RISC0_DEV_MODE', env)
-        self.assertNotIn('BONSAI_API_KEY', env)
+        self.assertEqual(env, {'HOME': str(self.work), 'PATH': os.defpath, 'LANG': 'C'})
 
     def test_replay_is_explicit_and_keeps_the_original_host_pin(self):
         lab = genesis.Lab(self.bin, self.work)
@@ -169,37 +137,28 @@ class PrivateWorkspace(unittest.TestCase):
         for stage in ('prove', 'init'):
             with self.assertRaisesRegex(genesis.Failure, 'only to prepare'):
                 genesis.main([*self.args(stage), '--full-replay'])
-        for value in ('true', 1, None):
-            with self.assertRaisesRegex(genesis.Failure, 'boolean'):
+        for value in ('true', 1, None, False):
+            with self.assertRaisesRegex(genesis.Failure, 'requires --full-replay'):
                 lab.select_backend(value)
         lab.select_backend(True)
         replay = {**pinned, 'backend': genesis.FULL_REPLAY_BACKEND}
         self.assertEqual(lab.currency_profile(), replay)
         self.assertEqual(lab.pin['proof_profile'], pinned)
         self.assertEqual(lab.env['RLD_PUBLIC_INVENTORY'], str(self.work / 'admission.cbor'))
-        wrong_host = dict(proof_profile=replay, source_digest=lab.pin['source_digest'])
-        with patch.object(lab, 'cli', return_value=json.dumps(wrong_host)):
-            with self.assertRaisesRegex(genesis.Failure, 'Host does not match'):
-                lab.check_profile()
-        lab.select_backend(False)
-        self.assertNotIn('RLD_PUBLIC_INVENTORY', lab.env)
-        self.assertEqual(lab.currency_profile(), pinned)
-
-    def test_index_probe_refuses_a_full_replay_ledger(self):
-        import probe
-        self.work.mkdir(mode=0o700)
-        lab = genesis.Lab(self.bin, self.work)
-        with patch.object(lab, 'resume', return_value={'full_replay': True}), \
-                patch.object(genesis, 'measure') as measure:
-            with self.assertRaisesRegex(genesis.Failure, 'succinct work directory'):
-                probe.probe(lab, argparse.Namespace(scratch_parent=None))
-            measure.assert_not_called()
+        good = dict(proof_profile=replay, source_digest=lab.pin['source_digest'])
+        with patch.object(lab, 'cli', return_value=json.dumps(good)) as cli:
+            lab.check_profile()
+            cli.assert_called_once_with('profile')
+        for change in (dict(proof_profile=dict(replay, backend='other')), dict(source_digest='e' * 64)):
+            with patch.object(lab, 'cli', return_value=json.dumps({**good, **change})):
+                with self.assertRaisesRegex(genesis.Failure, 'Host does not match'):
+                    lab.check_profile()
 
     def test_replay_refuses_mixed_profiles_and_monetary_before_cli(self):
         self.work.mkdir(mode=0o700)
         lab = genesis.Lab(self.bin, self.work)
         lab.select_backend(True)
-        pinned = lab.pin['proof_profile']
+        pinned = dict(lab.pin['proof_profile'], backend='other')
         replay = lab.currency_profile()
         currency = dict(network='research', roots=4096, slots=1_000_000,
                         cap=str(4_096_000_000 * 10**24), atoms=str(10**24), reward=str(10**24))
@@ -231,8 +190,6 @@ class PrivateWorkspace(unittest.TestCase):
                       full_replay=True, sha256={'admission.cbor': sha})
         limits = argparse.Namespace(scratch_parent=None)
         with patch.object(lab, 'resume', return_value=record):
-            with self.assertRaisesRegex(genesis.Failure, 'only applies to succinct'):
-                lab.prove(argparse.Namespace(scratch_parent=None, segment_po2=19))
             for change in (dict(backend='other'), dict(inventory_sha256='e' * 64),
                            dict(receipt_bytes=5), dict(receipt_bytes=True), {}):
                 def result(cmd, env, temp, limits, report):
@@ -281,11 +238,11 @@ class PrivateWorkspace(unittest.TestCase):
             self.assertEqual(temp.parent, scratch.resolve())
             self.assertEqual(env['TMPDIR'], str(temp))
             (temp / 'receipt.cbor').write_bytes(b'incomplete')
-            return {'unconditional_verified': False}
+            return {'backend': 'incomplete'}
 
         with patch.object(lab, 'resume', return_value=record), \
                 patch.object(genesis, 'measure', side_effect=incomplete):
-            with self.assertRaisesRegex(genesis.Failure, 'did not attest'):
+            with self.assertRaisesRegex(genesis.Failure, 'did not match'):
                 lab.prove(argparse.Namespace(scratch_parent=scratch))
         report, = self.work.glob('proof-*.json')
         self.assertEqual(genesis.load(report)['status'], 'FAILED')
@@ -355,7 +312,7 @@ class Limits(unittest.TestCase):
                     result = self.invoke(code, timeout=1, progress_seconds=1)
                 self.assertEqual(result['status'], 'TIMEOUT')
                 self.assertEqual(result['termination_signal'], signal.SIGKILL)
-                self.assertEqual(json.loads(notice.getvalue().splitlines()[0])['status'], 'PROVING')
+                self.assertEqual(json.loads(notice.getvalue().splitlines()[0])['status'], 'REPLAYING')
                 self.assertEqual(os.read(reader, 7), b'started')
                 import select
                 self.assertTrue(select.select([reader], [], [], 2)[0])
@@ -386,7 +343,7 @@ class NativeInventory(unittest.TestCase):
             folder = Path(path) / 'private-research'
             command = [sys.executable, '-B', str(Path(genesis.__file__).resolve()),
                        '--bin-dir', str(BIN), '--work', str(folder)]
-            result = subprocess.run([*command, 'prepare', '--validators', str(count)], check=True,
+            result = subprocess.run([*command, 'prepare', '--full-replay', '--validators', str(count)], check=True,
                                     capture_output=True, timeout=900)
             report = json.loads(result.stdout)
             self.assertEqual(report['inventory_keys'], count * 2 * 65536)
@@ -428,7 +385,7 @@ class NativeInventory(unittest.TestCase):
     def test_four_validators(self):
         self.run_case(4)
 
-    def test_full_replay_checks_real_inventory_and_initializes_both_stores_without_prover(self):
+    def test_full_replay_checks_real_inventory_and_initializes_both_stores(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
             work = root / 'domain'
@@ -444,7 +401,7 @@ class NativeInventory(unittest.TestCase):
             self.assertIs(prepared['full_replay'], True)
             self.assertEqual(prepared['inventory_keys'], 131072)
             lab = genesis.Lab(root, work)
-            self.assertTrue(lab.resume(proving=True)['full_replay'])
+            self.assertTrue(lab.resume()['full_replay'])
             self.assertEqual(genesis.load(work / 'profile.json')['backend'], genesis.FULL_REPLAY_BACKEND)
             proof = run('prove')
             self.assertEqual(proof['status'], 'FULL_INVENTORY_VERIFIED')
@@ -452,7 +409,6 @@ class NativeInventory(unittest.TestCase):
             self.assertEqual(proof['receipt_sha256'], genesis.digest(work / 'receipt.cbor'))
             self.assertTrue(proof['full_replay'])
             self.assertFalse(proof['initialized'])
-            self.assertFalse((root / 'rld-prover').exists())
             # A detached commitment alone is insufficient for assembly.
             without_inventory = genesis.Lab(root, work)
             with self.assertRaisesRegex(genesis.Failure, 'domain assemble'):

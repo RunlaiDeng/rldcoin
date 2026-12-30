@@ -271,9 +271,7 @@ fn two_payments_through_real_native_entry() -> Result<()> {
 fn synthetic_state(alice: &Owner) -> Result<(Currency, State, Owner, Id, Id, Id)> {
     let sink = Owner {
         threshold: 1,
-        keys: vec![Id::parse(
-            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-        )?],
+        keys: vec![rld_protocol::pq::public(&[21; 32])],
     };
     let d = Id::digest(b"rld-only-local-native-payment-acceptance");
     let currency = Currency {
@@ -307,7 +305,7 @@ fn synthetic_state(alice: &Owner) -> Result<(Currency, State, Owner, Id, Id, Id)
         }],
         initial_anchor: Id([224; 32]),
         succession: currency.succession,
-        signature_profile: Id::digest(b"RLD-ED25519-HEIGHT-POOL-PBFT-SUMMARY-2"),
+        signature_profile: Id::digest(b"RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1"),
         custody_profile: Id([225; 32]),
         limits: Limits::default(),
         fee_policy: FeePolicy {
@@ -440,6 +438,7 @@ fn prepaid_archive_settlement_requires_both_policies_and_drains_once() -> Result
         add_signature(&mut other, custodian.clone(), &custody_wallet)?;
         crate::ensure_wallet_authorization_capacity(&op, Some(&custodian))?;
         op.authorizations.append(&mut other.authorizations);
+        op.authorizations.sort_by_key(|a| a.owner.id(op.currency));
         Ok(op)
     };
     let costs = Fees {

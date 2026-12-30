@@ -1,11 +1,12 @@
-"""Prepare, measure, prove and initialize a disposable local Linux research domain.
+"""Prepare, verify and initialize a disposable local Linux research domain.
 
 Use a new private --work outside Git. Its shared test password sits NEXT TO its
 temporary vaults so local processes can restart. Never use it for real assets.
-The stage boundary for retrying proof generation is the complete witness.
+The prove command checks all public inventory and emits its replay commitment.
 No command starts a server, submits work, issues assets or migrates keys.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import fcntl
 import hashlib
@@ -29,7 +30,7 @@ MIB = 1024 * 1024
 ATOMS = 10**24
 ROOTS, SLOTS = 4096, 1_000_000
 CAP_RLD = ROOTS * SLOTS
-FULL_REPLAY_BACKEND = 'rld-research-full-replay-1'
+FULL_REPLAY_BACKEND = 'rld-v5-ml-dsa-65-segmented-replay-1'
 
 
 class Failure(Exception):
@@ -79,7 +80,7 @@ def scratch_directory(directory):
 
 
 def publish_receipt(source, target):
-    # The proof may be generated on a different volume. Stage the verified
+    # Replay may run on a different volume. Stage the verified
     # bytes on the destination volume before an exclusive, atomic publication.
     before = digest(source)
     with tempfile.TemporaryDirectory(dir=target.parent, prefix='publish-') as staging:
@@ -115,27 +116,22 @@ class Lab:
     def __init__(self, binaries, work):
         self.work = work
         self.rld = binaries / 'rld'
-        self.prover = binaries / 'rld-prover'
         self.pin = json.loads(PROFILE.read_bytes())
-        # Never inherit a remote proving service, developer mode or API key.
-        self.env = {'PATH': os.defpath, 'HOME': str(work), 'LANG': 'C',
-                    'RISC0_PROVER': 'local'}
+        require(self.pin.get('format') == 'RLD-V5-RESEARCH-REPLAY-1'
+                and self.pin.get('succinct') is False
+                and self.pin.get('signature_scheme') == 'RLD-V5-MLDSA65-COMMITTED-HEIGHT-POOL-PBFT-1'
+                and self.pin['proof_profile']['backend'] == FULL_REPLAY_BACKEND,
+                'Expected the V5 segmented research profile')
+        self.env = {'PATH': os.defpath, 'HOME': str(work), 'LANG': 'C'}
         self.full_replay = False
 
     def select_backend(self, full_replay):
-        require(type(full_replay) is bool, 'Expected a boolean full_replay marker')
-        self.full_replay = full_replay
-        if full_replay:
-            self.env['RLD_PUBLIC_INVENTORY'] = str(self.work.resolve() / 'admission.cbor')
-        else:
-            self.env.pop('RLD_PUBLIC_INVENTORY', None)
+        require(full_replay is True, 'V5 requires --full-replay')
+        self.full_replay = True
+        self.env['RLD_PUBLIC_INVENTORY'] = str(self.work.resolve() / 'admission.cbor')
 
     def currency_profile(self):
-        # The host must still match the original executable pin in both modes.
-        profile = self.pin['proof_profile'].copy()
-        if self.full_replay:
-            profile['backend'] = FULL_REPLAY_BACKEND
-        return profile
+        return self.pin['proof_profile'].copy()
 
     def cli(self, *args, password=None):
         proc = subprocess.run([self.rld, *args], cwd=self.work, env=self.env,
@@ -143,16 +139,10 @@ class Lab:
         require(proc.returncode == 0, 'rld ' + ' '.join(args[:2]) + ' failed')
         return proc.stdout.decode().strip()
 
-    def check_profile(self, proving=False):
-        args = ['--prover', str(self.prover)] if proving else []
-        observed = json.loads(self.cli('profile', *args))
+    def check_profile(self):
+        observed = json.loads(self.cli('profile'))
         require(observed == {k: self.pin[k] for k in ('proof_profile', 'source_digest')},
                 'Host does not match the pinned source and programs')
-        if proving:
-            binding = subprocess.run([self.prover, 'binding'], cwd=self.work, env=self.env,
-                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-            require(binding.returncode == 0 and json.loads(binding.stdout) == self.pin,
-                    'Prover binding differs from the checked-in build')
 
     def prepare(self, total, full_replay=False):
         names = validator_names(total)
@@ -174,11 +164,16 @@ class Lab:
                                        '--bootstrap-identity', 'identity.json', *validators,
                                        '--proof-profile', 'profile.json', '--output', 'currency.json'))
         seen = set(pub.values())
-        for name in names:
+
+        def generate(name):
             self.cli('key', 'validator', *key_args(name + '-signer'),
                      '--identity-key', name + '.wallet', '--identity-head', name + '.head',
                      '--currency', 'currency.json', '--domain', domain,
                      '--public-inventory', name + '.json', password=password)
+
+        with ThreadPoolExecutor(max_workers=len(names)) as pool:
+            list(pool.map(generate, names))
+        for name in names:
             inventory = load(self.work / (name + '.json'))
             require(inventory['validator'] == pub[name], 'Unexpected validator')
             for lane in ('native', 'controller'):
@@ -192,12 +187,10 @@ class Lab:
                  'identity.json', *inventories, '--output', 'config.json')
         self.cli('domain', 'admission', '--currency', 'currency.json', '--configuration',
                  'config.json', *inventories, '--output', 'admission.cbor')
-        manifest = dict(network='research', currency=currency, domain=domain,
+        manifest = dict(network='research', full_replay=True, currency=currency, domain=domain,
                         validators=total, validator_keys=keys, inventory_keys=len(seen) - len(pub),
                         source_digest=self.pin['source_digest'],
                         witness_bytes=(self.work / 'admission.cbor').stat().st_size)
-        if self.full_replay:
-            manifest['full_replay'] = True
         self.validate_currency(manifest)
         for role in pub:
             sig = role + '.sig.json'
@@ -217,8 +210,8 @@ class Lab:
                 and type(currency.get('slots')) is int and currency['slots'] == SLOTS
                 and currency.get('cap') == str(CAP_RLD * ATOMS)
                 and currency.get('atoms') == currency.get('reward') == str(ATOMS),
-                'Expected the v4 supply and one RLD per certified Mint')
-        require(record.get('full_replay', False) is self.full_replay
+                'Expected the research supply and one RLD per certified Mint')
+        require(record.get('full_replay') is True and self.full_replay is True
                 and currency['proof'] == self.currency_profile() == load(self.work / 'profile.json'),
                 'Manifest, currency and program profile must use the same research backend')
         inspected = json.loads(self.cli('currency', 'inspect', '--input', 'currency.json'))
@@ -235,14 +228,14 @@ class Lab:
                 and record['source_digest'] == self.pin['source_digest'],
                 'Research domain, issuance policy, participants or profile differs')
 
-    def resume(self, proving=False):
+    def resume(self):
         record = load(self.work / 'manifest.json')
         names = validator_names(record['validators'])
         require(record['sha256'] == {file: digest(self.work / file) for file in sealed_files(names)},
                 'Prepared inputs changed')
         self.select_backend(record.get('full_replay', False))
         self.validate_currency(record)
-        self.check_profile(proving and not self.full_replay)
+        self.check_profile()
         return record
 
     def assemble(self, record, receipt, genesis):
@@ -254,54 +247,11 @@ class Lab:
                  str(private_file(receipt)), '--identity-signature', 'owner.sig.json',
                  *attestations, '--output', str(genesis))
 
-    def measure_admission(self, limits):
-        """Execute the pinned guest without retaining segments or publishing a receipt."""
-        record = self.resume(proving=True)
-        require(not self.full_replay, 'Measurement requires the succinct profile')
-        parent = scratch_directory(limits.scratch_parent or self.work)
-        attempt = 'cycles-' + secrets.token_hex(8)
-        report = dict(attempt=attempt, status='FAILED', proof_generated=False,
-                      admission_verified=False, network='research', currency=record['currency'],
-                      domain=record['domain'], source_digest=record['source_digest'])
-        try:
-            with tempfile.TemporaryDirectory(dir=parent, prefix='cycles-') as scratch:
-                witness = self.work / 'admission.cbor'
-                cmd = [self.prover, 'measure-admission', '--input', witness]
-                if limits.segment_po2 is not None:
-                    cmd.extend(['--segment-po2', str(limits.segment_po2)])
-                env = dict(self.env, HOME=scratch, TMPDIR=scratch)
-                data = measure(cmd, env, Path(scratch), limits, report)
-                require(data['status'] == 'ADMISSION_EXECUTED_ONLY' and data['proof_generated'] is False
-                        and data['image'] == self.pin['proof_profile']['native_image']
-                        and data['witness_sha256'] == record['sha256']['admission.cbor'] == digest(witness)
-                        and data['validators'] == record['validators']
-                        and data['inventory_keys'] == record['inventory_keys'] == 131072 * record['validators']
-                        and data['segment_limit_po2'] == limits.segment_po2,
-                        'Execution did not match the requested inventory and image')
-                counts = data['segment_po2_counts']
-                require(isinstance(counts, dict) and counts
-                        and all(k in {str(i) for i in range(1, (limits.segment_po2 or 32) + 1)}
-                                and type(n) is int and n > 0 for k, n in counts.items())
-                        and sum(counts.values()) == data['segments']
-                        and sum(n << int(k) for k, n in counts.items()) == data['padded_cycles']
-                        and 0 < data['user_cycles'] <= data['padded_cycles'],
-                        'Invalid execution statistics')
-                report['journal_sha256'] = identifier(data['journal_sha256'])
-                for key in ('image', 'witness_sha256', 'validators', 'inventory_keys', 'segment_limit_po2',
-                            'segment_po2_counts', 'segments', 'user_cycles', 'padded_cycles', 'execution_ms'):
-                    report[key] = data[key]
-            report['status'] = 'ADMISSION_EXECUTED_ONLY'
-            return report
-        finally:
-            save(self.work / (attempt + '.json'), report)
-
     def prove(self, limits):
         receipt = self.work / 'receipt.cbor'
         require(not os.path.lexists(receipt), 'Receipt already present')
         parent = scratch_directory(limits.scratch_parent or self.work)
-        record = self.resume(proving=True)
-        require(not self.full_replay or getattr(limits, 'segment_po2', None) is None,
-                '--segment-po2 only applies to succinct proofs')
+        record = self.resume()
         attempt = 'proof-' + secrets.token_hex(8)
         report = dict(status='FAILED', initialized=False, network='research',
                       currency=record['currency'], domain=record['domain'],
@@ -316,32 +266,23 @@ class Lab:
                     report['private_log'] = attempt + '.log'
                 output = temp / 'receipt.cbor'
                 witness = self.work / 'admission.cbor'
-                if self.full_replay:
-                    report.update(full_replay=True, backend=FULL_REPLAY_BACKEND)
-                    cmd = [self.rld, 'domain', 'replay-admission', '--input', witness,
-                           '--output', output]
-                else:
-                    cmd = native_command(self.prover, witness, output, limits, report)
+                report.update(full_replay=True, backend=FULL_REPLAY_BACKEND)
+                cmd = [self.rld, 'domain', 'replay-admission', '--input', witness,
+                       '--output', output]
                 details = measure(cmd, env, temp, limits, report)
-                if self.full_replay:
-                    size = details.get('receipt_bytes')
-                    require(details.get('backend') == FULL_REPLAY_BACKEND
-                            and details.get('inventory_sha256') == report['admission_sha256'] == digest(witness)
-                            and type(size) is int and 0 < size <= MIB,
-                            'Full replay inventory verification did not match the prepared witness')
-                    # receipt_bytes counts the payload of a definite CBOR byte string.
-                    header = 1 if size < 24 else 2 if size < 256 else 3 if size < 65536 else 5
-                    require(private_file(output).stat().st_size == size + header,
-                            'Unexpected detached inventory commitment size')
-                else:
-                    require(details['unconditional_verified'] is True
-                            and details['image'] == self.pin['proof_profile']['native_image']
-                            and details['receipt_bytes'] > 0, 'Prover did not attest the expected image')
-                    record_proof_stats(details, report)
+                size = details.get('receipt_bytes')
+                require(details.get('backend') == FULL_REPLAY_BACKEND
+                        and details.get('inventory_sha256') == report['admission_sha256'] == digest(witness)
+                        and type(size) is int and 0 < size <= MIB,
+                        'Full replay inventory verification did not match the prepared witness')
+                # receipt_bytes counts the payload of a definite CBOR byte string.
+                header = 1 if size < 24 else 2 if size < 256 else 3 if size < 65536 else 5
+                require(private_file(output).stat().st_size == size + header,
+                        'Unexpected detached inventory commitment size')
                 self.assemble(record, output, temp / 'checked-genesis.json')
                 report['receipt_sha256'] = publish_receipt(output, receipt)
                 report['receipt_bytes'] = details['receipt_bytes']
-            report['status'] = 'FULL_INVENTORY_VERIFIED' if self.full_replay else 'ADMISSION_VERIFIED'
+            report['status'] = 'FULL_INVENTORY_VERIFIED'
             return report
         finally:
             report['free_after_cleanup_bytes'] = shutil.disk_usage(parent).free
@@ -374,24 +315,9 @@ class Lab:
             for name in destinations[:-1]:
                 (stage / name).rename(self.work / name)
         result.update(status='INITIALIZED', height=0, genesis=heads.pop(), validators=record['validators'])
-        if self.full_replay:
-            result.update(full_replay=True, backend=FULL_REPLAY_BACKEND)
+        result.update(full_replay=True, backend=FULL_REPLAY_BACKEND)
         save(self.work / 'initialized.json', result)
         return result
-
-
-def segment_option(parser):
-    parser.add_argument('--segment-po2', type=int, choices=(18, 19, 20),
-                        help='Optional SDK log2 cycles per proving segment. Defaults to the SDK setting.')
-
-
-def native_command(prover, witness, output, limits, report):
-    exponent = getattr(limits, 'segment_po2', None)
-    require(exponent is None or (type(exponent) is int and 18 <= exponent <= 20),
-            'Choose a supported segment size')
-    report['segment_po2'] = exponent
-    args = [] if exponent is None else ['--segment-po2', str(exponent)]
-    return [prover, 'native', '--input', witness, *args, '--output', output]
 
 
 def usage(pid, temp):
@@ -404,7 +330,7 @@ def usage(pid, temp):
                     rss += int((entry / 'statm').read_text().split()[1]) * os.sysconf('SC_PAGE_SIZE')
             except (FileNotFoundError, ProcessLookupError):
                 pass
-    size = count = 0
+    size = 0
     directories = [temp]
     while directories:
         with contextlib.suppress(FileNotFoundError), os.scandir(directories.pop()) as entries:
@@ -414,16 +340,7 @@ def usage(pid, temp):
                     size += info.st_blocks * 512
                     if stat.S_ISDIR(info.st_mode):
                         directories.append(entry.path)
-                    elif stat.S_ISREG(info.st_mode) and entry.name.endswith('.bincode'):
-                        count += 1
-    return rss, size, count
-
-
-def record_proof_stats(details, report):
-    # Older prover hosts with identical guest images may omit statistics.
-    fields = ('segments', 'user_cycles', 'paging_cycles', 'reserved_cycles', 'total_cycles')
-    if all(type(details.get(k)) is int and details[k] >= 0 for k in fields):
-        report['proof_stats'] = {k: details[k] for k in fields}
+    return rss, size
 
 
 def measure(cmd, env, temp, limits, report):
@@ -437,7 +354,7 @@ def measure(cmd, env, temp, limits, report):
     report.update(timeout_seconds=limits.timeout, max_rss_mib=limits.max_rss_mib,
                   max_temp_mib=limits.max_temp_mib, max_address_mib=limits.max_address_mib,
                   free_before_bytes=shutil.disk_usage(temp).free,
-                  peak_rss_kib=0, peak_temp_bytes=0, peak_bincode_files=0)
+                  peak_rss_kib=0, peak_temp_bytes=0)
     log_path = Path(env['HOME']) / report['private_log'] if 'private_log' in report else temp / 'errors'
     start = time.monotonic()
     next_update = start + limits.progress_seconds
@@ -447,17 +364,15 @@ def measure(cmd, env, temp, limits, report):
                                  preexec_fn=restrict_process)
         try:
             while child.poll() is None:
-                rss, size, count = usage(child.pid, temp)
-                report['peak_bincode_files'] = max(report['peak_bincode_files'], count)
+                rss, size = usage(child.pid, temp)
                 if 'private_log' in report:
                     size += os.fstat(log.fileno()).st_blocks * 512
                 report['peak_rss_kib'] = max(report['peak_rss_kib'], rss // 1024)
                 report['peak_temp_bytes'] = max(report['peak_temp_bytes'], size)
                 now = time.monotonic()
                 if limits.progress_seconds and now >= next_update:
-                    stage = 'MEASURING' if 'measure-admission' in cmd else 'PROVING'
-                    print(json.dumps(dict(status=stage, elapsed_seconds=round(now - start, 2),
-                                          rss_kib=rss // 1024, temp_bytes=size, bincode_files=count,
+                    print(json.dumps(dict(status='REPLAYING', elapsed_seconds=round(now - start, 2),
+                                          rss_kib=rss // 1024, temp_bytes=size,
                                           disk_free_bytes=shutil.disk_usage(temp).free)),
                           file=sys.stderr, flush=True)
                     next_update = now + limits.progress_seconds
@@ -484,7 +399,7 @@ def measure(cmd, env, temp, limits, report):
                           termination_signal=-code if code < 0 else None,
                           free_after_bytes=shutil.disk_usage(temp).free,
                           elapsed_seconds=round(time.monotonic() - start, 3))
-    require(code == 0, 'Prover failed, see local attempt report')
+    require(code == 0, 'Inventory replay failed, see local attempt report')
     return load(temp / 'result')
 
 
@@ -503,29 +418,27 @@ def nonnegative(value):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['prepare', 'measure', 'prove', 'init'])
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('stage', choices=['prepare', 'prove', 'init'])
     parser.add_argument('--bin-dir', type=Path, required=True, help='Trusted local Linux binaries')
     parser.add_argument('--work', type=Path, required=True, help='Private local directory outside Git')
     parser.add_argument('--validators', type=int, choices=[1, 4], help='prepare only, default 4')
     parser.add_argument('--full-replay', action='store_true',
-                        help='prepare only. Use native full inventory and ledger replay on a distinct research currency.')
-    parser.add_argument('--timeout', type=positive, default=3600, help='Proof timeout in seconds')
+                        help='Required for prepare. Use the complete inventory and segmented ledger replay.')
+    parser.add_argument('--timeout', type=positive, default=3600, help='Inventory replay timeout in seconds')
     parser.add_argument('--scratch-parent', type=Path,
-                        help='Existing private 0700 directory for transient local prover files')
+                        help='Existing private 0700 directory for temporary replay files')
     parser.add_argument('--progress-seconds', type=positive, default=0,
-                        help='Print prover resource samples on stderr at this interval')
+                        help='Print replay resource samples on stderr at this interval')
     for name in ('rss', 'temp', 'address'):
         parser.add_argument('--max-' + name + '-mib', type=nonnegative, default=0,
-                            help='Proof limit, 0 disables. RSS and temp are sampled, address per process')
-    segment_option(parser)
+                            help='Replay limit, 0 disables. RSS and temp are sampled, address per process')
     args = parser.parse_args(argv)
-    measuring = args.stage in ('measure', 'prove')
-    require(measuring or args.segment_po2 is None, '--segment-po2 applies only to measure and prove')
     require(sys.platform.startswith('linux'), 'Linux host required')
     require(args.stage == 'prepare' or args.validators is None, '--validators applies only to prepare')
+    require(args.stage != 'prepare' or args.full_replay, 'V5 requires --full-replay')
     require(args.stage == 'prepare' or not args.full_replay, '--full-replay applies only to prepare')
-    require(measuring or args.scratch_parent is None, '--scratch-parent applies only to measure and prove')
+    require(args.stage == 'prove' or args.scratch_parent is None, '--scratch-parent applies only to prove')
     binaries = args.bin_dir.resolve(strict=True)
     require(not args.work.is_symlink(), 'Refusing a linked work directory')
     work = args.work.resolve()
@@ -543,8 +456,6 @@ def main(argv=None):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.stage == 'prepare':
             return lab.prepare(args.validators or 4, args.full_replay)
-        if args.stage == 'measure':
-            return lab.measure_admission(args)
         if args.stage == 'prove':
             return lab.prove(args)
         return lab.initialize()

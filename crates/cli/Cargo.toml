@@ -19,3 +19,6 @@ rpassword.workspace = true
 tracing-subscriber.workspace = true
 reqwest.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }

@@ -1,5 +1,7 @@
 # Rldcoin V5 架构与交接条件
 
+> 本文记录当时的提案和验收基线。现行签名、分发方式及限制见 [V5 默认构建](../operations/NATIVE_V5.zh-CN.md)。
+
 2026-12-29 · 研发提案。执行代码以已批准的协议和程序配置为准。本文不授权创世、签名套件切换或迁移余额。配套材料包括[复测工具](../../tools/v5/README.zh-CN.md)、[既有跨域验收](ACCEPTANCE.zh-CN.md)和[抗量子门槛](PQ_MAINNET_GATES.zh-CN.md)。
 
 ## 本轮集成结果

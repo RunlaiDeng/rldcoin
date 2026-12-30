@@ -4,22 +4,22 @@
 
 ## 建立试点和续跑
 
-使用带标准库 `sqlite3` 的 Python 3.10 或更高版本。在仓库根目录执行。预先准备经过核对的本机 `rld` 可执行文件、公开研究币种描述文件，以及三个不同研究域的节点。各节点通过本机三个独立的 IPv4 回环端口访问。异机节点由运营人员预先建立受信任的本地转发。工具不发现地址、不跟随重定向。每次请求的套接字超时为 5 秒，响应上限为 64 KiB。
+使用 Python 3.12、OpenSSL 3.5 以上版本及 `tools/v5/requirements.txt` 中的依赖。在专用目录按端口号保存已独立核对的节点证书（如 `4101.pem`，权限 0600）。建库时绑定指纹，采样时要求 TLS 1.3、ML-DSA-65 和 X25519MLKEM768。在仓库根目录执行。预先准备经过核对的本机 `rld` 可执行文件、公开研究币种描述文件，以及三个不同研究域的节点。各节点通过本机三个独立的 IPv4 回环端口访问。异机节点由运营人员预先建立受信任的本地转发。工具不发现地址、不跟随重定向。每次请求的套接字超时为 5 秒，响应上限为 64 KiB。
 
 从试点清单取得 `CURRENCY_ID`、`DOMAIN_A`、`DOMAIN_B`、`DOMAIN_C`，分别设置为非零的 64 位小写十六进制标识。填写真实端口，示例使用 4101、4102、4103。先核对 `rld profile` 和 `rld currency inspect --input var/research/currency.json` 的输出。不要从待测状态接口自动抄录期望值。
 
 ```sh
 mkdir -p var/soak
-python3 -B tools/soak/soak.py init --db var/soak/trial.sqlite \
+python3 -B tools/soak/soak.py init --tls-dir var/soak/certs --db var/soak/trial.sqlite \
   --rld ./target/release/rld --descriptor var/research/currency.json \
   --currency "$CURRENCY_ID" \
   --domain "$DOMAIN_A=4101" --domain "$DOMAIN_B=4102" --domain "$DOMAIN_C=4103"
-python3 -B tools/soak/soak.py run --db var/soak/trial.sqlite --once
+python3 -B tools/soak/soak.py run --tls-dir var/soak/certs --db var/soak/trial.sqlite --once
 python3 -B tools/soak/soak.py report --db var/soak/trial.sqlite
-python3 -B tools/soak/soak.py run --db var/soak/trial.sqlite
+python3 -B tools/soak/soak.py run --tls-dir var/soak/certs --db var/soak/trial.sqlite
 ```
 
-- `init` 调用指定的可信本地 CLI，核对币种 ID、`research` 用途、v4 的 4,096,000,000 RLD 上限、零初始分配和证明配置，保存协议、程序源码摘要和三个域与端口的对应关系。试点从建库时刻开始。禁止覆盖已有库。更换版本、币种或端口时请另建试点并保留旧库。
+- `init` 调用指定的可信本地 CLI，核对币种 ID、`research` 用途、V5 的 4,096,000,000 RLD 上限、零初始分配和证明配置，保存协议、程序源码摘要和三个域与端口的对应关系。试点从建库时刻开始。禁止覆盖已有库。更换版本、币种或端口时请另建试点并保留旧库。
 - `run --once` 只尝试当前分钟。先看报告中的 `three_valid_statuses_in_slot`、`failures`、`warnings` 和 `stores`，再长期运行。命令正常退出仅说明本次采样程序执行完毕。节点离线或数据不符会写入失败记录。
 - `run` 在前台持续运行。每个库使用一个常驻进程。按 Ctrl+C 停止，重启时再次执行同一条 `run`，无需再次初始化。每分钟先持久化时段号，再逐域持久化结果。已占用时段不会重试或覆盖。中断时未写完的域计入 `interrupted_or_pending`。超过 30 天后停止，遗漏的时段保持空缺。单次运行频繁重启会失去相邻速率统计。
 - `report` 以只读方式在一致的 SQLite 快照上分析，无需 CLI 或网络。可在另一终端查看。按可信 UTC 时间比较已结束的整分钟，另计已开始取样的当前分钟。未采集的未来分钟不计缺测。`as_of_utc_ms` 是报告时刻，晚些时候查看会计入停采后的缺测，最多计至第 30 天。

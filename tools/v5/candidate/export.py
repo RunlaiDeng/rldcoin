@@ -35,14 +35,6 @@ def prepare(out):
         dest = out / "tools/v5" / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(V5 / name, dest)
-    # The staged network's endpoint creates ML-DSA certificates. Keep the
-    # original RSA-only fixture local to the negative handshake test.
-    tls = out / "tools/v5/runtime/check_tls.py"
-    original = (stage.ROOT / "tools/research-vm/network.py").read_text()
-    fixture = original[original.index("def endpoint("):original.index("def get(")]
-    stage.replace(tls, "endpoint as rsa_endpoint, ", "")
-    stage.replace(tls, "import certs\n", "import certs\nimport hashlib\n\n\n"
-                  + fixture.replace("def endpoint(", "def rsa_endpoint(").rstrip() + "\n")
     # Preserve the network test itself, removing only the checkout's staging,
     # compilation and CLI. The exported build driver supplies the verified tree.
     smoke = out / "tools/v5/runtime/smoke.py"
@@ -71,11 +63,11 @@ def pack(root, output):
 
 def export(out, archive=None):
     out = out.resolve()
-    if out.is_relative_to(stage.ROOT) or out.exists():
+    if out.is_relative_to(HERE.parents[2]) or out.exists():
         raise ValueError("use a new directory outside the checkout")
     if archive:
         archive = archive.resolve()
-        if archive.is_relative_to(stage.ROOT) or archive.is_relative_to(out) or archive.exists():
+        if archive.is_relative_to(HERE.parents[2]) or archive.is_relative_to(out) or archive.exists():
             raise ValueError("use a new archive path outside the checkout and the export")
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         root = Path(temp) / "candidate"

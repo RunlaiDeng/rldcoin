@@ -1,3 +1,4 @@
+mod support;
 use rld_protocol::{
     codec::{Id, encode},
     consensus::Payload,
@@ -28,8 +29,7 @@ fn unsigned_cancellation() -> Cancellation {
     // authorize cancellation and is never accepted by a real node.
     let currency = Id([1; 32]);
     let controller = Id([2; 32]);
-    let public =
-        Id::parse("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a").unwrap();
+    let public = rld_protocol::pq::public(&[21; 32]);
     let header = Checkpoint {
         profile: rld_protocol::PROTOCOL.into(),
         currency,
@@ -101,9 +101,9 @@ async fn cli_with_response(status: &'static str, reply: Vec<u8>) -> Output {
     let expected = encode(&Payload::Cancel(Box::new(draft)));
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let endpoint = format!("https://{}", listener.local_addr().unwrap());
     let peer = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
+        let stream = support::accept(&listener).await;
         let mut stream = BufReader::new(stream);
         let mut line = String::new();
         stream.read_line(&mut line).await.unwrap();
@@ -153,6 +153,10 @@ async fn cli_with_response(status: &'static str, reply: Vec<u8>) -> Output {
             "cancel-submit",
             "--node",
             &endpoint,
+            "--tls-certificate",
+            support::CERT,
+            "--tls-pin",
+            &support::pin(),
             "--input",
         ])
         .arg(file)
