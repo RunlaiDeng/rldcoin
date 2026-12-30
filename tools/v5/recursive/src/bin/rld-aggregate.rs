@@ -17,6 +17,20 @@ fn read(file: &str, max: usize) -> Result<Vec<u8>> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().collect();
+    if args.get(1).map(String::as_str) == Some("batch") {
+        ensure!(
+            (7..=37).contains(&args.len()),
+            "usage: rld-aggregate batch SPAN FINAL_KEYS OUT PART0 PART1 ..."
+        );
+        let mut shards = Vec::new();
+        for path in &args[5..] {
+            shards.push(read(path, 1 << 20)?);
+        }
+        let tail = read(&args[3], 128)?;
+        let seal = rld_inventory::batch(args[2].parse()?, shards, &tail)?;
+        File::create_new(&args[4])?.write_all(&seal)?;
+        return Ok(());
+    }
     ensure!(
         matches!(args.len(), 5 | 6),
         "usage: rld-aggregate CHILD_COUNT LEFT RIGHT OUT [FINAL_KEYS]"

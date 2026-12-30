@@ -51,6 +51,23 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(join, '512', bad, right, root / 'unexpected', tail)
     seal = root / "joined"
     run([join, '512', left, right, seal, tail], check=True)
+    third, fourth, batch = root / "third", root / "fourth", root / "batch"
+    for offset, out in ((1024, third), (1536, fourth)):
+        stream.write_bytes(domain + b"".join(ids[offset:offset+512]))
+        run([inventory, 'leaf', str(offset), stream, out], check=True)
+        stream.unlink()
+    tail.write_bytes(ids[2048])
+    cmd = [join, "batch", "512", tail, batch]
+    reject(*cmd, left, right, third)
+    reject(*cmd, left, right, right, fourth)
+    reject(*cmd, right, left, third, fourth)
+    reject(*cmd, bad, right, third, fourth)
+    run([*cmd, left, right, third, fourth], check=True)
+    stream.write_bytes(domain + b"".join(ids))
+    run([inventory, "claim", stream, root / "batch-claim"], check=True)
+    stream.unlink()
+    run([verify, key, root / "batch-claim", batch], check=True, cwd=root)
+    reject(verify, key, claim, batch)
     left.unlink()
     right.unlink()
     tail.unlink()

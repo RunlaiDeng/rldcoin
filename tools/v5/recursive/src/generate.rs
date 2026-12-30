@@ -151,11 +151,54 @@ pub fn prove_at(stream: &Stream, start: usize) -> Result<Vec<u8>> {
             eprintln!("verified {} of {} inventory blocks", i + 1, n / BLOCK);
         }
     }
-    let mut vk = leaf.data.verifier_data();
+    let vk = leaf.data.verifier_data();
     drop(leaf);
-    let mut size = BLOCK;
+    finish(vk, proofs, BLOCK, n, &stream.ids[n..])
+}
+
+/// Combine a complete, ordered batch of independently generated subtrees.
+/// Every child is verified before folding. Compile the common prefix once,
+/// then construct exactly one parent circuit per remaining level.
+pub fn batch(span: usize, shards: Vec<Vec<u8>>, tail: &[u8]) -> Result<Vec<u8>> {
+    let count = shards.len();
+    ensure!(
+        count.is_power_of_two() && (2..=32).contains(&count),
+        "shard count"
+    );
+    ensure!(
+        span.is_power_of_two() && (BLOCK..=LIMIT / count).contains(&span),
+        "shard size"
+    );
+    ensure!(matches!(tail.len(), 0 | 32 | 128), "extra keys");
+    let n = span * count;
+    shape(n + tail.len() / 32)?;
+    let vk = verifier(span)?;
+    let mut proofs: Vec<Proof> = Vec::with_capacity(count);
+    for (i, raw) in shards.into_iter().enumerate() {
+        ensure!(!raw.is_empty() && raw.len() <= 1 << 20, "shard length");
+        let proof = Proof::from_bytes(raw.clone(), &vk.common)?;
+        let pi = &proof.public_inputs;
+        ensure!(proof.to_bytes() == raw && pi.len() == WIDTH, "encoding");
+        ensure!(pi[8] == fe(i * span) && pi[9] == fe(span), "shard range");
+        if let Some(prev) = proofs.last() {
+            ensure!(pi[..8] == prev.public_inputs[..8], "mixed contexts");
+        }
+        vk.verify(proof.clone())?;
+        proofs.push(proof);
+    }
+    let extra: Vec<_> = tail.chunks_exact(32).map(id).collect();
+    finish(vk, proofs, span, n, &extra)
+}
+
+fn finish(
+    mut vk: Key,
+    mut proofs: Vec<Proof>,
+    mut size: usize,
+    n: usize,
+    tail: &[Id<F>],
+) -> Result<Vec<u8>> {
     while size < n {
-        let extra = if 2 * size == n { &stream.ids[n..] } else { &[] };
+        let extra = if 2 * size == n { tail } else { &[] };
         let pair = Pair::build(&vk, size, extra.len());
         proofs = proofs
             .chunks_exact(2)
