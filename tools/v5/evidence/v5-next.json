@@ -1,0 +1,269 @@
+{
+  "scope": "Isolated V5 research builds on public test inventories. No release authority.",
+  "main_revision": "3b965a6275cc8fa5e103cdf120196dfe681aa0e1",
+  "default_backend_replaced": false,
+  "full_system_pq_validated": false,
+  "complete_succinct_proof": false,
+  "full_cost_reduction_percent": null,
+  "complete_signed_cross_domain_positive_case": false,
+  "mainnet_authority": false,
+  "runs": {
+    "reference_order": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52667343431",
+    "shard_equivalence": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52676537809",
+    "signed_pair_tests": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52676802506",
+    "bridge": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52677198041",
+    "roster": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52676854591",
+    "combined_compiler": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52677198123",
+    "paths": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52677780314",
+    "link_compiler": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52678193839",
+    "link_generation": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52678623316",
+    "link_consumer": "https://github.com/RunlaiDeng/rldcoin/actions/runs/52678756018"
+  },
+  "paired_order_sample": {
+    "file": "v5-fused-pairs.json",
+    "sha256": "326751e6ffe41af32d43546d03c955073ed30bc047282bcd2bc42a1ccc201d3c",
+    "scope": "8196-row ORDER-2 subproof from existing sorted IDs, no domain assembly",
+    "generation": {
+      "cpu_ns": {
+        "original": 516026541000,
+        "fused": 234802871000
+      },
+      "reduction_percent": 54.49791
+    },
+    "all_order_stages": {
+      "cpu_ns": {
+        "original": 551057872000,
+        "fused": 276794899000
+      },
+      "reduction_percent": 49.77027
+    },
+    "resource_peaks": {
+      "original": {
+        "max_rss_kib": 438780,
+        "proof_bytes": 134936
+      },
+      "fused": {
+        "max_rss_kib": 753072,
+        "proof_bytes": 148468
+      }
+    }
+  },
+  "order_four": {
+    "scope": "Prepared ORDER-2 stream only. Separate CI runs on heterogeneous workers, not a matched cost trial.",
+    "stream_sha256": "e0016a971fdd9d262157642a3c6da20a0f5565cc47af29934c10cb82793da7fd",
+    "claim_sha256": "de2d908f125046acedf2cccf3c46f52505198562c020066a28b5aeb466e1bb2b",
+    "source_items": 524292,
+    "original_cpu_s": 11329.93,
+    "original_max_worker_rss_kib": 467568,
+    "fused_shards_cpu_s": 6273.61,
+    "fused_fold_cpu_s": 191.24,
+    "fused_cpu_s": 6464.85,
+    "fused_max_worker_rss_kib": 826384,
+    "observed_change_percent": -42.940071,
+    "timing_source": "GNU time %e %U %S %M, 0.01s. Jobs 0-7 cover 65536 rows each. Job 8 folds the eight roots and four trailing IDs. Excludes key, claim, independent verification and CI transfer.",
+    "workers": [
+      {
+        "job": 0,
+        "wall_s": 261.33,
+        "user_cpu_s": 982.43,
+        "kernel_cpu_s": 2.59,
+        "max_rss_kib": 826068,
+        "timing_file_sha256": "33c2c81913c4ba0f0c3a211ac23fafd51605de32cfc974132ca4ce5b2f55cba3"
+      },
+      {
+        "job": 1,
+        "wall_s": 266.47,
+        "user_cpu_s": 992.47,
+        "kernel_cpu_s": 2.8,
+        "max_rss_kib": 811576,
+        "timing_file_sha256": "b0a8d0f3be08e5046960ee27f569366e8827e6fa179a6c40a307de8a764214da"
+      },
+      {
+        "job": 2,
+        "wall_s": 217.56,
+        "user_cpu_s": 808.39,
+        "kernel_cpu_s": 2.47,
+        "max_rss_kib": 818076,
+        "timing_file_sha256": "654673b27ccdc1a5e605269acfe262fb54cf1c115dffdaeb34a555d88d20b560"
+      },
+      {
+        "job": 3,
+        "wall_s": 167.43,
+        "user_cpu_s": 620.46,
+        "kernel_cpu_s": 1.83,
+        "max_rss_kib": 812736,
+        "timing_file_sha256": "ccae723cf5d05da881093d369be60de9d5be5e49f78e34508e91cf1e3eaf5d2f"
+      },
+      {
+        "job": 4,
+        "wall_s": 172.97,
+        "user_cpu_s": 645.77,
+        "kernel_cpu_s": 1.6,
+        "max_rss_kib": 808916,
+        "timing_file_sha256": "fd49a24c5bf0577001eece8c2e73c21fa5735b81c66e940e11433345a25e3122"
+      },
+      {
+        "job": 5,
+        "wall_s": 267.69,
+        "user_cpu_s": 994.38,
+        "kernel_cpu_s": 2.86,
+        "max_rss_kib": 826384,
+        "timing_file_sha256": "8c652b42c3a4c46dc3453924e365290672f361d5b470ac258d6fb38cd7733022"
+      },
+      {
+        "job": 6,
+        "wall_s": 151.01,
+        "user_cpu_s": 559.58,
+        "kernel_cpu_s": 2.0,
+        "max_rss_kib": 811036,
+        "timing_file_sha256": "b5525b8b731b23243db9f8a4e0a6efb03b1d3ce0c2c846822b68bfdb8280b3e6"
+      },
+      {
+        "job": 7,
+        "wall_s": 174.88,
+        "user_cpu_s": 652.27,
+        "kernel_cpu_s": 1.71,
+        "max_rss_kib": 811204,
+        "timing_file_sha256": "bb2ce7967654a246148de42ad788430410961b84529047e6cd07fdc8591fd02a"
+      },
+      {
+        "job": 8,
+        "wall_s": 54.3,
+        "user_cpu_s": 190.05,
+        "kernel_cpu_s": 1.19,
+        "max_rss_kib": 754856,
+        "timing_file_sha256": "b86a0994cf681d76048e2b6ca2232d48b0afa33293dd4e828bc01ea76cdf55b5"
+      }
+    ]
+  },
+  "original_bridge": [
+    {
+      "profile": "RLD-V5-BRIDGE-1",
+      "roster": 131073,
+      "steps": 4,
+      "pins": [
+        "1464ced34e78701d657a778e65b090fd43b4f5d01b45617a3c461e527ca2ff87",
+        "5dcab9e339a807c20a1607bfb9a3d7c1c2ad1b8af2e0a3d4cf4ad848c51713ae",
+        "c5fc1bd80033514d402df0d42c64ed693058d86794fc915d444af1f7acff1b25",
+        "b52be21c4bfb86d363873e5654314d4095bd62e3b31bae0e90f755342ad40de5"
+      ],
+      "proof_bytes": 155164,
+      "sha256": "d81839e63236911a8f57b01c47e4407661abf54fb090a4890b14cb9bd7da9d5c",
+      "key_sha256": "d428108e77632553a2c38f99832327810db5f96c38c7432b220b322a3ef82180",
+      "claim_sha256": "5ea909eca291e1715b31e0b87fa734304e76097e331416e74def8d6aeaf752dc",
+      "foreign_trace_rejected": true,
+      "synthetic_payment": true,
+      "ledger_authority": false,
+      "signed_history_replayed": false
+    },
+    {
+      "profile": "RLD-V5-BRIDGE-1",
+      "roster": 524292,
+      "steps": 4,
+      "pins": [
+        "cfc1796abbd206a7a62b5eb2cd955eea1818c45debfd12991bcc98af580d0bcd",
+        "5dcab9e339a807c20a1607bfb9a3d7c1c2ad1b8af2e0a3d4cf4ad848c51713ae",
+        "acc6c4c64baf2440e0a9bc6e95e70799e57c725c4dac6a73239cc9632c002c72",
+        "b52be21c4bfb86d363873e5654314d4095bd62e3b31bae0e90f755342ad40de5"
+      ],
+      "proof_bytes": 155164,
+      "sha256": "83d8b9048a083e2bd2fdbecba3f35f021fbd282180de9ab142b88f3b3c5d4ff8",
+      "key_sha256": "01307f59409627ca3d18418f33b4d1d8915c28369c9fdc825a8e7c757bee84fb",
+      "claim_sha256": "2305033fc151c846d8fd93c3485733ae9eed16e471caa4282514c8aa5b7b9cb2",
+      "foreign_trace_rejected": true,
+      "synthetic_payment": true,
+      "ledger_authority": false,
+      "signed_history_replayed": false
+    }
+  ],
+  "fused_bridge": {
+    "profile": "RLD-V5-BRIDGE-2048-1",
+    "roster": 524292,
+    "steps": 4,
+    "pins": [
+      "cfc1796abbd206a7a62b5eb2cd955eea1818c45debfd12991bcc98af580d0bcd",
+      "5dcab9e339a807c20a1607bfb9a3d7c1c2ad1b8af2e0a3d4cf4ad848c51713ae",
+      "acc6c4c64baf2440e0a9bc6e95e70799e57c725c4dac6a73239cc9632c002c72",
+      "b52be21c4bfb86d363873e5654314d4095bd62e3b31bae0e90f755342ad40de5"
+    ],
+    "width": 2048,
+    "order_proof_sha256": "d4b2ea59e1ed5711436b63748219084002e4202dc5ba52432e0719c1d03853ab",
+    "standard_order_rejected": true,
+    "proof_bytes": 155164,
+    "sha256": "eb7b4c35924bd0d55d9b32dc6a7c4af78e588a6c6671afeb33d9cc4c8f1d527b",
+    "key_sha256": "5b16083e6f460330c5230eac11611d13eb5435dfcc55f1de67d23c327dade107",
+    "claim_sha256": "5a70f7b17a6520161e1dc2df1f35fd9432821bcda3eeabc8010c364605763fc6",
+    "foreign_trace_rejected": true,
+    "synthetic_payment": true,
+    "ledger_authority": false,
+    "signed_history_replayed": false
+  },
+  "selected_opening": {
+    "profile": "RLD-V5-MERKLE-1",
+    "currency": "cfc1796abbd206a7a62b5eb2cd955eea1818c45debfd12991bcc98af580d0bcd",
+    "domain": "5dcab9e339a807c20a1607bfb9a3d7c1c2ad1b8af2e0a3d4cf4ad848c51713ae",
+    "configuration": "acc6c4c64baf2440e0a9bc6e95e70799e57c725c4dac6a73239cc9632c002c72",
+    "validator_index": 3,
+    "validator": "60478415f58f0edb4133e84b152dcddb03dd315e1b6a503b75c512fcd6f7bca2",
+    "pool": 1,
+    "slot": 65535,
+    "commitment": "54517a343eda807d6e911b9365c402ec3be50a3a1b4b88531470b2dbe5ebb998",
+    "root": "5610b562bde64a50d6a9d4c2db83f5d25247c1070a09d07aaba37daf09526cf3",
+    "vk_sha256": "095f32100d2fd6cfed6274c004433fefca1ad93c1c8fe2d4817a9098e072c77e",
+    "claim_sha256": "a9ea3dae07f41abde16a1055e35eda0c086717aae546b68aa8937a2eb84f2d2e",
+    "proof_sha256": "b5a8b7b198458c1990f8823ed433b0ec904907ac638f7a55627983e3b72b9c71",
+    "membership_verified": true,
+    "full_admission_proof": false,
+    "ledger_authority": false
+  },
+  "linked_generation": {
+    "row": 171782,
+    "claim_sha256": "cfd8348c5555b6a32d76c08243f0f118b969b60d5dbdeb278098b3c231b5248a",
+    "key_sha256": "f9756d7320761dad612f5d2f58ddbf4daca34de128aae68e56466535338b9098",
+    "proof_sha256": "44ae35241a84271bbe57f99dac51ce8e9e83738febaa2f23e53cffb501aa664e",
+    "proof_bytes": 149300,
+    "verifier_rejections": 17,
+    "wrong_row_proving_tested": true,
+    "synthetic_payment": true,
+    "signed_history_replayed": false,
+    "ledger_authority": false
+  },
+  "linked_independent_consumer": {
+    "row": 171782,
+    "claim_sha256": "cfd8348c5555b6a32d76c08243f0f118b969b60d5dbdeb278098b3c231b5248a",
+    "key_sha256": "f9756d7320761dad612f5d2f58ddbf4daca34de128aae68e56466535338b9098",
+    "proof_sha256": "44ae35241a84271bbe57f99dac51ce8e9e83738febaa2f23e53cffb501aa664e",
+    "proof_bytes": 149300,
+    "verifier_rejections": 17,
+    "wrong_row_proving_tested": false,
+    "synthetic_payment": true,
+    "signed_history_replayed": false,
+    "ledger_authority": false
+  },
+  "delivery": {
+    "synthetic_payment": true,
+    "local_key_and_claim_required": true,
+    "proof_bytes": 149300,
+    "frame_count": 3,
+    "manifest_bytes": 276,
+    "certificate_bytes": 10080,
+    "payload_with_frame_headers": 149408,
+    "first_delivery_bytes_per_hop": 159764,
+    "repeated_frames_sent": 1,
+    "missing_after_restart": [
+      0,
+      1
+    ],
+    "accepted_deliveries": 1,
+    "invalid_proof_with_four_signatures_rejected": true,
+    "ledger_authority": false
+  },
+  "proof_bytes": {
+    "order": 148468,
+    "flow": 134848,
+    "membership": 148740,
+    "linked": 149300,
+    "three_separate": 432056,
+    "byte_reduction_percent": 65.444294
+  }
+}
