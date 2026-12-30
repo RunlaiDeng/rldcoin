@@ -6,6 +6,7 @@ on:
     paths:
       - 'tools/v5/native/**'
       - 'tools/v5/adapter/**'
+      - 'tools/v5/binding/**'
       - 'tools/v5/runtime/**'
       - '.github/workflows/v5-native.yml'
 permissions:
@@ -33,6 +34,7 @@ jobs:
           python3 -I -B tools/v5/native/stage.py "$LAB"
           mkdir -p "$LAB/crates/protocol/examples"
           cp tools/v5/adapter/admission_stream.rs "$LAB/crates/protocol/examples/"
+          cp tools/v5/binding/positions.rs "$LAB/crates/protocol/examples/"
           cd "$LAB"
           cargo fetch --locked
           cargo tree --locked --offline --workspace > "$RUNNER_TEMP/tree"
@@ -46,7 +48,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$LAB"
-          cargo build --release --locked --offline -p rld-protocol --example admission_stream
+          cargo build --release --locked --offline -p rld-protocol --example admission_stream --example positions
+          cargo test --release --locked --offline -p rld-protocol --example positions
           a=target/release/examples/admission_stream
           for n in 1 4; do
             d="$RUNNER_TEMP/fixture$n"
@@ -54,6 +57,7 @@ jobs:
             read -r cur domain cfg < "$d/pins"
             "$a" export "$d/admission.cbor" "$cur" "$domain" "$cfg" "$d/ids.bin"
             python3 -I -B "$GITHUB_WORKSPACE/tools/v5/adapter/check.py" "$a" "$d" "$n"
+            python3 -I -B "$GITHUB_WORKSPACE/tools/v5/binding/test_positions.py" target/release/examples/positions "$d" "$n"
           done
       - name: Verify ML-DSA and replay boundaries
         run: |
@@ -67,8 +71,8 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/host"
           cd "$RUNNER_TEMP/host"
-          cp "$LAB"/target/release/{rld,examples/settlement,examples/admission_stream} .
-          sha256sum rld settlement admission_stream > SHA256SUMS
+          cp "$LAB"/target/release/{rld,examples/settlement,examples/admission_stream,examples/positions} .
+          sha256sum rld settlement admission_stream positions > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-host

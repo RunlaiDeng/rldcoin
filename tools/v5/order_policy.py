@@ -31,17 +31,35 @@ def checked(value):
 def run(args):
     builder = args.bin_dir.resolve(strict=True) / "rld-inventory"
     checker = args.bin_dir.resolve(strict=True) / "rld-check"
-    export = args.admission_stream.resolve(strict=True)
+    hint = getattr(args, "positions", None)
+    positions_tool = getattr(args, "positions_tool", None)
+    if hint is not None:
+        if args.proof is None or positions_tool is None or args.admission_stream is not None:
+            raise ValueError("a position hint requires a trusted positions tool and proof")
+        export = positions_tool.resolve(strict=True)
+    else:
+        if positions_tool is not None or args.admission_stream is None:
+            raise ValueError("supply an admission stream tool or both position arguments")
+        export = args.admission_stream.resolve(strict=True)
     pins = list(map(checked, (args.currency, args.domain, args.configuration)))
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         stream, key, claim = (root / name for name in ("ids", "vk", "claim"))
-        row = json.loads(subprocess.check_output(
-            [export, "export", args.witness, *pins, stream], timeout=120))
+        if hint is not None:
+            cmd = [export, "restore", args.witness, *pins, hint, stream]
+        else:
+            cmd = [export, "export", args.witness, *pins, stream]
+        row = json.loads(subprocess.check_output(cmd, timeout=120))
         n = row["count"]
         if (n not in KEYS or n != args.validators * 131073 or row["ledger_authority"] is not False
                 or stream.stat().st_size != 32 * (1 + n)):
             raise ValueError("unexpected V5 roster")
+        if hint is not None and (row["roots_recomputed"] != 2 * args.validators
+                or row["linear_unique"] is not True
+                or row["positions_bytes"] != (n * (n - 1).bit_length() + 7) // 8):
+            raise ValueError("incomplete public inventory check")
+        if sha256(stream.read_bytes()).hexdigest() != row["stream_sha256"]:
+            raise ValueError("incorrect stream digest")
         with stream.open("rb") as f:
             raw_context = f.read(32)
         if raw_context.hex() != row["context"]:
@@ -64,6 +82,9 @@ def run(args):
             subprocess.run([checker, key, claim, args.proof], check=True, timeout=60,
                            stdout=subprocess.DEVNULL)
             result["order_proof_verified"] = True
+            if hint is not None:
+                result.update(roots_recomputed=row["roots_recomputed"],
+                              positions_bytes=row["positions_bytes"], admission_host_verified=True)
         if args.out:
             args.out.mkdir(mode=0o700)
             for source in (key, claim):
@@ -75,7 +96,9 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--bin-dir", type=Path, required=True)
-    parser.add_argument("--admission-stream", type=Path, required=True)
+    parser.add_argument("--admission-stream", type=Path)
+    parser.add_argument("--positions-tool", type=Path, help="local streaming root checker")
+    parser.add_argument("--positions", type=Path, help="untrusted fixed-size rank permutation")
     parser.add_argument("--witness", type=Path, required=True)
     parser.add_argument("--validators", type=int, choices=(1, 4), required=True)
     for pin in ("currency", "domain", "configuration"):
