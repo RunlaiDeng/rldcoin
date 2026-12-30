@@ -56,6 +56,8 @@ jobs:
           cmp "$d/maps.json" "$e/maps.json"
           python3 -I -B "$state/check_layout.py" kit/trace kit/report.json > "$d/layout.json"
           cmp "$d/layout.json" "$e/layout.json"
+          python3 -I -B "$state/check_layout.py" kit/trace kit/report.json --intermediate > "$d/intermediate.json"
+          cmp "$d/intermediate.json" "$e/intermediate.json"
           (cd kit && sha256sum state_export trace report.json > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

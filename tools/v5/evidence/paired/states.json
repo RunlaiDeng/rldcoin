@@ -1,0 +1,36 @@
+{
+  "profile": "RLD-V5-SEVEN-STATES-1",
+  "claim_sha256": "e89607a69c4cb7fe11f83478b46b2e2bf6db528896b4d1b1afd19d0d0e3955b8",
+  "layout_sha256": "bea0d6d849fa8799ee7d14a1daa45d5ed0acaa2bccbb86762fcaf0e692177d42",
+  "packet_sha256": "902bf5260495714dce37e2cc5354ea812099ee0ce9b15fb7f574073aa3ed793e",
+  "authenticated_economic_states": 7,
+  "additional_unique_hashes": 114,
+  "records": {
+    "outputs": 11,
+    "services": 9,
+    "counters": 7
+  },
+  "checked_empty_top": 4,
+  "source_export": "225b694d1b2fc348a6cb1316339ec6adb488155bae0d07045c1da0fbe5083a10",
+  "destination_tip": "34b0124d8984dcec22f2bb13f72464ff6f592a325381bc2c8bbca4ff1201f2de",
+  "amounts": {
+    "destination_credit_atoms": "87",
+    "destination_fee_atoms": "1",
+    "destination_fee_output": "13972ba87fffd829aa4d3e23d6ec12b0d6780d7e85134333b488d01291a6bfb0",
+    "destination_issued_atoms": "0",
+    "issued_atoms": "1000000000000000000000000",
+    "recipient_atoms": "86",
+    "recipient_output": "403c7c7e0f9c88e045893f88876b1e459703bc1b2f2ba4107aad499fd0bdfdb9",
+    "source_service_atoms": "11",
+    "source_unspent_atoms": "999999999999999999999902"
+  },
+  "replayed_both_histories": true,
+  "full_proof_cost_evaluated": false,
+  "succinct_ledger_execution": false,
+  "ledger_authority": false,
+  "signatures_and_work_require_replay": true,
+  "verifier_key_sha256": "2bfa3ae1c34b585a8195e866baa8ab6a12a8ce1e761fc98ba68317d3e16dc374",
+  "proof_sha256": "1f700303862bcf7073bfa1da187b795f3d7aac342f9d8422968b58a1e68b7359",
+  "proof_bytes": 165740,
+  "negative_checks": 85
+}

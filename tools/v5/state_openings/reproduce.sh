@@ -31,3 +31,10 @@ python3 -I -B "$v/state_openings/verify.py" "$d/economic/target/release" \
     "$host/state_export" "${pins[@]}" "$e/economic.proof" > "$d/verification.json"
 cmp "$d/verification.json" "$e/economic.json"
 cat "$d/verification.json"
+python3 -I -B "$v/seven_states/stage.py" "$d/states"
+(cd "$d/states" && cargo +1.98.0 build --release --locked --workspace \
+    --bin rld-states --bin rld-states-check)
+python3 -I -B "$v/seven_states/verify_states.py" "$d/states/target/release" \
+    "$host/state_export" "${pins[@]}" "$e/states.proof" > "$d/states.json"
+cmp "$d/states.json" "$e/states.json"
+cat "$d/states.json"

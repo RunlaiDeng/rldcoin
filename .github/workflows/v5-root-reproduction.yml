@@ -4,6 +4,8 @@ on:
   push:
     branches: [verify/v5-rld-prover]
     paths:
+      - 'tools/v5/seven_states/**'
+      - 'tools/v5/evidence/paired/states.*'
       - '.github/workflows/v5-root-reproduction.yml'
       - 'tools/v5/state_openings/reproduce.sh'
       - 'tools/v5/evidence/paired/economic.*'
