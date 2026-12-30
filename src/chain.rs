@@ -125,6 +125,9 @@ impl Chain {
             .cloned()
             .collect()
     }
+    pub fn pending_count(&self) -> usize {
+        self.pool.pending.len()
+    }
     pub fn pool_ids(&self) -> Vec<String> {
         let mut ids = vec![String::new(); self.pool.ids.len()];
         for (id, &pos) in &self.pool.ids {
@@ -180,6 +183,15 @@ impl Chain {
         }
     }
 
+    // For a known height, use the active index directly. Disk::body also
+    // checks the decoded height and block ID against the indexed tip.
+    pub(crate) fn selected_block(&self, height: u64) -> Result<(String, Block)> {
+        let id = self.disk.at(height)?;
+        let tip = self.disk.entry(&id)?.tip;
+        ensure!(tip.height == height, "selected height mismatch");
+        Ok((id, self.disk.body(&tip)?))
+    }
+
     /// Never send a page with gaps. A pruned node cannot serve genesis sync.
     pub fn after(&self, locator: &[String], limit: usize) -> Vec<Block> {
         let common = locator
@@ -194,12 +206,9 @@ impl Chain {
         }
         let mut blocks = Vec::new();
         for height in (h + 1..=self.tip.height).take(limit) {
-            let Some(block) = self.disk.at(height).ok().and_then(|id| self.block(&id)) else {
+            let Ok((_, block)) = self.selected_block(height) else {
                 break;
             };
-            if block.height != height {
-                break;
-            }
             blocks.push(block);
         }
         blocks
@@ -316,11 +325,15 @@ impl Chain {
             }
             touched.extend(entry.changes.iter().map(|c| c.key.clone()));
             path.push(id);
-            // Appending an empty block adds only a miner credit. No pending
-            // debit can become invalid. Keep all signatures and pool rows intact.
+            // When nothing is pending, reuse the verified state directly.
+            // Empty extensions cannot invalidate pending debits. Only a fork
+            // or confirmed transfers can require a new pending table.
             let simple = common == self.tip.height && block.transactions.is_empty();
-            let mut projected = self.pool.projected.clone();
-            let pool = if simple {
+            let mut projected = balances.clone();
+            let pool = if self.pool.pending.is_empty() && detached.is_empty() {
+                None
+            } else if simple {
+                projected = self.pool.projected.clone();
                 crate::payment::credit(
                     &mut projected,
                     &block.miner,
@@ -331,7 +344,7 @@ impl Chain {
                 Some(Pool::rebuild(
                     &self.network.id(),
                     &balances,
-                    detached,
+                    &detached,
                     &self.pool.pending,
                 ))
             };
@@ -390,17 +403,19 @@ impl Pool {
     fn rebuild(
         network: &str,
         balances: &Accounts,
-        mut candidates: Vec<Payment>,
+        detached: &[Payment],
         previous: &[Payment],
     ) -> Self {
         let mut pool = Self {
             projected: balances.clone(),
             ..Self::default()
         };
-        candidates.extend_from_slice(previous);
+        // Keep borrowed references until accepted. A V1 signature alone
+        // accounts for more than 6 KiB in its hex representation.
+        let mut candidates: Vec<_> = detached.iter().chain(previous).collect();
         loop {
             let count = pool.pending.len();
-            candidates.retain(|tx| {
+            candidates.retain(|&tx| {
                 if pool.pending.len() == MAX_POOL {
                     return false;
                 }

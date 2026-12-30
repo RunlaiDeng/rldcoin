@@ -1,27 +1,28 @@
 //! Thin local client. Wallet passwords and signing keys never cross the network.
 mod discovery;
+#[cfg(feature = "wallet")]
+mod spending;
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use rld::{
-    ATOMS, CAP, archive, chain::Chain, now, payment::Payment, peer, pow::Network, valid_id,
-    wallet::Wallet,
+    ATOMS, CAP, archive, branch, chain::Chain, now, payment::Payment, peer, pow::Network, report,
+    valid_id,
 };
 use serde_json::json;
 use std::{
     fs::File,
-    io::{self, BufRead, Read, Write},
+    io::{self, BufReader, Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     thread,
     time::{Duration, Instant},
 };
-use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
     version,
-    about = "Rldcoin open PoW research and public test network. No monetary mainnet."
+    about = "Rldcoin monetary base: open mining, issuance and transfers. Test builds have no monetary value."
 )]
 struct Cli {
     /// Use the monetary network only if the binary has an explicit, matching genesis.
@@ -49,16 +50,6 @@ struct Cli {
 }
 
 #[derive(Args)]
-struct Key {
-    /// Local encrypted key file. Do not share with the node.
-    #[arg(long)]
-    wallet: PathBuf,
-    /// Read one password line from standard input instead of a private prompt.
-    #[arg(long)]
-    password_stdin: bool,
-}
-
-#[derive(Args)]
 struct Store {
     /// A dedicated directory. The first open initializes an empty, zero-allocation ledger.
     #[arg(long)]
@@ -71,10 +62,9 @@ enum Command {
     MainnetPlan,
     /// Show the public protocol and domain before joining or signing.
     Network,
-    /// Create a fresh ML-DSA-65 spending wallet.
-    Wallet(Key),
-    /// Recover the public address from an encrypted wallet.
-    Address(Key),
+    #[cfg(feature = "wallet")]
+    #[command(flatten)]
+    Spending(spending::Command),
     /// Run a full node. Mining is optional and needs only a payout address.
     Node {
         #[command(flatten)]
@@ -114,22 +104,6 @@ enum Command {
         peer: SocketAddr,
         #[arg(long)]
         address: Option<String>,
-    },
-    /// Sign an exact transfer offline. Amounts and fee are integer atomic units.
-    Sign {
-        #[command(flatten)]
-        key: Key,
-        #[arg(long)]
-        to: String,
-        #[arg(long)]
-        amount: u128,
-        #[arg(long)]
-        fee: u128,
-        /// Last confirmed spend nonce plus one, starting at 1.
-        #[arg(long)]
-        nonce: u64,
-        #[arg(long)]
-        out: PathBuf,
     },
     /// Relay a signed transfer to any reachable peer.
     Submit {
@@ -196,6 +170,16 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Verify a complete exported branch from genesis without opening or writing a database.
+    VerifyBranch {
+        #[arg(long)]
+        input: PathBuf,
+        /// Obtain this ID independently of the input file.
+        #[arg(long)]
+        expected_tip: String,
+        #[arg(long)]
+        address: Option<String>,
+    },
     /// Independently verify same-domain history, then apply normal chain selection.
     Import {
         #[command(flatten)]
@@ -205,31 +189,6 @@ enum Command {
         #[arg(long)]
         expected_tip: String,
     },
-}
-
-impl Key {
-    fn password(&self, create: bool) -> Result<Zeroizing<String>> {
-        if !self.password_stdin {
-            let password = Zeroizing::new(rpassword::prompt_password("Wallet password: ")?);
-            if create {
-                let confirmation = Zeroizing::new(rpassword::prompt_password("Repeat password: ")?);
-                ensure!(*password == *confirmation, "passwords do not match");
-            }
-            return Ok(password);
-        }
-        let mut password = Zeroizing::new(String::new());
-        io::stdin().lock().take(4099).read_line(&mut password)?;
-        if password.ends_with('\n') {
-            password.pop();
-            if password.ends_with('\r') {
-                password.pop();
-            }
-        }
-        Ok(password)
-    }
-    fn open(&self) -> Result<Wallet> {
-        Wallet::open(&self.wallet, self.password(false)?.as_bytes())
-    }
 }
 
 fn print_json(value: &serde_json::Value) -> Result<()> {
@@ -272,21 +231,6 @@ impl Store {
     }
 }
 
-fn summary(c: &Chain, address: Option<&str>) -> Result<serde_json::Value> {
-    let t = c.tip();
-    let mut value = json!({"network":c.net().id(),"height":t.height,"tip":t.id,"state_root":t.state_root,
-        "issued":t.issued.to_string(),"total_work":t.total_work.to_string(),"next_difficulty":t.next_difficulty,
-        "storage_bytes":c.storage_bytes(),"pruned_through":c.pruned_through(),
-        "pending":c.pool_ids().len(),"accounts":c.accounts().len()});
-    if let Some(address) = address {
-        ensure!(valid_id(address), "invalid account");
-        let account = c.accounts().get(address).copied().unwrap_or_default();
-        value["balance"] = json!(account.balance.to_string());
-        value["nonce"] = json!(account.nonce);
-    }
-    Ok(value)
-}
-
 fn lock(chain: &Mutex<Chain>) -> Result<MutexGuard<'_, Chain>> {
     chain
         .lock()
@@ -319,7 +263,7 @@ fn mine(chain: &Mutex<Chain>, address: &str, limit: Option<u64>) -> Result<()> {
                 let mut c = lock(chain)?;
                 if c.tip().id == parent.id && c.insert(block, now())? {
                     won += 1;
-                    let mut report = summary(&c, Some(address))?;
+                    let mut report = report::node(&c, Some(address))?;
                     report["event"] = json!("mined");
                     report["subsidy"] = json!((c.tip().issued - parent.issued).to_string());
                     print_json(&report)?;
@@ -347,14 +291,15 @@ fn cache_contacts(path: &Path, hints: &[SocketAddr]) -> Result<()> {
 }
 
 fn network_report(net: &Network, plan: bool) -> Result<()> {
+    let genesis = net.genesis();
     print_json(&json!({
-        "network":net.id(), "domain":net.domain(), "start":net.start(),
+        "network":genesis.id, "domain":net.domain(), "start":net.start(),
         "development":net.is_dev(), "monetary":net.is_mainnet() && !plan,
         "plan_only":plan, "testnet":net.is_testnet(), "candidate":net.is_candidate(),
-        "genesis_parent":net.id(), "genesis_state":net.genesis().state_root, "genesis_allocation":"0",
+        "genesis_parent":genesis.id, "genesis_state":genesis.state_root, "genesis_allocation":"0",
         "max_transactions":net.max_transactions(), "max_block_bytes":net.max_block_bytes(),
         "atoms_per_rld":ATOMS.to_string(), "issuance_cap_atoms":CAP.to_string(),
-        "mining":"Argon2id", "initial_difficulty":net.genesis().next_difficulty,
+        "mining":"Argon2id", "initial_difficulty":genesis.next_difficulty,
         "target_seconds":rld::pow::INTERVAL, "window":rld::pow::WINDOW,
         "spending":"ML-DSA-65", "transport":"TLS1.3/X25519MLKEM768/ML-DSA-65"
     }))
@@ -389,29 +334,8 @@ fn main() -> Result<()> {
     };
     match cli.command {
         Command::Network | Command::MainnetPlan => network_report(&net, planning),
-        Command::Wallet(key) => {
-            let wallet = Wallet::create(&key.wallet, key.password(true)?.as_bytes())?;
-            print_json(&json!({"address":wallet.address()}))
-        }
-        Command::Address(key) => print_json(&json!({"address":key.open()?.address()})),
-        Command::Sign {
-            key,
-            to,
-            amount,
-            fee,
-            nonce,
-            out,
-        } => {
-            let tx = key.open()?.pay(&net.id(), &to, amount, fee, nonce)?;
-            let mut file = File::create_new(out)?;
-            serde_json::to_writer(&file, &tx)?;
-            file.write_all(b"\n")?;
-            file.sync_all()?;
-            print_json(
-                &json!({"txid":tx.id(),"network":net.id(),"sender":tx.sender,
-                "recipient":to,"amount":amount.to_string(),"fee":fee.to_string(),"nonce":nonce}),
-            )
-        }
+        #[cfg(feature = "wallet")]
+        Command::Spending(cmd) => spending::run(cmd, &net),
         Command::Submit { peer: addr, input } => {
             let mut data = Vec::new();
             File::open(input)?.take(16385).read_to_end(&mut data)?;
@@ -424,7 +348,7 @@ fn main() -> Result<()> {
         }
         Command::Audit { store, address } => {
             let c = store.open(net, Access::Audit)?;
-            print_json(&summary(&c, address.as_deref())?)
+            print_json(&report::node(&c, address.as_deref())?)
         }
         Command::Mine { store, to, blocks } => {
             ensure!(valid_id(&to), "invalid mining address");
@@ -433,26 +357,26 @@ fn main() -> Result<()> {
         }
         Command::Inspect { store, address } => {
             let c = store.open(net, Access::Existing)?;
-            print_json(&summary(&c, address.as_deref())?)
+            print_json(&report::node(&c, address.as_deref())?)
         }
         Command::Prune { store, keep } => {
             let mut c = store.open(net, Access::Existing)?;
             let removed = c.prune(keep)?;
-            let mut report = summary(&c, None)?;
+            let mut report = report::node(&c, None)?;
             report["removed_bodies"] = json!(removed);
             print_json(&report)
         }
         Command::Repack { store } => {
             let mut c = store.open(net, Access::Existing)?;
             let stats = c.repack(now())?;
-            let mut report = summary(&c, None)?;
+            let mut report = report::node(&c, None)?;
             report["archive"] = json!(stats);
             print_json(&report)
         }
         Command::Backup { store, out } => {
             let c = store.open(net, Access::Existing)?;
             let stats = c.backup(&out, now())?;
-            let mut report = summary(&c, None)?;
+            let mut report = report::node(&c, None)?;
             report["archive"] = json!(stats);
             print_json(&report)
         }
@@ -463,19 +387,29 @@ fn main() -> Result<()> {
             use_stored_tip,
         } => {
             let (c, stats) = Chain::recover(&source, &data, net, expected_tip.as_deref(), now())?;
-            let mut report = summary(&c, None)?;
+            let mut report = report::node(&c, None)?;
             report["archive"] = json!(stats);
             report["independent_tip_supplied"] = json!(!use_stored_tip);
             print_json(&report)
         }
         Command::Export { store, out } => {
             let c = store.open(net, Access::Existing)?;
-            ensure!(
-                c.pruned_through() == 0,
-                "export requires an unpruned archive"
-            );
             archive::export(&c, &out)?;
-            print_json(&summary(&c, None)?)
+            print_json(&report::node(&c, None)?)
+        }
+        Command::VerifyBranch {
+            input,
+            expected_tip,
+            address,
+        } => {
+            ensure!(address.as_deref().is_none_or(valid_id), "invalid account");
+            let file = File::open(input)?;
+            ensure!(file.metadata()?.is_file(), "expected a branch file");
+            let (tip, accounts) = branch::verify(BufReader::new(file), &net, &expected_tip, now())?;
+            let mut value = report::ledger(&net, &tip, &accounts, address.as_deref())?;
+            value["format"] = json!(branch::FORMAT);
+            value["finality"] = json!("probabilistic");
+            print_json(&value)
         }
         Command::Import {
             store,
@@ -484,7 +418,7 @@ fn main() -> Result<()> {
         } => {
             let mut c = store.open(net, Access::Create)?;
             archive::import(&mut c, &input, &expected_tip, now())?;
-            print_json(&summary(&c, None)?)
+            print_json(&report::node(&c, None)?)
         }
         Command::Status {
             peer: addr,
@@ -589,6 +523,35 @@ fn main() -> Result<()> {
                 }
                 thread::sleep(Duration::from_secs(1));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn verification_and_mining_never_require_a_spending_wallet() {
+        let cli = Cli::command();
+        cli.clone().debug_assert();
+        for name in ["wallet", "address", "sign"] {
+            assert_eq!(
+                cli.find_subcommand(name).is_some(),
+                cfg!(feature = "wallet")
+            );
+        }
+        for name in [
+            "mine",
+            "node",
+            "submit",
+            "verify-branch",
+            "audit",
+            "backup",
+            "recover",
+        ] {
+            assert!(cli.find_subcommand(name).is_some());
         }
     }
 }

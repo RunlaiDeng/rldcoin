@@ -128,6 +128,54 @@ Other domains cannot import its spending rights, and receipt of a file is
 never authority to issue, refund or unlock money. Cross-domain settlement
 and instant interstellar delivery are not implemented.
 
+## Independent applications
+
+Rldcoin is the monetary base. The only source of new units is the block
+subsidy. Normal same-network transfers require ML-DSA-65 authorization.
+The wallet feature adds local signing, with no effect on block validity.
+The storage and node features add local persistence and live communication.
+Neither a wallet nor a relay can assign balances or override fork choice.
+
+A verifier may depend on `rld` with `default-features = false`. Feed an
+exported JSON Lines branch through a bounded reader. For example, a caller
+can pass a buffered file delivered long after it was produced.
+
+```rust
+use rld::{branch, now, pow::Network};
+use std::{fs::File, io::BufReader};
+
+fn check(path: &std::path::Path, expected_tip: &str) -> anyhow::Result<u128> {
+    let input = BufReader::new(File::open(path)?);
+    let (tip, _) = branch::verify(input, &Network::testnet(), expected_tip, now())?;
+    Ok(tip.issued)
+}
+```
+
+Use an independently obtained tip and the intended network. V1 requires
+an LF-terminated header with fields `format` (`rld-open-pow-branch-v1`),
+`network`, `height`, `tip`, then one LF-terminated block per height from
+1 through the declared height, followed by EOF. The header limit is 1024
+bytes and the block limit is network-specific, excluding LF. Verification
+replays work, signatures, issuance and state roots. The reader only returns
+a result after checking the end of the stream. Memory grows with the account
+set, with one bounded record buffer. It opens no peer session or database.
+
+The command `verify-branch --input FILE --expected-tip ID [--address ADDRESS]`
+uses the same verifier. On success it emits a JSON object with the format,
+network, height, tip, state root, cumulative work, issued atoms, next difficulty,
+account count and probabilistic finality. An address adds its balance in atoms
+and last spend nonce. Issuance, balances and cumulative work are decimal strings.
+Errors produce no successful report. Treat reports as local observations.
+
+An independently verified branch can be out of date or lose to another
+branch. Applications must handle reorganizations. No current message proves
+that value is locked, burned or redeemable in a second network. A future
+cross-domain protocol needs explicit finality assumptions, a verifiable
+source debit, unique consumption and rules for unresolved transfers. Any
+change to monetary validity requires a separately reviewed ruleset, new
+compatibility vectors and voluntary adoption. This boundary permits future
+transport and application work without reserving an administrator key.
+
 ## Public profiles and upgrade procedure
 
 The testnet genesis parent is

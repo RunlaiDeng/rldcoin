@@ -31,6 +31,16 @@ def binary():
     return target / "release" / name
 
 
+def has_wallet(exe):
+    """Check the optional CLI locally, without opening a key file or prompting."""
+    try:
+        return subprocess.run([str(exe), "wallet", "--help"], timeout=5, creationflags=FLAGS,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def address(text):
     if not isinstance(text, str) or not re.fullmatch("[0-9a-f]{64}", text) or text == "0" * 64:
         raise ValueError("收款地址须为 64 位小写十六进制字符，不能全为零。")
@@ -134,7 +144,7 @@ class Console:
         self.prune = tk.BooleanVar(value=False)
         self.seed_files = list(getattr(args, "seed_file", []))
         self.banner = tk.StringVar()
-        root.title("Rldcoin  ·  开放工作量全节点")
+        root.title("Rldcoin  ·  挖矿与账本验证")
         root.minsize(760, 500)
         style = ttk.Style(root)
         if "clam" in style.theme_names():
@@ -145,7 +155,7 @@ class Console:
         style.configure("Hint.TLabel", foreground="#52666d")
         top = tk.Frame(root, background="#103439", padx=24, pady=17)
         top.pack(fill="x")
-        tk.Label(top, text="Rldcoin   /   本地节点", fg="white", bg="#103439",
+        tk.Label(top, text="Rldcoin   /   基础货币节点", fg="white", bg="#103439",
                  font=("TkDefaultFont", 17, "bold")).pack(side="left")
         tk.Label(top, textvariable=self.banner, fg="#ffda93", bg="#103439").pack(side="right")
         body = ttk.Frame(root, padding=(24, 16))
@@ -181,10 +191,14 @@ class Console:
         bar = ttk.Frame(body)
         bar.grid(row=5, columnspan=3, sticky="ew", pady=(12, 14))
         self.wallet_buttons = []
-        for create, caption in [(True, "新建加密钱包"), (False, "读取钱包地址")]:
-            b = ttk.Button(bar, text=caption, command=lambda flag=create: self.wallet(flag))
-            b.pack(side="left", padx=(0, 8))
-            self.wallet_buttons.append(b)
+        if has_wallet(self.exe):
+            for create, caption in [(True, "新建加密钱包"), (False, "读取钱包地址")]:
+                b = ttk.Button(bar, text=caption, command=lambda flag=create: self.wallet(flag))
+                b.pack(side="left", padx=(0, 8))
+                self.wallet_buttons.append(b)
+        else:
+            ttk.Label(bar, text="独立节点模式，请使用外部收款地址。",
+                      style="Hint.TLabel").pack(side="left")
         check = ttk.Checkbutton(bar, text="同时挖矿，奖励发往上方地址", variable=self.mining)
         check.pack(side="right")
         self.locked.append(check)
@@ -210,7 +224,7 @@ class Console:
         ttk.Label(actions, textvariable=self.state).pack(side="left", padx=6)
         self.metrics = tk.StringVar(value="启动后自动刷新。停机时可离线读取本地账本。")
         self.balance = tk.StringVar(value="余额待查询")
-        self.note = tk.StringVar(value="钱包请单独备份。启动节点和挖矿都不需要钱包密码。")
+        self.note = tk.StringVar(value="仅需公开收款地址即可挖矿。完整归档节点请保持关闭「节省空间」。")
         ttk.Label(body, textvariable=self.balance, font=("TkDefaultFont", 15, "bold")).grid(
             row=8, columnspan=3, sticky="w", pady=(10, 4))
         ttk.Label(body, textvariable=self.metrics).grid(row=9, columnspan=3, sticky="w", pady=4)

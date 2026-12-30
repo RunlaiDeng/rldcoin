@@ -1,4 +1,6 @@
-# 开放式 PoW 节点运行手册
+# Rldcoin 基础货币节点运行手册
+
+Rldcoin 是数字世界的矿山和制币工厂。基础层负责开放挖矿、按规则发行、原生转账、独立验证和账本恢复。矿工不能指定发行量。日常支付、数字现金、星际结算和 AI 代理留给独立应用。
 
 本版用于公开协议实验。余额没有真实货币价值。没有运营方提供的常驻公网引导节点。第一次加入一条已有链，需要至少一个可达的同网节点地址。无对端时只能在本机独立运行，重新连接后可能发生重组。请勿将这些资产用于真实结算。
 
@@ -13,6 +15,17 @@ python3 clients/open_node.py
 ```
 
 也可以使用对应提交的 GitHub Actions 构建包。核对提交号和校验清单，解压后在同一目录运行 `python3 open_node.py`。桌面控制台使用 Python 3.10+ 和 Tk。Linux 和 macOS 解压后先运行 `chmod +x rld`，Windows 上程序名为 `rld.exe`。下文用 `rld` 指代对应程序。图形界面可以创建钱包、启动全节点、选择是否挖矿和查询本地余额。发送转账使用命令行。
+
+### 单独部署无钱包节点
+
+矿机和归档机可以只安装节点。使用单独的构建目录可以同时保留默认客户端。
+
+```sh
+cargo build --locked --release --no-default-features --features node --bin rld --target-dir target/node
+python3 clients/open_node.py --rld target/node/release/rld --testnet
+```
+
+无钱包节点保留挖矿、验签、广播、同步、审计、归档和恢复。它不提供 `wallet`、`address` 和 `sign`，控制台也会隐藏钱包操作。请用另一台设备上的默认客户端创建钱包、离线签名，向节点提供收款地址或已签名的交易文件。节点仍会生成独立的临时网络身份密钥。两种构建的创世、交易和数据库格式相同。
 
 默认域为 `open-research`，网络 ID 为
 `85faf483a864762b553692f2d6ab8f08dcbddbb9eb6f23d882552945d0f3e0eb`。
@@ -132,9 +145,12 @@ rld --testnet prune --data var/test --keep 86400
 ```sh
 rld audit --data var/a --address "$ALICE"
 rld export --data var/a --out branch.jsonl
+rld verify-branch --input branch.jsonl --expected-tip "$TIP" --address "$ALICE"
 rld import --data var/receiver --input branch.jsonl --expected-tip "$TIP"
 rld audit --data var/receiver
 ```
+
+`verify-branch` 适合只想核对历史的外部程序。它不建库、不写入余额、不联系节点。它只验证导出的一条分支，不能替代含所有分叉的 `backup`。校验成功表示指定分支有效，不能保证它是全网最新分支或已不可撤销。独立应用也可直接调用[只读 Rust 接口](../spec/OPEN_POW.md#independent-applications)。
 
 `$TIP` 是发送方导出时的 tip。接收方从同一创世重新执行每一块，按正常累计工作量选链。多次导入不会重复入账。如果接收端已有更高工作量的分支，接收端保持自己的分支。不同网络的档案不能用于本地入账。中途损坏的已提交历史会被拒绝，请保留故障目录并用新的空目录从其他完整节点或已核对的档案重建。未确认交易另行留存。
 

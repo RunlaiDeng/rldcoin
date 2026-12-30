@@ -1,6 +1,6 @@
 //! Account payments. Consensus encodes integers in big-endian fixed width;
 //! the JSON wire format uses decimal strings for lossless atom amounts.
-use crate::{CAP, valid_id, wallet::verify_payment};
+use crate::{CAP, signature::verify_payment, valid_id};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -143,7 +143,7 @@ pub fn credit(accounts: &mut Accounts, owner: &str, amount: u128) -> Result<()> 
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "wallet"))]
 mod tests {
     use super::*;
     use crate::{ATOMS, wallet::Wallet};

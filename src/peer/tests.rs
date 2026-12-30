@@ -1,5 +1,7 @@
 use super::*;
-use crate::{pow::Network, wallet::Wallet};
+use crate::pow::Network;
+#[cfg(feature = "wallet")]
+use crate::wallet::Wallet;
 use std::{fs, path::PathBuf, time::Instant};
 
 struct Lab(PathBuf);
@@ -52,6 +54,7 @@ fn mine(ledger: &Mutex<Chain>, miner: &str, time: u64) -> Result<String> {
     Ok(chain.tip().id.clone())
 }
 
+#[cfg(feature = "wallet")]
 #[test]
 fn discovers_third_node_then_transfers_and_recovers_without_bootstrap() -> Result<()> {
     let lab = Lab::new()?;

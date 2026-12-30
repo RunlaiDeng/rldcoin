@@ -29,8 +29,7 @@ parser.add_argument("--dest", type=Path, default=root / "target/distribute",
                     help="new directory for the package")
 dest = parser.parse_args().dest
 dest.mkdir(exist_ok=False)
-for src in [exe, root / "clients/open_node.py", root / "LICENSE", root / "README.md",
-            root / "docs/OPERATIONS.zh-CN.md", root / "spec/OPEN_POW.md"]:
+for src in [exe, root / "clients/open_node.py", root / "LICENSE", root / "README.md"]:
     shutil.copy2(src, dest / src.name)
 (dest / "network.json").write_text(json.dumps(net, indent=2) + "\n", encoding="utf-8")
 (dest / "testnet.json").write_text(json.dumps(testnet, indent=2) + "\n", encoding="utf-8")

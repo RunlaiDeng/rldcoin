@@ -1,13 +1,41 @@
 # Rldcoin
 
-Open proof of work with independent full nodes. **This distribution is for testing.
-No monetary mainnet or test balance conversion.** The public testnet profile is
-available. A multi-host launch and the 30-day public observation are pending.
-There is no administrator key, validator roster, special treasury, registration
-service or trusted source of consensus updates.
+**Rldcoin is a digital mine and mint.** Miners propose blocks through open
+proof of work. Every full node independently checks how many new units a
+block may issue, who can transfer existing units, and whether the balances
+add up. No operator has a mint key.
+
+**Rldcoin 定位为数字世界的矿山和制币工厂。** 矿工提供工作量，每个全节点独立核对
+发行、转账和余额。零售支付、数字现金、星际结算和 AI 代理由独立程序开发。
+
+**Testing only.** No monetary mainnet or test balance conversion. The public
+testnet profile is available. A multi-host launch and 30-day public observation
+are pending. There is no administrator key, validator roster, special treasury,
+registration service or trusted source of consensus updates.
 
 [节点手册](docs/OPERATIONS.zh-CN.md) · [部署与观测](docs/TESTNET.zh-CN.md) ·
 [测试与内部复核](docs/READINESS.zh-CN.md) · [Protocol](spec/OPEN_POW.md)
+
+## What belongs in the base
+
+The base implements mining, bounded issuance, signed account transfers,
+fork selection and recoverable history. Fees move existing units to the
+miner. Every build uses the same rules, addresses and genesis identifiers.
+The included wallet is an optional local signer. Retail payments, offline
+cash, interstellar settlement and automated agents belong in separate
+applications. No application may credit an account by submitting a receipt.
+
+| Build | Command | Scope |
+| --- | --- | --- |
+| Public rules | `cargo build --locked --release --lib --no-default-features` | Mining, issuance, verification and read-only branch replay |
+| Offline archive | Add `--features storage` to the library build | Database, full replay, repair, backup and recovery |
+| Local signer | Add `--features wallet` to the library build | Encrypted spending keys without a database or peer service |
+| Wallet-free node | `cargo build --locked --release --no-default-features --features node --bin rld` | Mining, validation, networking, signed transfer relay and recovery |
+| Standard client | `cargo build --locked --release --bin rld` | Full node and optional local wallet commands |
+
+Both CLI builds produce `rld`. Use separate target directories to keep both.
+For the [external verification interface](spec/OPEN_POW.md#independent-applications),
+use `rld::branch::verify` or the CLI's `verify-branch` command.
 
 ## Join or run locally
 
@@ -47,7 +75,7 @@ target/release/rld --testnet node --data var/a --listen 127.0.0.1:9736
 target/release/rld --testnet node --data var/b --listen 127.0.0.1:9737 --seed 127.0.0.1:9736
 ```
 
-To mine test coins, create an encrypted wallet locally with
+To mine test coins, create an encrypted wallet with the standard client using
 `rld --testnet wallet --wallet test.wallet` and add `--mine-to PUBLIC_ADDRESS`
 to the node command. Keep encrypted wallet backups separate from the ledger.
 The mining service never needs the spending key. Confirmations are probabilistic.
@@ -75,6 +103,9 @@ The mining service never needs the spending key. Confirmations are probabilistic
 cargo fmt --all -- --check
 cargo clippy --locked --release --all-targets --no-deps -- -D warnings
 cargo test --locked --release --all-targets
+cargo test --locked --release --no-default-features --all-targets
+cargo build --locked --release --bin rld
+python3 -B tools/base_trial.py
 python3 -B -m unittest discover -s clients
 python3 -B tools/soak_test.py
 python3 -B tools/network_trial.py
@@ -95,8 +126,8 @@ cargo run --release --locked --example storage_trial -- 50000
 
 ## History
 
-The [previous committee prototype](legacy/committee/README.md) and its
-[paper](legacy/committee/spec/WHITEPAPER.md) are historical. They are outside
-the root build, CI and distribution. Never use those balances, keys or storage
+The [retired prototypes](https://github.com/RunlaiDeng/rldcoin/tree/f8e60b538fe9649606f20c223d80c446cd384aaf/legacy)
+remain in Git history and the repository. Git source archives, the Cargo
+package, root build and node distribution exclude them. Never use those balances, keys or storage
 as input to a live node. Original open PoW source at
 [e9510af1](https://github.com/RunlaiDeng/rldcoin/tree/e9510af1ce155a34cb9f7ba550cf5bd3bd2a76f8).

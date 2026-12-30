@@ -1,7 +1,7 @@
 //! Canonical local block encoding. The version fixes the widths and key scheme.
 //! No shared dictionary between rows, so forks and pruning are independent.
 //! Consensus verification (including every signature) remains in Network::verify.
-use crate::{payment::Payment, pow::Block, wallet::address};
+use crate::{payment::Payment, pow::Block, signature::address};
 use anyhow::{Context, Result, ensure};
 use libcrux_ml_dsa::ml_dsa_65::MLDSA65VerificationKey;
 use std::collections::{HashMap, HashSet};
@@ -116,7 +116,7 @@ pub(super) fn decode(mut bytes: &[u8]) -> Result<Block> {
     Ok(block)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "wallet"))]
 mod tests {
     use super::*;
     use crate::{CAP, wallet::Wallet};

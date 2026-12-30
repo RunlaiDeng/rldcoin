@@ -451,7 +451,7 @@ impl Disk {
 impl Chain {
     // Compare all committed rows in one read transaction. A raw file read
     // conflicts with redb's file lock on Windows and includes allocator pages.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "wallet"))]
     pub(crate) fn committed_rows(&self) -> Result<Vec<Vec<u8>>> {
         use redb::TableHandle;
         let read = self.disk.db.begin_read()?;

@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(feature = "wallet")]
 use crate::{ATOMS, wallet::Wallet};
 use std::{fs, io::Write, path::PathBuf};
 
@@ -99,6 +100,7 @@ fn paged_sync_reorganizes_to_shorter_heavier_fork_and_retains_loser() {
     assert_eq!(restored.block(&old.id).unwrap().height, 35);
 }
 
+#[cfg(feature = "wallet")]
 #[test]
 fn detached_payments_restore_in_order_and_invalid_descendants_leave_the_pool() {
     let (a, b) = (Directory::new(), Directory::new());
@@ -246,6 +248,7 @@ fn pruned_fork_below_retained_history_is_not_final() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "wallet")]
 #[test]
 fn pool_capacity_and_duplicate_identity_survive_replay() {
     let d = Directory::new();
@@ -273,6 +276,7 @@ fn pool_capacity_and_duplicate_identity_survive_replay() {
     assert!(c.submit(next).unwrap());
 }
 
+#[cfg(feature = "wallet")]
 #[test]
 fn empty_extension_does_not_rewrite_or_lose_the_pool() -> Result<()> {
     let dir = Directory::new();

@@ -2,6 +2,20 @@
 
 本次覆盖协议实现、状态恢复、发布包和部署流程，复核基于源码阅读、可重复的功能测试和本机多进程实验。没有委托第三方。没有向公网部署节点，没有公开货币主网日期。以下测试使用临时目录和无货币价值的余额。
 
+## 基础层回归检查
+
+`tools/base_trial.py` 在临时开发网挖出 33 块，跨过第一次调难，核对矿工余额和发行量。分别从唯一完整数据库和独立备份恢复到新目录，再对照链头、状态根、累计工作量与余额。测试还检查只读重放不会修改来源或创建账本，网络或链头不符时拒绝返回结果。
+
+```sh
+cargo build --release --locked --bin rld
+cargo build --release --locked --no-default-features --features node --bin rld --target-dir target/node
+python3 -B tools/base_trial.py --node target/node/release/rld
+python3 -B tools/network_trial.py --binary target/node/release/rld --signer target/release/rld
+python3 -B tools/stability_trial.py --binary target/node/release/rld --signer target/release/rld
+```
+
+可将上一个版本的可执行文件通过 `--previous` 传给 `base_trial.py`，由旧版生成测试数据。上述测试均使用本地临时目录。三个节点的测试另外验证分离签名、交易广播、手续费、余额、选定分支只读重放和重组。八节点试验核对分区重连后交易只确认一次。
+
 ## 七项检查
 
 | 范围 | 已核对的行为 | 仍需验证 |

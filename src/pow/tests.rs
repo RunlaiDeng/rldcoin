@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(feature = "wallet")]
 use crate::{payment::Account, wallet::Wallet};
 
 #[test]
@@ -21,6 +22,7 @@ fn zero_allocation_and_slot_boundaries() {
     assert_eq!(net.subsidy(CAP, u64::MAX), 0);
 }
 
+#[cfg(feature = "wallet")]
 #[test]
 fn last_slot_then_fees_only() -> Result<()> {
     // Synthetic, fully allocated prefix for the cap boundary, never a genesis import.
@@ -131,10 +133,19 @@ fn invalid_state_and_work_cannot_advance() -> Result<()> {
     job.block.state_root = "ab".repeat(32);
     job.prefix = job.block.prefix();
     let inconsistent = job.search(4096)?.unwrap();
+    let mut state = Accounts::new();
     let err = net
-        .verify(&tip, &mut Accounts::new(), &inconsistent, 100)
+        .verify(&tip, &mut state, &inconsistent, 100)
         .unwrap_err();
     assert_eq!(err.to_string(), "state root mismatch");
+    assert!(state.is_empty(), "invalid state root must not mint");
+
+    let mut exhausted = tip.clone();
+    exhausted.total_work = u128::MAX;
+    let valid = net.mine(&tip, &state, &miner, vec![], 100, 4096)?.unwrap();
+    let err = net.verify(&exhausted, &mut state, &valid, 100).unwrap_err();
+    assert_eq!(err.to_string(), "work overflow");
+    assert!(state.is_empty(), "late rejection must not mint");
     Ok(())
 }
 
@@ -184,8 +195,9 @@ fn public_testnet_rehearsal_and_research_never_share_history() -> Result<()> {
         rehearsal,
         testnet,
     ];
+    #[cfg(feature = "wallet")]
     let sender = Wallet::generate();
-    let recipient = Wallet::generate().address();
+    let recipient = "cd".repeat(32);
     for (i, net) in domains.iter().enumerate() {
         let parent = net.genesis();
         assert_eq!(parent.issued, 0);
@@ -195,6 +207,7 @@ fn public_testnet_rehearsal_and_research_never_share_history() -> Result<()> {
             assert_eq!(net.costs(), (65536, 3));
             assert_eq!(parent.next_difficulty, 64);
         }
+        #[cfg(feature = "wallet")]
         let payment = sender.pay(&net.id(), &recipient, 123, 1, 1)?;
         let job = net.job(&parent, &Accounts::new(), &recipient, vec![], net.start())?;
         if net.is_candidate() {
@@ -206,6 +219,7 @@ fn public_testnet_rehearsal_and_research_never_share_history() -> Result<()> {
         for other in &domains[..i] {
             assert_ne!(other.id(), net.id());
             assert_ne!(other.directory(), net.directory());
+            #[cfg(feature = "wallet")]
             assert!(payment.verify(&other.id()).is_err());
             assert!(other.shape(&other.genesis(), &job.block).is_err());
         }
@@ -258,6 +272,7 @@ fn monetary_plan_is_reviewable_but_needs_two_matching_build_pins() -> Result<()>
     Ok(())
 }
 
+#[cfg(feature = "wallet")]
 #[test]
 fn expanded_profiles_fit_sixty_four_authorizations() -> Result<()> {
     let net = Network::testnet();
@@ -291,11 +306,56 @@ fn expanded_profiles_fit_sixty_four_authorizations() -> Result<()> {
         payments.push(signer.pay(&net.id(), &to, 10, 1, nonce)?);
     }
     let job = net.job(&parent, &accounts, &to, payments.clone(), net.start() + 1)?;
-    assert!(serde_json::to_vec(&job.block)?.len() <= net.max_block_bytes());
+    let len = serde_json::to_vec(&job.block)?.len();
+    assert!(len <= net.max_block_bytes());
+    assert!(job.block.fits(len));
+    assert!(!job.block.fits(len - 1));
     payments.push(signer.pay(&net.id(), &to, 10, 1, 65)?);
     assert!(
         net.job(&parent, &accounts, &to, payments, net.start() + 1)
             .is_err()
     );
+    Ok(())
+}
+
+#[cfg(feature = "wallet")]
+#[test]
+fn transfers_and_fees_commit_together_only_after_verification() -> Result<()> {
+    let net = Network::dev("mint", 100)?;
+    let mut state = Accounts::new();
+    let owner = Wallet::generate();
+    let miner = "ab".repeat(32);
+    let recipient = "cd".repeat(32);
+    let genesis = net.genesis();
+    let first = net
+        .mine(&genesis, &state, &owner.address(), vec![], 100, 4096)?
+        .unwrap();
+    let parent = net.verify(&genesis, &mut state, &first, 100)?;
+    let before = state.clone();
+    let a = owner.pay(&net.id(), &recipient, 23, 2, 1)?;
+    let b = owner.pay(&net.id(), &recipient, 17, 3, 2)?;
+
+    let mut job = net.job(&parent, &state, &miner, vec![a.clone(), b], 101)?;
+    let valid = job.search(4096)?.unwrap();
+    // First transfer succeeds, second transfer is stale. No changes may leak.
+    job.block.transactions[1] = a;
+    job.prefix = job.block.prefix();
+    let invalid = job.search(4096)?.unwrap();
+    let err = net.verify(&parent, &mut state, &invalid, 101).unwrap_err();
+    assert_eq!(err.to_string(), "payment nonce");
+    assert_eq!(state, before);
+
+    let tip = net.verify(&parent, &mut state, &valid, 101)?;
+    assert_eq!(tip.issued, 2 * ATOMS);
+    assert_eq!(
+        state[&owner.address()],
+        Account {
+            balance: ATOMS - 45,
+            nonce: 2
+        }
+    );
+    assert_eq!(state[&recipient].balance, 40);
+    assert_eq!(state[&miner].balance, ATOMS + 5);
+    assert_eq!(state.values().map(|a| a.balance).sum::<u128>(), tip.issued);
     Ok(())
 }

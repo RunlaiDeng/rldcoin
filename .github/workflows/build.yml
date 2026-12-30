@@ -1,4 +1,4 @@
-name: Open proof of work
+name: Rldcoin monetary base
 on:
   push:
     branches: [main, 'verify/open-pow-*']
@@ -44,6 +44,20 @@ jobs:
       - run: cargo clippy --locked --offline --release --all-targets --no-deps -- -D warnings
       - run: cargo test --locked --offline --release --all-targets
       - run: cargo build --locked --offline --release --bin rld
+      - run: python -B tools/base_trial.py
+      - name: Verify the standalone core and wallet-free full node
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --locked --offline --release --no-default-features --all-targets
+          cargo test --locked --offline --release --no-default-features --features storage --all-targets
+          cargo test --locked --offline --release --no-default-features --features wallet --all-targets
+          cargo test --locked --offline --release --no-default-features --features node --all-targets
+          cargo build --locked --offline --release --no-default-features --features node --bin rld
+          cp target/release/rld target/rld-node
+          cargo build --locked --offline --release --bin rld
+          python -B tools/base_trial.py --node target/rld-node
+          python -B tools/network_trial.py --binary target/rld-node --signer target/release/rld
+          xvfb-run -a python -B clients/console_trial.py --node-only target/rld-node
       - run: python -B -m unittest discover -s clients -v
       - name: Start the console, run a full node, stop and replay
         if: runner.os == 'Linux'

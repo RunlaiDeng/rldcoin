@@ -18,6 +18,16 @@ ACCOUNT = "ab" * 32
 
 
 class ConsoleTests(unittest.TestCase):
+    @patch.object(app.subprocess, "run")
+    def test_wallet_feature_probe_needs_no_private_inputs(self, run):
+        for code in (0, 2):
+            run.return_value = Mock(returncode=code)
+            self.assertEqual(app.has_wallet("rld"), code == 0)
+            self.assertEqual(run.call_args.args[0], ["rld", "wallet", "--help"])
+            self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        run.side_effect = OSError()
+        self.assertFalse(app.has_wallet("rld"))
+
     def test_packaged_binary_next_to_script_has_priority(self):
         with tempfile.TemporaryDirectory() as name:
             here = Path(name)

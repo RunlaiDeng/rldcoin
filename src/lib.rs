@@ -1,13 +1,23 @@
-//! Public data, deterministic rules and local operator tools. No privileged identities.
-pub mod archive;
-pub mod chain;
+//! Rldcoin monetary base. No network, database or private spending keys are
+//! required to verify a branch. Features compose local tools around the rules.
+pub mod branch;
+pub mod mint;
 pub mod payment;
-pub mod peer;
 pub mod pow;
+mod signature;
+
+#[cfg(feature = "storage")]
+pub mod archive;
+#[cfg(feature = "storage")]
+pub mod chain;
+#[cfg(feature = "node")]
+pub mod peer;
+#[cfg(feature = "node")]
+pub mod report;
+#[cfg(feature = "wallet")]
 pub mod wallet;
 
-pub const ATOMS: u128 = 1_000_000_000_000_000_000_000_000;
-pub const CAP: u128 = 4_096_000_000 * ATOMS;
+pub use mint::{ATOMS, CAP};
 
 pub fn valid_id(s: &str) -> bool {
     s.len() == 64

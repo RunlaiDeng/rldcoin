@@ -17,8 +17,9 @@ def check(ok, message):
 
 
 class Trial:
-    def __init__(self, binary, root, full_cost):
+    def __init__(self, binary, root, full_cost, signer=None):
         self.cmd = [str(binary)]
+        self.signer = str(signer or binary)
         if not full_cost:
             self.cmd += ["--devnet", "process-test"]
         self.root = root
@@ -27,7 +28,9 @@ class Trial:
         self.contacts = {}
 
     def run(self, *args, password=False):
-        result = subprocess.run([*self.cmd, *args], cwd=self.root, text=True,
+        # An isolated key client can sign for a node built without wallet support.
+        exe = self.signer if args[0] in ("wallet", "sign") else self.cmd[0]
+        result = subprocess.run([exe, *self.cmd[1:], *args], cwd=self.root, text=True,
                                 input=self.password if password else None,
                                 capture_output=True, timeout=180)
         check(result.returncode == 0, result.stderr)
@@ -90,6 +93,12 @@ class Trial:
         # Even after a hard process stop, the transaction survives replay.
         second = self.run("mine", "--data", "b", "--to", miner)
         check(second["height"] == 2 and second["balance"] == str(ATOMS + fee), "fee settlement")
+        self.run("export", "--data", "b", "--out", "paid.jsonl")
+        paid = self.run("verify-branch", "--input", "paid.jsonl", "--expected-tip", second["tip"],
+                        "--address", bob)
+        check(paid["balance"] == str(amount) and paid["issued"] == str(2 * ATOMS)
+              and paid["state_root"] == second["state_root"]
+              and paid["finality"] == "probabilistic", "signed branch verification")
         self.start("b", "--seed", self.contacts["a"])
         self.start("c")  # No seed, no allowlist, only cached hints.
         self.wait("recovery from stored contacts",
@@ -124,11 +133,13 @@ class Trial:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", default="target/release/rld" + (".exe" if os.name == "nt" else ""))
+    parser.add_argument("--signer", type=Path, help="separate wallet-enabled CLI for signing")
     parser.add_argument("--full-cost", action="store_true",
                         help="Default research PoW. Omit the extra low-cost fork scenario.")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        trial = Trial(Path(args.binary).resolve(), Path(folder), args.full_cost)
+        trial = Trial(Path(args.binary).resolve(), Path(folder), args.full_cost,
+                      args.signer.resolve() if args.signer else None)
         try:
             print(json.dumps(trial.run_trial(not args.full_cost), indent=2))
         finally:

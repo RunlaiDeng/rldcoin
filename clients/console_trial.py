@@ -1,4 +1,5 @@
 """Exercise the real Tk event loop and the built client on a disposable display."""
+import argparse
 from pathlib import Path
 import socket
 import tempfile
@@ -18,9 +19,10 @@ def wait(console, ready):
         time.sleep(0.02)
 
 
-def trial(root, folder, testnet):
-    console = Console(root, SimpleNamespace(rld=binary(), seed=[], data=folder, testnet=testnet))
+def trial(root, folder, testnet, exe, wallet):
+    console = Console(root, SimpleNamespace(rld=exe, seed=[], data=folder, testnet=testnet))
     try:
+        assert len(console.wallet_buttons) == (2 if wallet else 0)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             console.listen.set("127.0.0.1:" + str(s.getsockname()[1]))
@@ -41,10 +43,16 @@ def trial(root, folder, testnet):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--node-only", type=Path, help="CLI built without the wallet feature")
+    args = parser.parse_args()
     for use_testnet in (False, True):
         window = tk.Tk()
         try:
             with tempfile.TemporaryDirectory() as folder:
-                trial(window, Path(folder), use_testnet)
+                trial(window, Path(folder), use_testnet, args.node_only or binary(),
+                      args.node_only is None)
         finally:
+            for handle in window.tk.splitlist(window.tk.call("after", "info")):
+                window.after_cancel(handle)
             window.destroy()

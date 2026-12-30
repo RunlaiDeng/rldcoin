@@ -2,7 +2,8 @@
 //! derived from the parent, never accepted from a peer or local checkpoint.
 use crate::{
     ATOMS, CAP,
-    payment::{Accounts, Payment, credit},
+    mint::{self, add_text},
+    payment::{Accounts, Payment},
     valid_id,
 };
 use anyhow::{Context, Result, ensure};
@@ -64,31 +65,26 @@ pub struct Tip {
     window_start: u64,
 }
 
-fn add_text(hash: &mut Sha256, text: &str) {
-    hash.update((text.len() as u64).to_be_bytes());
-    hash.update(text.as_bytes());
-}
-
-pub(crate) fn state_root(network: &str, accounts: &Accounts, issued: u128) -> Result<String> {
-    let mut hash = Sha256::new();
-    hash.update(b"RLD-OPEN-STATE-1");
-    add_text(&mut hash, network);
-    hash.update(issued.to_be_bytes());
-    hash.update((accounts.len() as u64).to_be_bytes());
-    let mut sum = 0u128;
-    for (address, account) in accounts.iter() {
-        add_text(&mut hash, address);
-        hash.update(account.balance.to_be_bytes());
-        hash.update(account.nonce.to_be_bytes());
-        sum = sum
-            .checked_add(account.balance)
-            .context("balance total overflow")?;
-    }
-    ensure!(sum == issued && sum <= CAP, "supply conservation");
-    Ok(hex::encode(hash.finalize()))
-}
+pub(crate) use crate::mint::state_root;
 
 impl Block {
+    // Count the canonical V1 JSON representation without allocating a
+    // second block-sized buffer. An exhausted writer fails on the next byte.
+    fn fits(&self, limit: usize) -> bool {
+        struct Budget(usize);
+        impl std::io::Write for Budget {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let n = self.0.min(bytes.len());
+                self.0 -= n;
+                Ok(n)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        serde_json::to_writer(Budget(limit), self).is_ok()
+    }
+
     fn prefix(&self) -> Sha256 {
         let mut h = Sha256::new();
         h.update(b"RLD-OPEN-BLOCK-1");
@@ -106,12 +102,15 @@ impl Block {
         h
     }
 
+    fn digest(&self) -> [u8; 32] {
+        self.prefix()
+            .chain_update(self.nonce.to_be_bytes())
+            .finalize()
+            .into()
+    }
+
     pub fn id(&self) -> String {
-        hex::encode(
-            self.prefix()
-                .chain_update(self.nonce.to_be_bytes())
-                .finalize(),
-        )
+        hex::encode(self.digest())
     }
 }
 
@@ -133,10 +132,7 @@ impl Network {
     }
 
     fn scheduled(domain: &str, start: u64) -> Result<Self> {
-        ensure!(
-            start > 0 && start.checked_add((CAP / ATOMS - 1) as u64).is_some(),
-            "invalid issuance schedule"
-        );
+        ensure!(mint::valid_start(start), "invalid issuance schedule");
         Ok(Self {
             domain: domain.into(),
             start,
@@ -293,11 +289,7 @@ impl Network {
     /// Global serial slots open once per second. At most one is consumed by
     /// an accepted block. The next slot index is issued / ATOMS, never height.
     pub fn subsidy(&self, issued: u128, timestamp: u64) -> u128 {
-        if timestamp < self.start || issued >= CAP {
-            return 0;
-        }
-        let released = (u128::from(timestamp - self.start) + 1).min(CAP / ATOMS) * ATOMS;
-        if issued < released { ATOMS } else { 0 }
+        mint::subsidy(self.start, issued, timestamp)
     }
 
     fn argon(&self) -> Result<Argon2<'static>> {
@@ -307,22 +299,21 @@ impl Network {
         Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
     }
 
-    fn apply(&self, parent: &Tip, accounts: &mut Accounts, block: &Block) -> Result<u128> {
-        let mut fees = 0u128;
-        for tx in &block.transactions {
-            tx.apply(&block.network, accounts)?;
-            fees = fees.checked_add(tx.fee).context("fee overflow")?;
-        }
-        let subsidy = self.subsidy(parent.issued, block.timestamp);
-        credit(
+    fn transition(
+        &self,
+        parent: &Tip,
+        accounts: &Accounts,
+        block: &Block,
+    ) -> Result<mint::Transition> {
+        mint::transition(
+            self.start,
+            block.timestamp,
+            parent.issued,
             accounts,
+            &block.network,
             &block.miner,
-            subsidy.checked_add(fees).context("payout overflow")?,
-        )?;
-        parent
-            .issued
-            .checked_add(subsidy)
-            .context("supply overflow")
+            &block.transactions,
+        )
     }
 
     fn shape(&self, parent: &Tip, block: &Block) -> Result<()> {
@@ -345,13 +336,13 @@ impl Network {
         );
         ensure!(
             block.transactions.len() <= self.max_transactions()
-                && serde_json::to_vec(block)?.len() <= self.max_block_bytes(),
+                && block.fits(self.max_block_bytes()),
             "block exceeds limits"
         );
         Ok(())
     }
 
-    /// A verifier must discard the candidate state on rejection.
+    /// Publish account changes only after every consensus check succeeds.
     pub fn verify(
         &self,
         parent: &Tip,
@@ -369,16 +360,13 @@ impl Network {
             block.timestamp <= now.saturating_add(FUTURE_SECONDS),
             "future block"
         );
-        let id = block.id();
+        let digest = block.digest();
         ensure!(
-            meets(&self.argon()?, &hex::decode(&id)?, block.difficulty)?,
+            meets(&self.argon()?, &digest, block.difficulty)?,
             "insufficient proof of work"
         );
-        let issued = self.apply(parent, accounts, block)?;
-        ensure!(
-            state_root(&block.network, accounts, issued)? == block.state_root,
-            "state root mismatch"
-        );
+        let next = self.transition(parent, accounts, block)?;
+        ensure!(next.state_root == block.state_root, "state root mismatch");
         let total_work = parent
             .total_work
             .checked_add(u128::from(block.difficulty))
@@ -393,14 +381,15 @@ impl Network {
         } else {
             block.difficulty
         };
+        *accounts = next.accounts;
         Ok(Tip {
-            id,
+            id: hex::encode(digest),
             height: block.height,
             timestamp: block.timestamp,
-            issued,
+            issued: next.issued,
             total_work,
             next_difficulty,
-            state_root: block.state_root.clone(),
+            state_root: next.state_root,
             window_start,
         })
     }
@@ -439,9 +428,7 @@ impl Network {
             nonce: OsRng.next_u64(),
         };
         self.shape(parent, &block)?;
-        let mut next = accounts.clone();
-        let issued = self.apply(parent, &mut next, &block)?;
-        block.state_root = state_root(&block.network, &next, issued)?;
+        block.state_root = self.transition(parent, accounts, &block)?.state_root;
         Ok(Job {
             prefix: block.prefix(),
             block,

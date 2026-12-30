@@ -40,7 +40,7 @@ def verify(folder):
     if sorted(lines) != sorted(expected):
         raise ValueError("file or digest differs from release inventory")
     required = {"network.json", "testnet.json", "open_node.py", "docs/TESTNET.zh-CN.md",
-                "docs/READINESS.zh-CN.md", "docs/OPERATIONS.zh-CN.md", "spec/OPEN_POW.md",
+                "docs/READINESS.zh-CN.md", "docs/OPERATIONS.zh-CN.md", "spec/OPEN_POW.md", "spec/ARCHIVE.md",
                 "deploy/install_testnet.py", "tools/soak.py", "tools/soak_test.py", "tools/verify_release.py"}
     if not required <= files.keys() or len({"rld", "rld.exe"} & files.keys()) != 1:
         raise ValueError("incomplete deployment kit")

@@ -15,8 +15,8 @@ from network_trial import ATOMS, Trial, check
 
 
 class StabilityTrial(Trial):
-    def __init__(self, binary, root):
-        super().__init__(binary, root, False)
+    def __init__(self, binary, root, signer=None):
+        super().__init__(binary, root, False, signer=signer)
         # Ensure every test block can use a slot, independent of the wall clock.
         self.cmd.extend(["--start", "1"])
 
@@ -121,9 +121,11 @@ class StabilityTrial(Trial):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", default="target/release/rld" + (".exe" if os.name == "nt" else ""))
+    parser.add_argument("--signer", type=Path, help="separate wallet-enabled CLI for signing")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        trial = StabilityTrial(Path(args.binary).resolve(), Path(folder))
+        trial = StabilityTrial(Path(args.binary).resolve(), Path(folder),
+                               args.signer.resolve() if args.signer else None)
         try:
             print(json.dumps(trial.exercise(), indent=2))
         finally:

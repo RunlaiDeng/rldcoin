@@ -1,5 +1,8 @@
 //! Local ML-DSA-65 spending keys. This wallet has no consensus role.
-use crate::payment::Payment;
+use crate::{
+    payment::Payment,
+    signature::{PAY, address},
+};
 use anyhow::{Result, anyhow, ensure};
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::{AeadInPlace, KeyInit, XChaCha20Poly1305};
@@ -7,7 +10,6 @@ use libcrux_ml_dsa::ml_dsa_65::{
     MLDSA65Signature, MLDSA65SigningKey, MLDSA65VerificationKey, portable,
 };
 use rand::{RngCore, rngs::OsRng};
-use sha2::{Digest, Sha256};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
@@ -36,7 +38,6 @@ fn cipher(password: &[u8], salt: &[u8; 32]) -> Result<XChaCha20Poly1305> {
     Ok(XChaCha20Poly1305::new((&*key).into()))
 }
 
-const PAY: &[u8] = b"RLD-POW-MLDSA65-PAYMENT-V1";
 // The format fixes Argon2id v19 (64 MiB, 3 iterations, p=1) and XChaCha20-Poly1305.
 // Header and tag lengths are fixed. No untrusted KDF settings or legacy import.
 const MAGIC: &[u8] = b"RLD-POW-MLDSA65-WALLET-V1";
@@ -46,13 +47,6 @@ const SIZE: usize = HEADER + 32 + 16;
 pub struct Wallet {
     signing: Zeroizing<[u8; MLDSA65SigningKey::len()]>,
     public: MLDSA65VerificationKey,
-}
-
-pub(crate) fn address(public: &MLDSA65VerificationKey) -> String {
-    let mut hash = Sha256::new();
-    hash.update(b"RLD-POW-MLDSA65-ADDRESS-V1");
-    hash.update(public.as_slice());
-    hex::encode(hash.finalize())
 }
 
 impl Wallet {
@@ -110,31 +104,7 @@ impl Wallet {
         payment.verify(network)?;
         Ok(payment)
     }
-}
 
-fn decode(text: &str, out: &mut [u8]) -> Result<()> {
-    ensure!(
-        text.len() == out.len() * 2
-            && text
-                .bytes()
-                .all(|x| x.is_ascii_digit() || (b'a'..=b'f').contains(&x)),
-        "expected canonical hex"
-    );
-    hex::decode_to_slice(text, out)?;
-    Ok(())
-}
-
-pub(crate) fn verify_payment(public: &str, sig: &str, msg: &[u8]) -> Result<String> {
-    let mut key = MLDSA65VerificationKey::zero();
-    let mut signature = MLDSA65Signature::zero();
-    decode(public, key.as_mut_slice())?;
-    decode(sig, signature.as_mut_slice())?;
-    portable::verify(&key, msg, PAY, &signature)
-        .map_err(|_| anyhow!("invalid ML-DSA-65 signature"))?;
-    Ok(address(&key))
-}
-
-impl Wallet {
     /// Create a fresh encrypted seed without replacing an existing wallet.
     pub fn create(path: &Path, password: &[u8]) -> Result<Self> {
         let mut seed = random::<32>()?;
@@ -203,6 +173,7 @@ impl Wallet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signature::verify_payment;
     use std::fs;
 
     #[test]

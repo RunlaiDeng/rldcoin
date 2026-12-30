@@ -299,20 +299,16 @@ impl Shared {
             self.book().hints(from)
         };
         let chain = self.chain()?;
-        let tip = chain.tip();
-        let account = address
-            .and_then(|a| chain.accounts().get(a))
-            .copied()
-            .unwrap_or_default();
-        Ok(json!({
-            "network": self.network, "height": tip.height, "tip": tip.id,
-            "state_root": tip.state_root, "total_work": tip.total_work.to_string(),
-            "issued": tip.issued.to_string(), "next_difficulty": tip.next_difficulty,
-            "accounts": chain.accounts().len(), "locator": chain.locator(),
-            "storage_bytes": chain.storage_bytes(), "pruned_through": chain.pruned_through(),
-            "address": address, "balance": account.balance.to_string(), "nonce": account.nonce,
-            "pending": chain.pool_ids().len(), "peers": peers
-        }))
+        let mut value = crate::report::node(&chain, address)?;
+        value["locator"] = json!(chain.locator());
+        value["peers"] = json!(peers);
+        // Keep the original peer status fields even when no account was requested.
+        if address.is_none() {
+            value["address"] = Value::Null;
+            value["balance"] = json!("0");
+            value["nonce"] = json!(0);
+        }
+        Ok(value)
     }
 }
 
