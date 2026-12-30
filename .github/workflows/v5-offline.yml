@@ -1,0 +1,110 @@
+name: V5 offline checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/courier/**','tools/v5/settle/**','tools/v5/transitions/**','.github/workflows/v5-offline.yml']
+permissions:
+  contents: read
+env:
+  RAYON_NUM_THREADS: '4'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+jobs:
+  circuits:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+          components: rustfmt
+      - name: Build and test arithmetic circuits
+        run: |
+          set -euo pipefail
+          python3 -I -B tools/v5/transitions/install.py --circuits "$RUNNER_TEMP/flows"
+          cd "$RUNNER_TEMP/flows"
+          cargo fmt --all
+          cargo build --release --locked --workspace
+          cargo test --release --locked -p rld-inventory --lib flow::tests -- --test-threads=1
+      - name: Verify arithmetic proofs and durable transport
+        run: |
+          set -euo pipefail
+          mkdir -p output/bin
+          cp "$RUNNER_TEMP/flows/target/release/"{rld-flow,rld-flow-check,rld-check,rld-inventory} output/bin/
+          python3 -I -B tools/v5/transitions/smoke.py output/bin output/arithmetic
+          RLD_ORDER_CHECK="$PWD/output/bin/rld-check" python3 -B -m unittest discover -s tools/v5/courier -v
+          (cd output && sha256sum bin/* arithmetic/* > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          retention-days: 7
+          name: flow-tools
+          path: output
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+          components: rustfmt
+      - name: Verify controller decisions against local checkpoints
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/host"
+          mkdir -p native
+          python3 -I -B tools/v5/native/stage.py "$lab" --settlement
+          python3 -I -B tools/v5/transitions/install.py "$lab"
+          (cd "$lab" && cargo test --release --locked -p rld-protocol --example controller_audit && cargo build --release --locked -p rld-protocol --example controller_audit)
+          cp "$lab/target/release/examples/controller_audit" native/
+          a=native/controller_audit
+          "$a" fixture native/ctrl
+          for decision in release cancel; do
+            "$a" audit "native/ctrl/$decision.policy" "native/ctrl/$decision.cbor"
+            if "$a" history "native/ctrl/$decision.policy" "native/ctrl/$decision.cbor"; then exit 1; fi
+          done
+      - name: Replay signed local payments and export the arithmetic trace
+        run: |
+          set -euo pipefail
+          export RLD_V5_FLOW_OUT="$PWD/native/pq.trace"
+          (cd "$RUNNER_TEMP/host" && cargo test --release --locked -p rld --bin rld builder::tests::v5_flow_export)
+          test -s native/pq.trace
+          (cd native && sha256sum controller_audit ctrl/* pq.trace > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          retention-days: 7
+          name: signed-native
+          path: native
+  payment:
+    needs: [circuits, host]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: flow-tools
+          path: output
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-native
+          path: native
+      - run: |
+          set -euo pipefail
+          (cd native && sha256sum -c SHA256SUMS)
+          (cd output && sha256sum -c SHA256SUMS)
+          chmod +x output/bin/*
+          python3 -I -B tools/v5/transitions/smoke.py output/bin payments --native native/pq.trace
+          (cd payments && sha256sum vk claim proof > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          retention-days: 7
+          name: payment-arithmetic
+          path: payments

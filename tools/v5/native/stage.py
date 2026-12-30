@@ -143,7 +143,7 @@ def _host(out):
         suite.write("\n" + (HERE / "tests.rs").read_text())
 
 
-def stage(out, *, resolve=False):
+def stage(out, *, resolve=False, settlement=False):
     out = out.resolve()
     replay.stage(out, long_run=True)
     profile = out / "spec/EXECUTABLE_PROFILE.json"
@@ -182,6 +182,9 @@ def stage(out, *, resolve=False):
     original = json.loads((ROOT / "spec/EXECUTABLE_PROFILE.json").read_bytes())
     original["source_files"] = [f for f in original["source_files"]
                                 if not f["path"].startswith("methods/") or f["path"] == "methods/binding.rs"]
+    if settlement:
+        from settle import install
+        install.apply(out, original)
     return replay.bind(out, original, long_run=True)
 
 
@@ -189,5 +192,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--resolve", action="store_true", help="check the exact graph with cargo metadata --locked")
+    parser.add_argument("--settlement", action="store_true", help="add the offline checkpoint verifier")
     args = parser.parse_args()
-    print(stage(args.out, resolve=args.resolve))
+    print(stage(args.out, resolve=args.resolve, settlement=args.settlement))
