@@ -59,6 +59,10 @@ def check_result(data, generation, verification):
             and run["ledger_authority"] is False and run["succinct"] is False
             and run["source"] == policy["s5"] and run["destination"] == policy["d2"],
             "wrong settlement profile or tips")
+    return check_verification(policy, check)
+
+
+def check_verification(policy, check):
     require(check["backend"] == BACKEND and check["both_histories_replayed"] is True
             and check["ledger_authority"] is False and check["succinct"] is False
             and all(type(check[k]) is int and check[k] == 0 for k in ("mint_root", "mint_slot")),

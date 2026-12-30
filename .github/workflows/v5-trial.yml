@@ -20,6 +20,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.98.0
+      - name: Test frame recovery, policy pins, transcript bounds and cost accounting
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/env"
+          py="$RUNNER_TEMP/env/bin/python"
+          "$py" -m pip install --only-binary=:all: -r tools/v5/requirements.txt
+          for test in test_budget test_capsule test_audit_budget; do
+            "$py" -I -B "tools/v5/settlement_trial/$test.py" -v
+          done
       - name: Compile pinned replay tools and check a single public vector
         run: |
           set -euo pipefail

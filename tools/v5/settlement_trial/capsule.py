@@ -91,14 +91,7 @@ def replay(verifier, policy, source, destination, packet):
                 "independent settlement check rejected")
         data = budget.parse(result.stdout)
         pins = budget.parse(p.read_bytes())
-        require(data["backend"] == budget.BACKEND and data["both_histories_replayed"] is True
-                and data["ledger_authority"] is False and data["succinct"] is False,
-                "unexpected verifier profile")
-        for a, b in (("currency", "currency"), ("source_export", "s5"),
-                     ("reservation", "d1"), ("destination_tip", "d2"), ("controller", "controller")):
-            require(data[a] == pins[b], "wrong settlement")
-        require(all(data["amounts"][k] == pins[k] for k in ("recipient_atoms", "destination_fee_atoms")),
-                "amounts outside policy")
+        budget.check_verification(pins, data)
         return dict(transport=TAG.decode(), profile=data["backend"], packet_sha256=digest(packet).hex(),
                     packet_bytes=len(packet), uncompressed_bytes=sum(map(len, parts)),
                     inventory_bytes=s.stat().st_size + d.stat().st_size,

@@ -26,7 +26,8 @@ jobs:
           python3 -I -B tools/v5/candidate/test_import_export.py -v
           d="$RUNNER_TEMP"
           mkdir kit
-          python3 -I -B tools/v5/candidate/import_export.py "$d/src" --archive kit/import.tar.gz --vendor > kit/report.json
+          python3 -I -B tools/v5/candidate/import_export.py "$d/src" --archive "$d/import.tar.gz" --vendor > kit/report.json
+          mv "$d/import.tar.gz" kit/
           cat kit/report.json
           (cd kit && sha256sum import.tar.gz report.json > SHA256SUMS)
           tar -xzf kit/import.tar.gz -C "$d"
