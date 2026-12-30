@@ -132,11 +132,21 @@ pub fn aggregate(span: usize, left: Vec<u8>, right: Vec<u8>, tail: &[u8]) -> Res
 }
 
 pub fn prove(stream: &Stream) -> Result<Vec<u8>> {
-    let (n, _) = shape(stream.ids.len())?;
+    prove_at(stream, 0)
+}
+
+/// A worker may only start on a complete subtree boundary. Final keys
+/// belong to the root. Every leaf commits to its absolute position.
+pub fn prove_at(stream: &Stream, start: usize) -> Result<Vec<u8>> {
+    let (n, tail) = shape(stream.ids.len())?;
+    ensure!(
+        start <= LIMIT - n - tail && start % n == 0 && (start == 0 || tail == 0),
+        "unaligned inventory subtree"
+    );
     let leaf = Leaf::build();
     let mut proofs = Vec::new();
     for (i, block) in stream.ids[..n].chunks_exact(BLOCK).enumerate() {
-        proofs.push(leaf.prove(stream.context, i * BLOCK, block)?);
+        proofs.push(leaf.prove(stream.context, start + i * BLOCK, block)?);
         if i % 16 == 15 {
             eprintln!("verified {} of {} inventory blocks", i + 1, n / BLOCK);
         }

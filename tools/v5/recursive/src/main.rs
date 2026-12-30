@@ -10,6 +10,15 @@ use std::{
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().collect();
     if let [_, mode, start, input, output] = args.as_slice() {
+        if mode == "subtree" {
+            let mut buf = Vec::new();
+            File::open(input)?
+                .take((32 * (LIMIT + 1) + 1) as u64)
+                .read_to_end(&mut buf)?;
+            let seal = rld_inventory::prove_at(&Stream::read(&buf)?, start.parse()?)?;
+            File::create_new(output)?.write_all(&seal)?;
+            return Ok(());
+        }
         ensure!(mode == "leaf", "usage: rld-inventory leaf START SHARD OUT");
         let mut buf = Vec::new();
         File::open(input)?

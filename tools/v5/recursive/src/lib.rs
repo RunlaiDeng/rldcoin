@@ -13,7 +13,7 @@ use plonky2::{
 };
 mod aggregate;
 mod generate;
-pub use generate::{aggregate, key, prove, prove_leaf};
+pub use generate::{aggregate, key, prove, prove_at, prove_leaf};
 
 type C = PoseidonGoldilocksConfig;
 type F = <C as GenericConfig<2>>::F;
