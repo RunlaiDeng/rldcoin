@@ -50,7 +50,7 @@
 
 ## 版本与验收
 
-[历史机制论文](../../spec/WHITEPAPER.md)、出版记录、[v3 说明](EARTH_V3.zh-CN.md)和 [v3 程序绑定](../../spec/history/EXECUTABLE_PROFILE_2026-12-28-v3.json)保留原始数字。v4 的[协议常数](../../crates/protocol/src/lib.rs)、[费用政策](../../crates/protocol/src/model.rs)和[程序绑定](../../spec/EXECUTABLE_PROFILE.json)共同定义本次候选。编码格式与协议名称保持不变，货币描述符和程序标识均已变更。旧客户端、旧授权、旧费率材料、账本、测试币和密钥不得混用。请重新生成并核验研究材料。
+[历史机制论文](../../spec/history/WHITEPAPER_2026-10-20_PREFIX.md)、出版记录、[v3 说明](EARTH_V3.zh-CN.md)和 [v3 程序绑定](../../spec/history/EXECUTABLE_PROFILE_2026-12-28-v3.json)保留原始数字。v4 的[协议常数](../../crates/protocol/src/lib.rs)、[费用政策](../../crates/protocol/src/model.rs)和[程序绑定](../../spec/EXECUTABLE_PROFILE.json)共同定义本次候选。编码格式与协议名称保持不变，货币描述符和程序标识均已变更。旧客户端、旧授权、旧费率材料、账本、测试币和密钥不得混用。请重新生成并核验研究材料。
 
 1. 对照[独立构建记录](https://github.com/RunlaiDeng/rldcoin/actions/runs/52450329768)，核对原生与控制器程序、源码清单和宿主。再用最终候选提交复验。
 2. 依照[隔离网流程](../../tools/research-vm/README.zh-CN.md)验证完整库存准入、零发行创世、普通观察节点转交工作、1 RLD 认证到账、0.6 和 0.4 RLD 两次连续本地付款、找零与费用。重复投递和两端冷启动回放均须核对。

@@ -1,0 +1,65 @@
+{
+  "format": "RLDCOIN-WHITEPAPER-RESEARCH-REVISION-RECORD",
+  "status": "RESEARCH_PUBLICATION",
+  "document_date": "2026-12-30",
+  "publication_version_label": null,
+  "title": "Rldcoin: Interstellar Peer-to-Peer Payments",
+  "author": "Runlai Deng",
+  "reader": "https://rldcoin.com/whitepaper",
+  "artifact_repository": "https://github.com/RunlaiDeng/rldcoin-website",
+  "protocol_repository": "https://github.com/RunlaiDeng/rldcoin",
+  "protocol_markdown_path": "spec/WHITEPAPER.md",
+  "reviewed_commit": "01d3da4ed868b327ae468978a5e3dbf23baeb3d5",
+  "measured_commit": "a792cbf6094b4c629df56ed8e09244d0ec43688a",
+  "executable_source_digest": "68eb70d91d1af70ff92144d8418d689ef15d9fe4ab5d414b88f75e688fb73d74",
+  "canonical_markdown": {
+    "path": "public/documents/rldcoin-whitepaper.md",
+    "bytes": 28919,
+    "sha256": "8cc388b20aeccd38be98d0828aa8421759064bfee8229054e5d7531df9a72b8f"
+  },
+  "pdf": {
+    "path": "public/documents/rldcoin-whitepaper.pdf",
+    "bytes": 99650,
+    "sha256": "a47e46d7272cc90f20dd1dffc007d3d7ad0c444d7c5e1621027db861df65f515",
+    "pages": 13
+  },
+  "figures": [
+    {
+      "path": "public/diagrams/slot-schedule.svg",
+      "bytes": 5728,
+      "sha256": "aad60c34f621d8e0ce4183bbda093dfb030e2fc14e3cc9d5dc35dca0e008c7e4"
+    },
+    {
+      "path": "public/diagrams/committee-handoff.svg",
+      "bytes": 4640,
+      "sha256": "331409819f9ad2f6e477d08133e41a18c71657cf75c1180f54270b288695893b"
+    }
+  ],
+  "supporting_documents": [
+    {
+      "path": "public/documents/rldcoin-overview.md",
+      "bytes": 2649,
+      "sha256": "6b248f0a6cc3c0247777688313726f6858d9b38606198c516fad098f0cd080e0"
+    },
+    {
+      "path": "public/documents/rldcoin-overview.pdf",
+      "bytes": 23420,
+      "sha256": "326b8b518693933d1ee5cb22961e669e1874927685492a486aca3cbd0d335794",
+      "pages": 1
+    },
+    {
+      "path": "public/documents/rldcoin-implementation-status.md",
+      "bytes": 6674,
+      "sha256": "f621a099c42d512f541f75d5e43916b4f9cb66bd824f67114e5d48fd576810ca"
+    }
+  ],
+  "predecessor": {
+    "receipt": "archive/whitepaper-history/documents/rldcoin-whitepaper-release-2026-10-20-prefix.json",
+    "sha256": "7fb0f2d38edcd032bda28f31413970fd944c6887f84a3d455bb5bca83b9ed111",
+    "canonical_markdown_sha256": "30ad8bfeca1a5da98ebd92f5f1acda56348f6d9686508d3da6180c873d4487e8",
+    "pdf_sha256": "257d57fce20795fbdca7aec56906eafb54ccd616ef3afe50aad4d8038e0e5236",
+    "protocol_markdown_path": "spec/history/WHITEPAPER_2026-10-20_PREFIX.md"
+  },
+  "scope": "Owner-requested revision describing the reviewed research implementation and its recorded local trials. The current publication digest is the canonical_markdown value above. PAPER_SHA256 in the measured source identifies the historical October paper. This publication changes no executable bindings, keys, balances or network authority.",
+  "limitations": "Single-host laboratory results. Full replay requires public history. Cross-domain experiments are separate. No independent security audit or mainnet launch is claimed."
+}

@@ -1,6 +1,6 @@
 # Rldcoin
 
-**Native V5 research build. No monetary network is enabled.** Start with the
+**Native research build. No monetary network is enabled.** Start with the
 [mission and migration boundaries](docs/operations/NATIVE_V5.zh-CN.md),
 [Linux lab](tools/research-vm/README.zh-CN.md), [desktop client](desktop/README.md)
 or [independent evidence capture](tools/settlement/README.zh-CN.md).
@@ -20,10 +20,17 @@ are excluded from the native workspace and distribution.
 
 ## Protocol and supply
 
-A clean Rust implementation of **Rldcoin: Interstellar Peer-to-Peer Payments**.
-The canonical mechanism paper is [spec/WHITEPAPER.md](spec/WHITEPAPER.md), bound by
-[its publication receipt](spec/WHITEPAPER_RELEASE_2026-10-20_PREFIX.json). The paper's SHA-256 is
-`30ad8bfeca1a5da98ebd92f5f1acda56348f6d9686508d3da6180c873d4487e8`.
+The [Rldcoin white paper](spec/WHITEPAPER.md) describes the native ledger and
+its recorded trials. [Read online](https://rldcoin.com/whitepaper) or
+[download the PDF](https://rldcoin.com/documents/rldcoin-whitepaper.pdf).
+The [30 December 2026 publication record](spec/WHITEPAPER_RELEASE_2026-12-30.json)
+binds the source, PDF and figures. The Markdown SHA-256 is
+`8cc388b20aeccd38be98d0828aa8421759064bfee8229054e5d7531df9a72b8f`.
+
+The executable's `PAPER_SHA256` still identifies the
+[October paper](spec/history/WHITEPAPER_2026-10-20_PREFIX.md) and its
+[original record](spec/WHITEPAPER_RELEASE_2026-10-20_PREFIX.json).
+This preserves the source identity of the measured build.
 
 RLD is the only native payment and fee currency. The lifetime issuance budget is
 **4,096,000,000 RLD**, with **10^24 atomic units per RLD** and **zero initial allocation**.
