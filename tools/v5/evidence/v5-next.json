@@ -265,5 +265,53 @@
     "linked": 149300,
     "three_separate": 432056,
     "byte_reduction_percent": 65.444294
+  },
+  "ci_link_recheck": {
+    "fresh": {
+      "row": 171782,
+      "claim_sha256": "cfd8348c5555b6a32d76c08243f0f118b969b60d5dbdeb278098b3c231b5248a",
+      "key_sha256": "f9756d7320761dad612f5d2f58ddbf4daca34de128aae68e56466535338b9098",
+      "proof_sha256": "f958bb1d85f08a7c96c3b4822c9c741b91642a593512e5850bb12a90da12a4f7",
+      "proof_bytes": 149300,
+      "verifier_rejections": 17,
+      "wrong_row_proving_tested": true,
+      "synthetic_payment": true,
+      "signed_history_replayed": false,
+      "ledger_authority": false
+    },
+    "archived": {
+      "row": 171782,
+      "claim_sha256": "cfd8348c5555b6a32d76c08243f0f118b969b60d5dbdeb278098b3c231b5248a",
+      "key_sha256": "f9756d7320761dad612f5d2f58ddbf4daca34de128aae68e56466535338b9098",
+      "proof_sha256": "44ae35241a84271bbe57f99dac51ce8e9e83738febaa2f23e53cffb501aa664e",
+      "proof_bytes": 149300,
+      "verifier_rejections": 17,
+      "wrong_row_proving_tested": false,
+      "synthetic_payment": true,
+      "signed_history_replayed": false,
+      "ledger_authority": false
+    }
+  },
+  "local_regression": {
+    "unit_tests": 21,
+    "skipped": 0,
+    "validator_counts": [
+      1,
+      4
+    ],
+    "pool_count": 10,
+    "slots_per_pool": [
+      0,
+      23,
+      24,
+      255,
+      256,
+      65535
+    ],
+    "host_paths_checked": 60,
+    "position_variants_rejected": [
+      13,
+      18
+    ]
   }
 }
