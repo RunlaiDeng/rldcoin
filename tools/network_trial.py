@@ -67,9 +67,11 @@ class Trial:
         alice, bob, miner = [self.run("wallet", "--wallet", path, "--password-stdin",
                                      password=True)["address"]
                              for path in ("a.wallet", "b.wallet", "c.wallet")]
-        first = self.run("mine", "--data", "a", "--to", alice)
+        # Keep serving after one local win. The miner sees an address only.
+        self.start("a", "--mine-to", alice, "--blocks", "1")
+        self.wait("online mining", lambda: self.status("a")["height"] == 1, timeout=180)
+        first = self.status("a", alice)
         check(first["issued"] == str(ATOMS) == first["balance"], "first reward failed")
-        self.start("a")
         self.start("b", "--seed", self.contacts["a"])
         self.start("c", "--seed", self.contacts["b"])
         self.wait("A and C to discover each other through B",

@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        os: [ubuntu-24.04, macos-latest, windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
@@ -37,6 +37,9 @@ jobs:
       - run: cargo test --locked --offline --release --all-targets
       - run: cargo build --locked --offline --release --bin rld
       - run: python -B -m unittest discover -s clients -v
+      - name: Start the console, run a full node, stop and replay
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -B clients/console_trial.py
       - name: Join, sync, mine, relay, interrupt and reorganize independent processes
         run: python -B tools/network_trial.py
       - name: Package the research client and checksums

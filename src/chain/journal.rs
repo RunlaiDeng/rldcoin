@@ -6,19 +6,20 @@ use fs2::FileExt;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
 const MAX_EVENT: usize = 8 << 20;
 
 pub(super) struct Journal {
-    _lock: File,
     dir: PathBuf,
     file: File,
     size: u64,
     hash: [u8; 32],
     ready: bool,
+    // Drop the log handle before releasing the writer lock.
+    _lock: File,
 }
 
 fn sync_directory(path: &Path) -> Result<()> {
@@ -106,8 +107,8 @@ impl Journal {
         anchor.read_exact(&mut length)?;
         anchor.read_exact(&mut expected)?;
         let size = u64::from_be_bytes(length);
-        let mut file = OpenOptions::new().read(true).append(true).open(log)?;
-        file.rewind()?;
+        drop(anchor);
+        let mut file = File::open(&log).context("open event log for replay")?;
         let disk_size = file.metadata()?.len();
         let interrupted = next.try_exists()?;
         ensure!(
@@ -129,15 +130,35 @@ impl Journal {
             apply(&data).with_context(|| format!("replaying event at byte {offset}"))?;
             offset += n + 8;
         }
+        drop(file);
         ensure!(hash == expected, "journal digest or network mismatch");
         // Never repair a damaged committed prefix. A staged operation can be
         // discarded only after verifying every previously committed event.
         if interrupted {
-            file.set_len(size)?;
-            file.sync_all()?;
-            fs::remove_file(next)?;
+            if disk_size > size {
+                // Windows append-only handles lack the write access needed
+                // for set_len. Close this temporary handle before resuming.
+                let repair = OpenOptions::new()
+                    .write(true)
+                    .open(&log)
+                    .context("open event log for interrupted recovery")?;
+                repair
+                    .set_len(size)
+                    .context("discard uncommitted event tail")?;
+                repair.sync_all().context("sync recovered event log")?;
+            }
+            fs::remove_file(next).context("remove unpublished journal head")?;
             sync_directory(&dir)?;
         }
+        let file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(&log)
+            .context("open event log for append")?;
+        ensure!(
+            file.metadata()?.len() == size,
+            "event log changed during replay"
+        );
         Ok(Self {
             _lock: lock,
             dir,

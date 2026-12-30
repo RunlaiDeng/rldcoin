@@ -167,10 +167,22 @@ fn interrupted_append_discards_only_unpublished_tail_and_detects_committed_damag
         .unwrap()
         .write_all(b"partial")
         .unwrap();
-    assert_eq!(d.open(&net).tip(), &expected);
+    let mut recovered = d.open(&net);
+    assert_eq!(recovered.tip(), &expected);
     assert_eq!(fs::metadata(&log).unwrap().len(), size);
     assert!(!d.0.join("HEAD.next").exists());
+    let next = mine(&recovered, &miner, vec![], START + 1);
+    let next_id = next.id();
+    assert!(recovered.insert(next, NOW).unwrap());
+    drop(recovered);
+    // A crash after staging but before the first log byte needs no truncate.
+    fs::write(d.0.join("HEAD.next"), b"stage").unwrap();
+    let reopened = d.open(&net);
+    assert_eq!(reopened.tip().id, next_id);
+    drop(reopened);
+    assert!(!d.0.join("HEAD.next").exists());
     assert!(Chain::open(&d.0, Network::dev("other", START).unwrap(), NOW).is_err());
+    let size = fs::metadata(&log).unwrap().len();
     fs::OpenOptions::new()
         .write(true)
         .open(&log)

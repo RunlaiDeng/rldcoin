@@ -163,6 +163,9 @@ pub(super) struct Socket {
 
 impl Socket {
     fn new(tcp: TcpStream) -> io::Result<Self> {
+        // Winsock inherits the listener's nonblocking mode on accept.
+        // Each TLS worker uses blocking I/O with bounded read/write timeouts.
+        tcp.set_nonblocking(false)?;
         tcp.set_nodelay(true)?;
         tcp.set_read_timeout(Some(Duration::from_secs(3)))?;
         tcp.set_write_timeout(Some(Duration::from_secs(3)))?;
@@ -234,6 +237,26 @@ impl Identity {
 mod tests {
     use super::*;
     use std::{net::TcpListener, thread};
+
+    #[test]
+    fn accepted_nonblocking_socket_waits_for_delayed_data() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let mut client = TcpStream::connect(listener.local_addr()?)?;
+        let (accepted, _) = listener.accept()?;
+        // Reproduce Winsock's inherited mode even on platforms that clear it.
+        accepted.set_nonblocking(true)?;
+        let mut socket = Socket::new(accepted)?;
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(40));
+            client.write_all(b"ok")
+        });
+        let mut msg = [0; 2];
+        socket.read_exact(&mut msg)?;
+        assert_eq!(&msg, b"ok");
+        writer.join().unwrap()?;
+        Ok(())
+    }
+
     #[test]
     fn mutual_raw_keys() -> anyhow::Result<()> {
         let server = Identity::new()?;
