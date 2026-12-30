@@ -53,10 +53,6 @@ def field(key):
     return list(b"\x58\x20")+list(key)
 
 
-def previous(offset, width=32):
-    return list(range(PRIOR+offset, PRIOR+offset+width))
-
-
 def split(entries):
     a, b = entries[0][0], entries[-1][0]
     bit = 256 - (int.from_bytes(a, "big") ^ int.from_bytes(b, "big")).bit_length()
@@ -71,16 +67,21 @@ def top_keys(domain):
 
 
 class Layout:
-    def __init__(self):
+    def __init__(self, *, intermediate=False):
+        self.intermediate=intermediate
+        self.maximum = 127 if intermediate else 63
+        self.start = 55000 if intermediate else PRIOR
+        self.cache = {}
         self.rows = []
         self.equal = []
         self.high = []
         self.sources = {}
         self.siblings = []
         self.records = []
-        for i, domain in ((4,SRC),(6,DST)):
+        checkpoints = ((0,SRC),(1,SRC),(2,SRC),(3,SRC),(5,DST)) if intermediate else ((4,SRC),(6,DST))
+        for i, domain in checkpoints:
             self.domain(i,domain)
-        require(len(self.rows) <= 63, "too many hash nodes")
+        require(len(self.rows) <= self.maximum, "too many hash nodes")
 
     def bind(self, left, right):
         require(len(left)==len(right), "relation width")
@@ -90,6 +91,8 @@ class Layout:
         return [(name,i) for i in range(32)]
 
     def hash(self, msg):
+        if self.intermediate and tuple(msg) in self.cache:
+            return self.cache[tuple(msg)]
         size = len(msg)
         blocks = (size+72)//64
         require(3<=blocks<=6, "hash size")
@@ -100,7 +103,9 @@ class Layout:
         for i, part in enumerate(row):
             if type(part) is tuple:
                 self.sources.setdefault(part,base+i)
-        return list(range(base+388,base+420))
+        out=list(range(base+388,base+420))
+        self.cache[tuple(msg)] = out
+        return out
 
     def branch(self, tag, depth, prefix, left, nl, right, nr):
         return self.hash(list(tagged("RLD-MAP-PREFIX-NODE-1",7)+text(tag)+integer(depth))
@@ -113,13 +118,18 @@ class Layout:
         return self.hash(list(tagged("RLD-MAP-PREFIX-ROOT-1",3)+text(tag)+integer(n))+field(node))
 
     def domain(self, checkpoint, domain):
-        src = checkpoint == 4
+        def previous(offset,width=32):
+            return list(range(self.start+offset,self.start+offset+width))
+        src = checkpoint < 5
+        height = checkpoint+1 if src else checkpoint-4
+        outputs = ([PAY],[PAY-5],[PAY-10],[1,1,PAY-100],[1,1,PAY-100],[],[1,86])[checkpoint]
+        services = ([],[5],[5,5],[5,5,1],[5,5,1],[],[])[checkpoint]
         cfg = bytes.fromhex(PINS[("source" if src else "destination")+"_configuration"])
         pos = 2288 + checkpoint*468
         self.bind(previous(pos,64),C+domain)
         self.bind(previous(pos+192),cfg)
         issued = PAY if src else 0
-        for index, val in ((0,issued),(1,PAY-98 if src else 87),(2,11 if src else 0)):
+        for index, val in ((0,issued),(1,sum(outputs)),(2,sum(services))):
             self.bind(previous(pos+292+index*16,16),val.to_bytes(16,"big"))
         if not src:
             for index, val in ((400,86),(416,1)):
@@ -127,14 +137,19 @@ class Layout:
 
         def record(group, j, value):
             name=(checkpoint,group,j)
-            self.records.append((name,len(self.rows)))
+            def seal(raw):
+                digest=self.hash(raw)
+                self.records.append((name,(digest[0]-256-388)//STRIDE))
+                return digest
             def key_at(offset):
-                return self.free((name,offset))
+                # Only the very same service persists across these heights.
+                origin = (j+1,group,j) if self.intermediate and group=="services" else name
+                return self.free((origin,offset))
             if group == "counters":
                 pace=(b"\x85"+integer(1800000000)*2+b"\x01\x01" if src else b"\x85\x00\x00\x00\x01")
-                message=(tagged("RLD-COUNTERS",6)+bytes([5 if src else 2,int(src)])+integer(issued)
+                message=(tagged("RLD-COUNTERS",6)+bytes([height,int(src and height>=4)])+integer(issued)
                          +b"\x00"+pace+b"\x58\x20"+ZERO+b"\x58\x20"+cfg)
-                return ZERO,self.hash(message)
+                return ZERO,seal(message)
             is_output=group=="outputs"
             key=key_at(67 if is_output else 68)
             if not src:
@@ -150,23 +165,23 @@ class Layout:
             if not is_output:
                 raw += [1,1]+owner+field(key_at(249))+owner+field(key_at(286))
                 raw += list(integer(100 if j==2 else 50))+field(key_at(322))
-            return key,self.hash(raw)
+            return key,seal(raw)
 
         groups = {}
-        for group, amounts in (("outputs",[1,1,PAY-100] if src else [1,86]),
-                               ("services",[5,5,1] if src else []),("counters",[issued])):
+        for group, amounts in (("outputs",outputs),
+                               ("services",services),("counters",[issued])):
             tag = domain.hex()+"/"+group
             records = [record(group,j,a) for j,a in enumerate(amounts)]
             leaves = [self.leaf(tag,key,record_id) for key,record_id in records]
             if not records:
                 tree=self.hash(tagged("RLD-MAP-PREFIX-EMPTY-1",1)+text(tag))
-            elif group=="counters":
+            elif len(records)==1:
                 tree=leaves[0]
             else:
                 # Fixed shapes, dynamic keys. Pin all prefix bits through
                 # each split, including the child's direction bit.
                 if group=="services":
-                    shape=[(1,0),(7,0xc4),(7,0xc6)]
+                    shape=[(1,0),(7,0xc4),(7,0xc6)] if len(records)==3 else [(1,0),(1,0x80)]
                     depth,inner,sub=0,6,0xc4
                 else:
                     shape=[(2,0),(3,0x40),(3,0x60)] if src else [(2,0),(2,0x40)]
@@ -198,7 +213,7 @@ class Layout:
     def encode(self):
         def token(x):
             return self.sources[x] if type(x) is tuple else x
-        rows = [self.rows[0]]*(63-len(self.rows))
+        rows = [self.rows[0]]*(self.maximum-len(self.rows))
         fields = [token(x) for r in self.rows+rows for x in r]
         fields += [len(self.equal)] + [token(x) for eq in self.equal for x in eq]
         fields += [len(self.high)] + [token(x) for check in self.high for x in check]
@@ -227,8 +242,8 @@ class Layout:
                 return free[item[0]][item[1]]
             if item<256:
                 return item
-            if item>=PRIOR:
-                return body[item-PRIOR]
+            if item>=self.start:
+                return body[item-self.start]
             return result[item-256]
         for row in self.rows:
             data=bytes(map(resolve,row))
@@ -242,4 +257,4 @@ class Layout:
             require(resolve(a)==resolve(b), "state root, policy or amount mismatch")
         for a,n,v in self.high:
             require(resolve(a) >> (8-n)==v >> (8-n), "wrong branch prefix")
-        return bytes(result)+bytes(result[:STRIDE])*(63-len(self.rows))
+        return bytes(result)+bytes(result[:STRIDE])*(self.maximum-len(self.rows))
