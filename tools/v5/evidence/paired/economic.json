@@ -1,0 +1,45 @@
+{
+  "profile": "RLD-V5-ECONOMIC-ROOTS-1",
+  "layout_sha256": "71ecc5ca36f758955740114dab87375412c61fe78d4daedb41cebabc30dfbbe0",
+  "verifier_key_sha256": "cc4903346f64d42220ff2cc3d771da2bc9870f10938d584bb328c03912248422",
+  "packet_sha256": "902bf5260495714dce37e2cc5354ea812099ee0ce9b15fb7f574073aa3ed793e",
+  "claim_sha256": "53b9ee75307c5bee755440febd4ea736bc9ad3592e128aa2d7421ffa60a1b76a",
+  "proof_bytes": 165740,
+  "proof_sha256": "509d850fef6100e27682e418c37bb7d8c4c3f07ed19bb8a0458d7cb1392d6193",
+  "negative_checks": 53,
+  "source_root": "cbe7872ecf069a4b04c698f0e56b315dee48a6e228974bafa592e0edd199ca5a",
+  "destination_root": "053fad0354af1d284c929f88cb28590ba2e58e10ba747cc17b412aeec504da06",
+  "replayed_both_histories": true,
+  "authenticated_headers": 7,
+  "authenticated_signer_paths": 8,
+  "in_circuit_economic_checkpoints": [
+    "S5",
+    "D2"
+  ],
+  "in_circuit_tables": [
+    "outputs",
+    "services",
+    "counters"
+  ],
+  "checked_in_replay": {
+    "outputs": 11,
+    "services": 9,
+    "counters": 7
+  },
+  "empty_openings": 4,
+  "amounts": {
+    "destination_credit_atoms": "87",
+    "destination_fee_atoms": "1",
+    "destination_fee_output": "13972ba87fffd829aa4d3e23d6ec12b0d6780d7e85134333b488d01291a6bfb0",
+    "destination_issued_atoms": "0",
+    "issued_atoms": "1000000000000000000000000",
+    "recipient_atoms": "86",
+    "recipient_output": "403c7c7e0f9c88e045893f88876b1e459703bc1b2f2ba4107aad499fd0bdfdb9",
+    "source_service_atoms": "11",
+    "source_unspent_atoms": "999999999999999999999902"
+  },
+  "signatures_and_work_require_replay": true,
+  "succinct_ledger_execution": false,
+  "ledger_authority": false,
+  "full_proof_cost_evaluated": false
+}

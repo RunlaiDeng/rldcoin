@@ -1,0 +1,122 @@
+{
+  "scope": "Generation of eight membership proofs including internal checks only",
+  "workflow": "v5-batched-paths.yml",
+  "workflow_order": "one batch, then eight sequential original processes",
+  "same_runner_by_workflow": true,
+  "paired_runs": 1,
+  "timing_provenance_authenticated": false,
+  "timing_manifest_sha256": "b896bd79648729885dcc36c729ff45f51892dccc2a5299e17cd82c13a06e8e01",
+  "kit_manifest_sha256": "d585c45106b424a2ce83eea71dcd07af937e78fd2b50afe510659552422387db",
+  "kit_compared": true,
+  "counts": {
+    "paths": 8,
+    "logical_nodes": 128,
+    "unique_nodes": 56,
+    "logical_joins": [
+      64,
+      32,
+      16,
+      8
+    ],
+    "unique_joins": [
+      30,
+      17,
+      11,
+      8
+    ],
+    "leaves": 8,
+    "finishes": 8,
+    "circuit_builds": 7,
+    "local_verifications": 264,
+    "ledger_authority": false
+  },
+  "original_paths": [
+    {
+      "position": 0,
+      "wall_seconds": 124.9,
+      "cpu_seconds": 458.12,
+      "user_seconds": 456.58,
+      "system_seconds": 1.54,
+      "peak_rss_kib": 1283416
+    },
+    {
+      "position": 1,
+      "wall_seconds": 125.94,
+      "cpu_seconds": 459.39,
+      "user_seconds": 457.76,
+      "system_seconds": 1.63,
+      "peak_rss_kib": 1212636
+    },
+    {
+      "position": 2,
+      "wall_seconds": 124.75,
+      "cpu_seconds": 457.19,
+      "user_seconds": 455.53,
+      "system_seconds": 1.66,
+      "peak_rss_kib": 1283356
+    },
+    {
+      "position": 3,
+      "wall_seconds": 125.27,
+      "cpu_seconds": 459.29,
+      "user_seconds": 457.71,
+      "system_seconds": 1.58,
+      "peak_rss_kib": 1212300
+    },
+    {
+      "position": 4,
+      "wall_seconds": 124.91,
+      "cpu_seconds": 457.96,
+      "user_seconds": 456.41,
+      "system_seconds": 1.55,
+      "peak_rss_kib": 1211672
+    },
+    {
+      "position": 5,
+      "wall_seconds": 124.96,
+      "cpu_seconds": 457.92,
+      "user_seconds": 456.32,
+      "system_seconds": 1.6,
+      "peak_rss_kib": 1283376
+    },
+    {
+      "position": 6,
+      "wall_seconds": 124.95,
+      "cpu_seconds": 458.4,
+      "user_seconds": 456.77,
+      "system_seconds": 1.63,
+      "peak_rss_kib": 1283460
+    },
+    {
+      "position": 7,
+      "wall_seconds": 125.08,
+      "cpu_seconds": 458.6,
+      "user_seconds": 457.06,
+      "system_seconds": 1.54,
+      "peak_rss_kib": 1283320
+    }
+  ],
+  "original": {
+    "wall_seconds": 1000.76,
+    "cpu_seconds": 3666.87,
+    "user_seconds": 3654.14,
+    "system_seconds": 12.73,
+    "peak_rss_kib": 1283460
+  },
+  "batched": {
+    "wall_seconds": 489.88,
+    "cpu_seconds": 1834.83,
+    "user_seconds": 1831.95,
+    "system_seconds": 2.88,
+    "peak_rss_kib": 1293176
+  },
+  "membership_cpu_reduction_percent": 49.96196,
+  "membership_wall_reduction_percent": 51.0492,
+  "membership_peak_rss_reduction_percent": -0.75702,
+  "peak_rss_rule": "maximum across sequential processes",
+  "notice": "External verification, balances, joint aggregation and ledger replay are outside these timings. This single comparison cannot establish the 80% full-proof cost target.",
+  "proofs_verified_here": false,
+  "full_proof_cost_evaluated": false,
+  "full_proof_cost_reduction_percent": null,
+  "ledger_authority": false
+}
