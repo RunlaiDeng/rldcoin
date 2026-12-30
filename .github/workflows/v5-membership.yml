@@ -1,0 +1,105 @@
+name: V5 authenticated inventory openings
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/membership/**', 'tools/v5/bridge/journal.rs', 'tools/v5/evidence/path-fixtures/**', '.github/workflows/v5-membership.yml']
+permissions:
+  contents: read
+env:
+  RAYON_NUM_THREADS: '4'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  RUST_MIN_STACK: '16777216'
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Cross-check protocol paths against independent encodings
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/host"
+          python3 -I -B tools/v5/native/stage.py "$lab"
+          mkdir -p "$lab/crates/protocol/examples"
+          cp tools/v5/membership/export.rs "$lab/crates/protocol/examples/inventory_path.rs"
+          cp tools/v5/adapter/admission_stream.rs "$lab/crates/protocol/examples"
+          (cd "$lab" && cargo +1.98.0 build --release --locked -p rld-protocol --example inventory_path --example admission_stream)
+          bin="$lab/target/release/examples"
+          for n in 1 4; do
+            d="$RUNNER_TEMP/fixture-$n"
+            "$bin/admission_stream" fixture "$n" "$d"
+            python3 -I -B tools/v5/membership/test_export.py "$bin/inventory_path" "$d" "$n"
+          done
+          read -r cur dom cfg < "$d/pins"
+          for item in "0 0 23 native" "3 1 24 controller" "3 1 65535 controller"; do
+            read -r idx pool slot label <<< "$item"
+            "$bin/inventory_path" "$d/admission.cbor" "$cur" "$dom" "$cfg" "$idx" "$pool" "$slot" "$RUNNER_TEMP/path-$slot"
+            cmp "$RUNNER_TEMP/path-$slot" "tools/v5/evidence/path-fixtures/$label-$slot"
+          done
+          mkdir export
+          cp "$bin/inventory_path" export/
+          (cd export && sha256sum inventory_path > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-export
+          path: export
+          retention-days: 5
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Compile generators and standalone verifier
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/paths"
+          python3 -I -B tools/v5/membership/stage.py "$lab"
+          (cd "$lab" && cargo +1.98.0 build --release --locked --workspace)
+          mkdir bin
+          cp "$lab"/target/release/{rld-path,rld-path-check} bin/
+          bin/rld-path key bin/vk
+          (cd bin && sha256sum * > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-tools
+          path: bin
+          retention-days: 5
+  prove:
+    runs-on: ubuntu-latest
+    needs: compile
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [native-23, controller-24, controller-65535]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: path-tools
+          path: bin
+      - name: Prove 16 levels, verify selected root and reject misbinding
+        env:
+          CASE: ${{ matrix.fixture }}
+        run: |
+          set -euo pipefail
+          (cd bin && sha256sum -c SHA256SUMS && chmod +x rld-*)
+          python3 -I -B tools/v5/membership/check.py bin "tools/v5/evidence/path-fixtures/$CASE" out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: path-${{ matrix.fixture }}
+          path: out
+          retention-days: 5
