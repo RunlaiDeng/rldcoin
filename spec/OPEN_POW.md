@@ -109,7 +109,9 @@ genesis, the active tip, account commitment and amount conservation, pending
 signatures and the last block against the restored parent. This assumes local
 storage integrity, without importing a peer-supplied database. Full audit
 replays the selected chain and all forks and compares the results with the
-stored snapshot. Recover a damaged store by independently syncing a fresh one.
+stored snapshot. [Single-node recovery](ARCHIVE.md) describes the compact
+body format, local repair and independent replay from one complete database
+or portable backup. If all local copies are incomplete, resync from peers.
 
 Pruning is a local, explicit option. It discards signed block bodies while
 retaining all heights, chainwork and reversible changes. A heavier fork can

@@ -1,6 +1,8 @@
 //! Fully verified fork tree. History, height indexes and undo data live on disk.
 //! Only the working account view and bounded pending pool stay resident.
+mod compact;
 mod disk;
+mod ecc;
 mod journal;
 use crate::{
     payment::{Account, Accounts, Payment},
@@ -47,6 +49,14 @@ struct Pool {
     pending: Vec<Payment>,
     ids: HashMap<String, usize>,
     projected: Accounts,
+}
+
+/// Counts all stored blocks including side branches, excluding genesis.
+#[derive(Default, Debug, Serialize)]
+pub struct ArchiveStats {
+    pub blocks: u64,
+    pub legacy: u64,
+    pub corrected: u64,
 }
 
 pub struct Chain {

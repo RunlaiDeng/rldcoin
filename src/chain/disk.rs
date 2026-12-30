@@ -1,5 +1,6 @@
 //! A single redb commit publishes the block, undo/redo record, active index,
 //! affected account rows, pool and tip. No authoritative files outside the DB.
+mod recovery;
 use super::*;
 use crate::valid_id;
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
@@ -12,6 +13,42 @@ const ACTIVE: TableDefinition<u64, &str> = TableDefinition::new("best");
 const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts");
 const PENDING: TableDefinition<u64, &[u8]> = TableDefinition::new("pool");
 const FILE: &str = "ledger.redb";
+const COUNT: &str = "archive_body_count_v1";
+
+fn protected_body(block: &Block) -> Result<Vec<u8>> {
+    ecc::protect(&compact::encode(block)?)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Json,
+    Protected,
+    Corrected,
+}
+
+// Mixed stores are valid during an upgrade. A new record must never fall
+// back to JSON after a checksum/version error.
+fn read_body(bytes: &[u8], height: u64, id: &str) -> Result<(Block, Format)> {
+    let (block, format) = if bytes.first() == Some(&b'{') {
+        ensure!(bytes.len() <= 819200, "legacy body exceeds block limit");
+        (serde_json::from_slice(bytes)?, Format::Json)
+    } else {
+        let (body, repaired) = ecc::recover(bytes)?;
+        (
+            compact::decode(&body)?,
+            if repaired {
+                Format::Corrected
+            } else {
+                Format::Protected
+            },
+        )
+    };
+    ensure!(
+        block.height == height && block.id() == id,
+        "body mismatch at {height}"
+    );
+    Ok((block, format))
+}
 
 pub(super) struct Disk {
     db: Database,
@@ -269,9 +306,9 @@ impl Disk {
             .open_table(BODIES)?
             .get((tip.height, tip.id.as_str()))?
             .context("block body unavailable")?;
-        let b: Block = serde_json::from_slice(bytes.value())?;
-        ensure!(b.id() == tip.id && b.height == tip.height, "body mismatch");
-        Ok(b)
+        Ok(read_body(bytes.value(), tip.height, &tip.id)
+            .with_context(|| format!("read block at height {}", tip.height))?
+            .0)
     }
     pub(super) fn at(&self, height: u64) -> Result<String> {
         Ok(self
@@ -321,9 +358,33 @@ impl Disk {
             "duplicate fork record"
         );
         if tip.height > self.pruned {
-            write
-                .open_table(BODIES)?
-                .insert((tip.height, tip.id.as_str()), encode(block)?.as_slice())?;
+            let mut bodies = write.open_table(BODIES)?;
+            ensure!(
+                bodies
+                    .insert(
+                        (tip.height, tip.id.as_str()),
+                        protected_body(block)?.as_slice()
+                    )?
+                    .is_none(),
+                "duplicate body"
+            );
+            if self.pruned == 0 {
+                let count = bodies.len()?;
+                let mut meta = write.open_table(META)?;
+                if let Some(previous) = meta.get(COUNT)? {
+                    ensure!(
+                        u64::from_be_bytes(previous.value().try_into()?).checked_add(1)
+                            == Some(count),
+                        "archive body count mismatch"
+                    );
+                } else {
+                    ensure!(
+                        count.checked_add(1) == Some(write.open_table(ENTRIES)?.len()?),
+                        "incomplete legacy archive"
+                    );
+                }
+                meta.insert(COUNT, count.to_be_bytes().as_slice())?;
+            }
         }
         if let Some(w) = win {
             let mut active = write.open_table(ACTIVE)?;
@@ -424,6 +485,12 @@ impl Chain {
             bodies.len()?.checked_add(1) == Some(entries.len()?),
             "body count mismatch"
         );
+        if let Some(count) = read.open_table(META)?.get(COUNT)? {
+            ensure!(
+                u64::from_be_bytes(count.value().try_into()?) == bodies.len()?,
+                "archive count mismatch"
+            );
+        }
         let mut tip = self.network.genesis();
         let mut accounts = Accounts::new();
         for h in 1..=self.tip.height {

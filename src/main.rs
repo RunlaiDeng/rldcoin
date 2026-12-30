@@ -160,6 +160,35 @@ enum Command {
         #[arg(long, value_parser=clap::value_parser!(u64).range(32..))]
         keep: u64,
     },
+    /// Verify and rewrite legacy or correctable bodies in a stopped, unpruned database.
+    Repack {
+        #[command(flatten)]
+        store: Store,
+    },
+    /// Write a portable, protected copy of every stored branch from a stopped archive.
+    Backup {
+        #[command(flatten)]
+        store: Store,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Replay a stopped archive directory or portable backup into a NEW directory.
+    Recover {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        data: PathBuf,
+        /// Compare the replay against a separately recorded block ID.
+        #[arg(
+            long,
+            required_unless_present = "use_stored_tip",
+            conflicts_with = "use_stored_tip"
+        )]
+        expected_tip: Option<String>,
+        /// Check against the sole surviving copy. Cannot establish its freshness.
+        #[arg(long)]
+        use_stored_tip: bool,
+    },
     /// Export the selected chain for delayed delivery (stopped local database).
     Export {
         #[command(flatten)]
@@ -411,6 +440,32 @@ fn main() -> Result<()> {
             let removed = c.prune(keep)?;
             let mut report = summary(&c, None)?;
             report["removed_bodies"] = json!(removed);
+            print_json(&report)
+        }
+        Command::Repack { store } => {
+            let mut c = store.open(net, Access::Existing)?;
+            let stats = c.repack(now())?;
+            let mut report = summary(&c, None)?;
+            report["archive"] = json!(stats);
+            print_json(&report)
+        }
+        Command::Backup { store, out } => {
+            let c = store.open(net, Access::Existing)?;
+            let stats = c.backup(&out, now())?;
+            let mut report = summary(&c, None)?;
+            report["archive"] = json!(stats);
+            print_json(&report)
+        }
+        Command::Recover {
+            source,
+            data,
+            expected_tip,
+            use_stored_tip,
+        } => {
+            let (c, stats) = Chain::recover(&source, &data, net, expected_tip.as_deref(), now())?;
+            let mut report = summary(&c, None)?;
+            report["archive"] = json!(stats);
+            report["independent_tip_supplied"] = json!(!use_stored_tip);
             print_json(&report)
         }
         Command::Export { store, out } => {

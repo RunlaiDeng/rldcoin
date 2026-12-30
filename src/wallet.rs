@@ -48,7 +48,7 @@ pub struct Wallet {
     public: MLDSA65VerificationKey,
 }
 
-fn address(public: &MLDSA65VerificationKey) -> String {
+pub(crate) fn address(public: &MLDSA65VerificationKey) -> String {
     let mut hash = Sha256::new();
     hash.update(b"RLD-POW-MLDSA65-ADDRESS-V1");
     hash.update(public.as_slice());

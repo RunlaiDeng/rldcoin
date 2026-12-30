@@ -24,6 +24,12 @@ In a verified package, use the extracted binary and `python3 open_node.py --test
 The desktop storage checkbox opts in to keeping the latest 86,400 heights of
 block bodies. Leave it unchecked on archive nodes.
 
+New bodies are compact and have local error correction. On a stopped full
+archive, use `repack` to migrate legacy rows or persist repairs, `backup` to
+save all branches on separate media, and `recover` to rebuild an independent
+ledger offline. See [single-node recovery](spec/ARCHIVE.md) for commands,
+tested failure boundaries and the versioned byte layout.
+
 Supply a reachable peer to join an existing chain. There are no invented defaults
 or mandatory operators. Without an initial contact a new node works in isolation.
 Addresses can be obtained from different people. Repeat `--seed host:port` or

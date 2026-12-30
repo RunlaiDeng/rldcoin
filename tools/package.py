@@ -34,7 +34,7 @@ for src in [exe, root / "clients/open_node.py", root / "LICENSE", root / "README
     shutil.copy2(src, dest / src.name)
 (dest / "network.json").write_text(json.dumps(net, indent=2) + "\n", encoding="utf-8")
 (dest / "testnet.json").write_text(json.dumps(testnet, indent=2) + "\n", encoding="utf-8")
-for rel in ("docs/TESTNET.zh-CN.md", "docs/READINESS.zh-CN.md", "docs/OPERATIONS.zh-CN.md", "spec/OPEN_POW.md", "tools/verify_release.py", "tools/soak.py", "tools/soak_test.py", "deploy/install_testnet.py"):
+for rel in ("docs/TESTNET.zh-CN.md", "docs/READINESS.zh-CN.md", "docs/OPERATIONS.zh-CN.md", "spec/OPEN_POW.md", "spec/ARCHIVE.md", "tools/verify_release.py", "tools/soak.py", "tools/soak_test.py", "deploy/install_testnet.py"):
     (dest / rel).parent.mkdir(exist_ok=True)
     shutil.copy2(root / rel, dest / rel)
 checksums = [f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.relative_to(dest).as_posix()}\n"
