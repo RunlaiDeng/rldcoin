@@ -1,0 +1,56 @@
+{
+  "archive_sha256": "7801f61f53b596001061125b50c7a8e24c8d30076031e63b909a2febc01ca945",
+  "checkpoints": [
+    "a4cc000e8bdf2d3731151db57ff38890da758dd2ee7bf7fdbc7273e4d5d8b65f",
+    "c4d1035ce12d3d733cab562c807c061fbb127e7fe6798ec6fcd214e58b67a05d",
+    "5d6a9f2769e94882443aa9d95ccc8a221ef61b28b2a6e81d18e80076b76a8953"
+  ],
+  "currency": "82908016a47c8d5945ef2ccb4164ea50d5d08a994308d23befe9f0354f47e107",
+  "expected_spendable_atomic": {
+    "A": "399999999999999999999999",
+    "B": "199999999999999999999997",
+    "C": "400000000000000000000000"
+  },
+  "fees_per_payment_atomic": [
+    "1",
+    "1",
+    "1"
+  ],
+  "genesis": "53dd96c71fc26ebbc2a9be2e903f4bd331732c237246d856e600197ef6d3a293",
+  "inventory_sha256": "dbadc410df7c27ae81e2aad7d59d012d4da74dbe11c227415f047288468aebb6",
+  "issued_atomic": "1000000000000000000000000",
+  "mainnet_qualified": false,
+  "mint": {
+    "algorithm": "Argon2id",
+    "digest": "0000294a6dbd25599e6961d44c7776794c83d7d29c9a35a3bc82aa3840482144",
+    "iterations": 3,
+    "lanes": 1,
+    "memory_kib": 65536,
+    "mint_sha256": "d973c4b2757c28ce65968374b8108032acf3e632eb23586280048c92a691a919",
+    "mint_time": 1798645433,
+    "nonce": "3dcb7e16c33d12a74373da9fa8e4f72c8d3c9ee7fb0aa958f29def0fb4a2a880",
+    "signature": "ML-DSA-65",
+    "slot": 0,
+    "weight": 1
+  },
+  "operations": [
+    "bec897e20c62ffe2462665d689a0bb019e5a10f05c71c5d2d707b296df3c138d",
+    "b419c9ee0d5e9bd79eaa0b226f1d353a3d2634d9f271719f30b1b3d8d760b449",
+    "be5345485e26c0a148e1a81336db8291035777e684d5da0b232a2866a878f6c7"
+  ],
+  "operator_independence_verified": false,
+  "outputs": [
+    "7230d36602088e93c0640946102034fb25c1c137e240eb36bbd23fbcc392ab8d",
+    "8a539d21aaf8df878fee121a35e16d76aa2dfed06fa5fa9c223d4747d30533fb",
+    "8f91bd6a7497aa8506d822777a948748e9915d306cc47430a9b5b922ab96d7c1"
+  ],
+  "payments_atomic": [
+    "600000000000000000000000",
+    "400000000000000000000000"
+  ],
+  "plan_sha256": "063be29304ff8978b88991db60c0b9708452d7fa2289e8450a4dda2cba04c52a",
+  "reported_source_digest": "68eb70d91d1af70ff92144d8418d689ef15d9fe4ab5d414b88f75e688fb73d74",
+  "reserved_atomic": "2",
+  "scope": "isolated_research_replay_only",
+  "service_atomic": "2"
+}

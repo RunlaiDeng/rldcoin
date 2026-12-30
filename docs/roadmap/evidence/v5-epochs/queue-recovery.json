@@ -1,0 +1,364 @@
+{
+  "format": "RLD-V5-QUEUED-PAIRS-1",
+  "genesis": "53dd96c71fc26ebbc2a9be2e903f4bd331732c237246d856e600197ef6d3a293",
+  "network": "research",
+  "observation_fields": [
+    "height",
+    "queued",
+    "latest_execution_receipt",
+    "last_error",
+    "state_index_error"
+  ],
+  "runs": [
+    {
+      "confirmed": {
+        "balances_atomic": {
+          "A": "396999999999999999999996",
+          "B": "205999999999999999999997",
+          "C": "396999999999999999999991"
+        },
+        "checkpoint": "ee385c756cf6b64bac5508717c150ea0209c540d850bdb44a2b5ad16691f29cb",
+        "confirmed_after_restart": true,
+        "from_height": 5,
+        "height": 6,
+        "inputs": {
+          "A": "aa5ebb97a5b9fcf41f9f945c41088c22cf600f6325e4ed2630110dd79685fa37",
+          "C": "8b4c732d05c041690ac2d1e1f7695e285be9b4a717032240c8b9cebb32f29cfd"
+        },
+        "operations": {
+          "A": "9f58973b2230d494546aa361e905aa1f1ed3d031e51a9c71421ba18b0454d203",
+          "C": "78dc10ffebf09ab47699103a8a42d5e125ebcb9c369e8910f9659ecc658c92c6"
+        },
+        "round": 3,
+        "seconds": null
+      },
+      "observations_after_restart": [
+        {
+          "observer": [
+            5,
+            0,
+            5,
+            null,
+            null
+          ],
+          "replica-2": [
+            5,
+            0,
+            5,
+            null,
+            null
+          ],
+          "replica-3": [
+            5,
+            0,
+            5,
+            null,
+            null
+          ],
+          "replica-4": [
+            5,
+            0,
+            5,
+            null,
+            null
+          ],
+          "validator": [
+            5,
+            2,
+            5,
+            null,
+            null
+          ]
+        },
+        {
+          "observer": [
+            5,
+            0,
+            5,
+            null,
+            null
+          ],
+          "replica-2": [
+            6,
+            0,
+            6,
+            null,
+            null
+          ],
+          "replica-3": [
+            6,
+            0,
+            6,
+            null,
+            null
+          ],
+          "replica-4": [
+            6,
+            0,
+            6,
+            null,
+            null
+          ],
+          "validator": [
+            6,
+            0,
+            6,
+            null,
+            null
+          ]
+        },
+        {
+          "observer": [
+            6,
+            0,
+            6,
+            null,
+            null
+          ],
+          "replica-2": [
+            6,
+            0,
+            6,
+            null,
+            null
+          ],
+          "replica-3": [
+            6,
+            0,
+            6,
+            null,
+            null
+          ],
+          "replica-4": [
+            6,
+            0,
+            6,
+            null,
+            null
+          ],
+          "validator": [
+            6,
+            0,
+            6,
+            null,
+            null
+          ]
+        }
+      ],
+      "pre_stop_diagnostic": "Unexpected ledger activity",
+      "round": 3
+    },
+    {
+      "confirmed": {
+        "balances_atomic": {
+          "A": "392999999999999999999992",
+          "B": "213999999999999999999997",
+          "C": "392999999999999999999979"
+        },
+        "checkpoint": "10a4d61194c30c42b0339e2b679a5028418dfdda20dfb36cf6a6211649f927b5",
+        "confirmed_after_restart": true,
+        "from_height": 9,
+        "height": 11,
+        "inputs": {
+          "A": "88e6b61a5b3f3764ef1dbdb702908f703c28ad151aca8139397a39e7f8906a94",
+          "C": "7b7646adde03390f4ad9cf3ed6d4f2f0f2357db3c3ad35ae699a60a7deab8998"
+        },
+        "operations": {
+          "A": "f7a782c8a116abae8fc565129af2cc144564174ec9027a565d95ad1b32d843cd",
+          "C": "dc5f1433c99d4878e3c4d812bd8d2e538f52de91862da106c6b4fde189ba628d"
+        },
+        "round": 7,
+        "seconds": null
+      },
+      "observations_after_restart": [
+        {
+          "observer": [
+            9,
+            0,
+            9,
+            null,
+            null
+          ],
+          "replica-2": [
+            9,
+            0,
+            9,
+            null,
+            null
+          ],
+          "replica-3": [
+            9,
+            0,
+            9,
+            null,
+            null
+          ],
+          "replica-4": [
+            9,
+            0,
+            9,
+            null,
+            null
+          ],
+          "validator": [
+            9,
+            2,
+            9,
+            null,
+            null
+          ]
+        },
+        {
+          "observer": [
+            9,
+            0,
+            9,
+            null,
+            null
+          ],
+          "replica-2": [
+            10,
+            0,
+            10,
+            null,
+            null
+          ],
+          "replica-3": [
+            10,
+            0,
+            10,
+            null,
+            null
+          ],
+          "replica-4": [
+            10,
+            0,
+            10,
+            null,
+            null
+          ],
+          "validator": [
+            10,
+            1,
+            10,
+            null,
+            null
+          ]
+        },
+        {
+          "observer": [
+            10,
+            0,
+            10,
+            null,
+            null
+          ],
+          "replica-2": [
+            10,
+            0,
+            10,
+            null,
+            null
+          ],
+          "replica-3": [
+            10,
+            0,
+            10,
+            null,
+            null
+          ],
+          "replica-4": [
+            10,
+            0,
+            10,
+            null,
+            null
+          ],
+          "validator": [
+            10,
+            1,
+            10,
+            null,
+            null
+          ]
+        },
+        {
+          "observer": [
+            10,
+            0,
+            10,
+            null,
+            null
+          ],
+          "replica-2": [
+            11,
+            0,
+            11,
+            null,
+            null
+          ],
+          "replica-3": [
+            11,
+            0,
+            11,
+            null,
+            null
+          ],
+          "replica-4": [
+            11,
+            0,
+            11,
+            null,
+            null
+          ],
+          "validator": [
+            11,
+            0,
+            11,
+            null,
+            null
+          ]
+        },
+        {
+          "observer": [
+            11,
+            0,
+            11,
+            null,
+            null
+          ],
+          "replica-2": [
+            11,
+            0,
+            11,
+            null,
+            null
+          ],
+          "replica-3": [
+            11,
+            0,
+            11,
+            null,
+            null
+          ],
+          "replica-4": [
+            11,
+            0,
+            11,
+            null,
+            null
+          ],
+          "validator": [
+            11,
+            0,
+            11,
+            null,
+            null
+          ]
+        }
+      ],
+      "pre_stop_diagnostic": "Unexpected ledger activity at replica-2: height=9, queued=0, node=proposal body not installed, index=None",
+      "round": 7
+    }
+  ]
+}

@@ -68,13 +68,17 @@ def rehearse(verifier, work, genesis, checkpoint, folder):
     checks = ['wrong_checkpoint']
     missing = [folder / 'admission.cbor', successor / (report['checks'][0]['configuration'] + '.cbor')]
     if report['height'] > 16:
-        missing.append(next(segments.glob('*.cbor')))
+        # Different valid signer quorums can produce multiple public segment
+        # objects at the same height. Remove the archive, not an arbitrary file.
+        missing.append(segments)
     for file in missing:
         held = file.with_suffix('.unavailable')
         file.rename(held)
         try:
             run(cmd, False)
-            checks.append('missing_' + (file.parent.name if file.parent != folder else 'genesis_inventory'))
+            kind = 'genesis_inventory' if file.name == 'admission.cbor' else (
+                file.name if held.is_dir() else file.parent.name)
+            checks.append('missing_' + kind)
         finally:
             held.rename(file)
     run(cmd, True)

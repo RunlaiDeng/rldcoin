@@ -40,5 +40,7 @@
       "state_root": "f20c5602cead9234f7c34c0d0d710446a4208f4510b4cd30a18d75a471a1f746",
       "succinct": false
     }
-  ]
+  ],
+  "synchronized_nodes": 5,
+  "validators": 4
 }

@@ -1,0 +1,156 @@
+{
+  "authority": {
+    "configuration": "f1281b5a0c83024dc5893b0df7273f218e0dd11d4f4fe19f6cf723691a30c198",
+    "epoch": 0,
+    "first_sequence": 1,
+    "pool_epoch": 0,
+    "remaining_keys": 65533
+  },
+  "backend": "rld-v5-ml-dsa-65-segmented-replay-1",
+  "checkpoint": "5d6a9f2769e94882443aa9d95ccc8a221ef61b28b2a6e81d18e80076b76a8953",
+  "currency": "82908016a47c8d5945ef2ccb4164ea50d5d08a994308d23befe9f0354f47e107",
+  "domain": "dbacf56545d9f7fce8776c865591fdfefc997245e57d8da7ad7b551819d9c516",
+  "endpoint": "GET /v1/status",
+  "format": "RLD-V5-LOOPBACK-RECOVERY-1",
+  "height": 3,
+  "hosts": 1,
+  "network": "research",
+  "observers": 1,
+  "phases": {
+    "baseline": {
+      "attempted": 1000,
+      "elapsed_s": 1.221,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-3",
+        "replica-4"
+      ],
+      "pre_admission_busy": 9,
+      "verified": 991,
+      "verified_by_node": {
+        "observer": 200,
+        "replica-2": 200,
+        "replica-3": 194,
+        "replica-4": 198,
+        "validator": 199
+      },
+      "verified_latency_ms": {
+        "p50": 14.065,
+        "p95": 22.479,
+        "p99": 29.201
+      },
+      "verified_reads_per_second": 811.87,
+      "workers": 12
+    },
+    "observer_offline": {
+      "attempted": 800,
+      "elapsed_s": 0.958,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-3",
+        "validator"
+      ],
+      "pre_admission_busy": 2,
+      "verified": 798,
+      "verified_by_node": {
+        "replica-2": 200,
+        "replica-3": 198,
+        "replica-4": 200,
+        "validator": 200
+      },
+      "verified_latency_ms": {
+        "p50": 13.91,
+        "p95": 19.525,
+        "p99": 22.29
+      },
+      "verified_reads_per_second": 833.27,
+      "workers": 12
+    },
+    "replica-4_offline": {
+      "attempted": 800,
+      "elapsed_s": 0.985,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-3"
+      ],
+      "pre_admission_busy": 0,
+      "verified": 800,
+      "verified_by_node": {
+        "observer": 200,
+        "replica-2": 200,
+        "replica-3": 200,
+        "validator": 200
+      },
+      "verified_latency_ms": {
+        "p50": 14.336,
+        "p95": 20.218,
+        "p99": 23.086
+      },
+      "verified_reads_per_second": 811.78,
+      "workers": 12
+    },
+    "restored": {
+      "attempted": 1000,
+      "elapsed_s": 1.278,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-3",
+        "replica-4",
+        "validator"
+      ],
+      "pre_admission_busy": 4,
+      "verified": 996,
+      "verified_by_node": {
+        "observer": 200,
+        "replica-2": 200,
+        "replica-3": 199,
+        "replica-4": 199,
+        "validator": 198
+      },
+      "verified_latency_ms": {
+        "p50": 14.616,
+        "p95": 22.511,
+        "p99": 32.51
+      },
+      "verified_reads_per_second": 779.4,
+      "workers": 12
+    }
+  },
+  "process_interruptions": "SIGKILL",
+  "public_replay": {
+    "issued_atomic": "1000000000000000000000000",
+    "mint_records": 1,
+    "outputs": 7,
+    "retired_atomic": "0",
+    "state_root": "d92edf225a90b9b9dcc4631e256063e17d4850d02bf56bded028a27fdf1893fb",
+    "verified_certificates": 5
+  },
+  "qualification": false,
+  "reopened_stores": 5,
+  "restart": {
+    "all_nodes": {
+      "peer_bindings_checked": 12,
+      "resync_s": 2.936,
+      "signed_hellos_verified": 5
+    },
+    "observer": {
+      "peer_bindings_checked": 12,
+      "resync_s": 1.033,
+      "signed_hellos_verified": 5
+    },
+    "replica-4": {
+      "peer_bindings_checked": 12,
+      "resync_s": 1.285,
+      "signed_hellos_verified": 5
+    }
+  },
+  "source_digest": "68eb70d91d1af70ff92144d8418d689ef15d9fe4ab5d414b88f75e688fb73d74",
+  "startup": {
+    "peer_bindings_checked": 12,
+    "resync_s": 2.937,
+    "signed_hellos_verified": 5
+  },
+  "submitted_operations": 0,
+  "unchanged_transport_identities": 5,
+  "validators": 4
+}

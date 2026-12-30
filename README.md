@@ -68,7 +68,8 @@ The tests create disposable zero-allocation domains. They verify admission,
 signed contacts, certificate pins and TLS negotiation at height zero.
 [Local rehearsals](tools/research-vm/README.zh-CN.md) also cover validator
 handoff and full-history verification. See the [epoch boundary test](crates/protocol/tests/epoch_replay.rs)
-and the [recovery trial](tools/soak/RECOVERY.zh-CN.md) for their precise scope.
+and the [recovery trial](tools/soak/RECOVERY.zh-CN.md) for their precise scope. The [rehearsal records](docs/roadmap/evidence/v5-epochs/README.md)
+include per-epoch checkpoints and the limits of the tests.
 
 ## Scope
 

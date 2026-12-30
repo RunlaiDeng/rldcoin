@@ -1,0 +1,156 @@
+{
+  "authority": {
+    "configuration": "6b7d3adca0b7bac349a14be9de632730a2147c3316d6d7d16d2635ebdb2613fb",
+    "epoch": 2,
+    "first_sequence": 21,
+    "pool_epoch": 2,
+    "remaining_keys": 65536
+  },
+  "backend": "rld-v5-ml-dsa-65-segmented-replay-1",
+  "checkpoint": "dd850a008276991eff43b65b6da3ad0d989144be46b24cd1bdc7315c18a3c548",
+  "currency": "82908016a47c8d5945ef2ccb4164ea50d5d08a994308d23befe9f0354f47e107",
+  "domain": "dbacf56545d9f7fce8776c865591fdfefc997245e57d8da7ad7b551819d9c516",
+  "endpoint": "GET /v1/status",
+  "format": "RLD-V5-LOOPBACK-RECOVERY-1",
+  "height": 20,
+  "hosts": 1,
+  "network": "research",
+  "observers": 1,
+  "phases": {
+    "baseline": {
+      "attempted": 2500,
+      "elapsed_s": 3.359,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-3",
+        "replica-4"
+      ],
+      "pre_admission_busy": 107,
+      "verified": 2393,
+      "verified_by_node": {
+        "observer": 500,
+        "replica-2": 459,
+        "replica-3": 487,
+        "replica-4": 488,
+        "validator": 459
+      },
+      "verified_latency_ms": {
+        "p50": 18.371,
+        "p95": 32.784,
+        "p99": 86.637
+      },
+      "verified_reads_per_second": 712.36,
+      "workers": 16
+    },
+    "observer_offline": {
+      "attempted": 2000,
+      "elapsed_s": 2.644,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-3",
+        "validator"
+      ],
+      "pre_admission_busy": 85,
+      "verified": 1915,
+      "verified_by_node": {
+        "replica-2": 477,
+        "replica-3": 468,
+        "replica-4": 477,
+        "validator": 493
+      },
+      "verified_latency_ms": {
+        "p50": 19.111,
+        "p95": 31.667,
+        "p99": 77.12
+      },
+      "verified_reads_per_second": 724.3,
+      "workers": 16
+    },
+    "replica-4_offline": {
+      "attempted": 2000,
+      "elapsed_s": 2.601,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-3",
+        "validator"
+      ],
+      "pre_admission_busy": 51,
+      "verified": 1949,
+      "verified_by_node": {
+        "observer": 500,
+        "replica-2": 486,
+        "replica-3": 469,
+        "validator": 494
+      },
+      "verified_latency_ms": {
+        "p50": 18.926,
+        "p95": 30.746,
+        "p99": 72.847
+      },
+      "verified_reads_per_second": 749.34,
+      "workers": 16
+    },
+    "restored": {
+      "attempted": 2500,
+      "elapsed_s": 3.185,
+      "nodes_reporting_contact_error": [
+        "replica-2",
+        "replica-3",
+        "replica-4"
+      ],
+      "pre_admission_busy": 74,
+      "verified": 2426,
+      "verified_by_node": {
+        "observer": 500,
+        "replica-2": 483,
+        "replica-3": 483,
+        "replica-4": 491,
+        "validator": 469
+      },
+      "verified_latency_ms": {
+        "p50": 18.465,
+        "p95": 31.455,
+        "p99": 72.536
+      },
+      "verified_reads_per_second": 761.62,
+      "workers": 16
+    }
+  },
+  "process_interruptions": "SIGKILL",
+  "public_replay": {
+    "issued_atomic": "1000000000000000000000000",
+    "mint_records": 1,
+    "outputs": 91,
+    "retired_atomic": "0",
+    "state_root": "d876885cd6f6c5442036d0f0f92964eff43bb0f9c0537e025ff2b1ecdcc09388",
+    "verified_certificates": 5
+  },
+  "qualification": false,
+  "reopened_stores": 5,
+  "restart": {
+    "all_nodes": {
+      "peer_bindings_checked": 12,
+      "resync_s": 7.238,
+      "signed_hellos_verified": 5
+    },
+    "observer": {
+      "peer_bindings_checked": 12,
+      "resync_s": 3.139,
+      "signed_hellos_verified": 5
+    },
+    "replica-4": {
+      "peer_bindings_checked": 12,
+      "resync_s": 4.334,
+      "signed_hellos_verified": 5
+    }
+  },
+  "source_digest": "68eb70d91d1af70ff92144d8418d689ef15d9fe4ab5d414b88f75e688fb73d74",
+  "startup": {
+    "peer_bindings_checked": 12,
+    "resync_s": 7.37,
+    "signed_hellos_verified": 5
+  },
+  "submitted_operations": 0,
+  "unchanged_transport_identities": 5,
+  "validators": 4
+}
