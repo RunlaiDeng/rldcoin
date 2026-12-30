@@ -1,0 +1,39 @@
+name: V5 two-domain settlement fixture
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/settlement_trial/**', '.github/workflows/v5-trial.yml']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUST_MIN_STACK: '33554432'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Compile pinned replay tools and check a single public vector
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/domains"
+          python3 -I -B tools/v5/settlement_trial/stage.py --sample-only "$d"
+          (cd "$d" && cargo +1.98.0 build --release --locked -p rld-protocol --example settlement_trial --example verify_pair)
+          mkdir kit
+          cp "$d"/target/release/examples/{settlement_trial,verify_pair} kit/
+          cd kit
+          RLD_PUBLIC_INVENTORY="$d/inventory" ./settlement_trial > sample.json
+          cat sample.json
+          sha256sum * > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: trial-tools
+          path: kit
+          retention-days: 5
