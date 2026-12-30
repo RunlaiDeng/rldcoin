@@ -24,12 +24,12 @@ jobs:
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/domains"
-          python3 -I -B tools/v5/settlement_trial/stage.py --sample-only "$d"
+          python3 -I -B tools/v5/settlement_trial/stage.py "$d"
           (cd "$d" && cargo +1.98.0 build --release --locked -p rld-protocol --example settlement_trial --example verify_pair)
           mkdir kit
           cp "$d"/target/release/examples/{settlement_trial,verify_pair} kit/
           cd kit
-          RLD_PUBLIC_INVENTORY="$d/inventory" ./settlement_trial > sample.json
+          RLD_PUBLIC_INVENTORY="$d/inventory" ./settlement_trial sample > sample.json
           cat sample.json
           sha256sum * > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
