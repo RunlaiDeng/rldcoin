@@ -1,0 +1,42 @@
+name: V5 equivalent order circuits
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/shards/**', '.github/workflows/v5-shards.yml']
+permissions:
+  contents: read
+env:
+  RAYON_NUM_THREADS: '4'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Build separate prover and verifier
+        run: |
+          set -euo pipefail
+          python3 -I -B tools/v5/shards/stage.py "$RUNNER_TEMP/fast"
+          cd "$RUNNER_TEMP/fast"
+          cargo +1.98.0 build --release --locked --workspace
+          cargo +1.98.0 test --release --locked -p rld-inventory --lib -- --test-threads=1
+          mkdir -p "$GITHUB_WORKSPACE/bin"
+          cp target/release/{rld-inventory,rld-shards,rld-check} "$GITHUB_WORKSPACE/bin"
+          cd "$GITHUB_WORKSPACE/bin"
+          sha256sum rld-* > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: leaf-tools
+          path: bin
+          retention-days: 7
+      - name: Reconstruct an independent claim and check fused leaves
+        run: |
+          set -euo pipefail
+          python3 -I -B tools/v5/shards/check.py "$PWD/bin"
