@@ -60,9 +60,11 @@ jobs:
           mkdir -p native
           python3 -I -B tools/v5/native/stage.py "$lab" --settlement
           python3 -I -B tools/v5/transitions/install.py "$lab"
+          python3 -I -B tools/v5/transitions/install_export.py "$lab"
           (cd "$lab" && cargo test --release --locked -p rld-protocol --example controller_audit && cargo build --release --locked -p rld-protocol --example controller_audit)
           cp "$lab/target/release/examples/controller_audit" native/
           a=native/controller_audit
+          python3 -I -B tools/v5/courier/settlement_delivery.py "$a"
           "$a" fixture native/ctrl
           for decision in release cancel; do
             "$a" audit "native/ctrl/$decision.policy" "native/ctrl/$decision.cbor"
@@ -74,7 +76,11 @@ jobs:
           export RLD_V5_FLOW_OUT="$PWD/native/pq.trace"
           (cd "$RUNNER_TEMP/host" && cargo test --release --locked -p rld --bin rld builder::tests::v5_flow_export)
           test -s native/pq.trace
-          (cd native && sha256sum controller_audit ctrl/* pq.trace > SHA256SUMS)
+          export RLD_V5_HISTORY_OUT="$PWD/native/history.trace"
+          (cd "$RUNNER_TEMP/host" && cargo build --release --locked -p rld-protocol --example flow_export && cargo test --release --locked -p rld --bin rld builder::tests::v5_segmented_payments_replay_across_two_boundaries)
+          cp "$RUNNER_TEMP/host/target/release/examples/flow_export" native/
+          test -s native/history.trace
+          (cd native && sha256sum controller_audit ctrl/* *.trace flow_export > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           retention-days: 7
@@ -102,7 +108,8 @@ jobs:
           (cd output && sha256sum -c SHA256SUMS)
           chmod +x output/bin/*
           python3 -I -B tools/v5/transitions/smoke.py output/bin payments --native native/pq.trace
-          (cd payments && sha256sum vk claim proof > SHA256SUMS)
+          python3 -I -B tools/v5/transitions/smoke.py output/bin payments/history --native native/history.trace
+          (cd payments && sha256sum vk claim proof history/* > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           retention-days: 7

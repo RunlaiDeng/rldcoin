@@ -54,8 +54,8 @@ def exercise(folder, data, out):
     prover, verify = [folder / name for name in ("rld-flow", "rld-flow-check")]
     trace, key, claim, seal = [out / name for name in ("trace", "vk", "claim", "proof")]
     n, rest = divmod(len(data)-len(TAG), 564)
-    if rest or n not in (2, 4):
-        raise ValueError("expected a pair of payments or four arithmetic steps")
+    if rest or n not in (2, 4, 16):
+        raise ValueError("expected 2, 4 or 16 arithmetic steps")
     trace.write_bytes(data)
     run([prover, "key", str(n), key], check=True)
     run([prover, "claim", trace, claim], check=True)

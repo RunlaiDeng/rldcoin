@@ -39,3 +39,11 @@ RLD_ORDER_CHECK="$PWD/tools/v5/recursive/target/release/rld-check" \
 ```
 
 [公开样本](../evidence/order-131073)是公钥承诺排序证明，测试路由由固定标签派生，仅用于传输层验证。测试使用 276 字节清单和三个分片帧，按 2、0、0、1 的顺序传输。独立的 `rld-check` 复验成功后才记录本地确认。即使替换载荷后重新制作一致的清单和帧，错误证明仍会被本地验证器拒绝。样本没有携带真实的支付授权。
+
+按[跨域控制器说明](../settle/README.md)构建 `controller_audit` 后，回到仓库根目录，保留同一终端的 `tmp` 变量运行以下测试。
+
+```bash
+python3 -I -B tools/v5/courier/settlement_delivery.py "$tmp/lab/target/release/examples/controller_audit"
+```
+
+测试分别投递带签名的释放和撤销样本。接收端将控制器 ID 用作票据标识，按本地策略调用独立核验程序，再复算观察摘要。更换预期决定、替换或篡改载荷均无法确认。接收端重启后同一票据只能确认一次。测试使用公开密钥种子和模拟检查点，未重放完整源历史，也不产生入账或退款授权。
