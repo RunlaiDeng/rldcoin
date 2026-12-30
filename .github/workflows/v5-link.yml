@@ -1,0 +1,40 @@
+name: V5 linked inventory, slot and payment proofs
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/link/*.py', 'tools/v5/link/*.rs', '.github/workflows/v5-link.yml']
+permissions:
+  contents: read
+env:
+  RAYON_NUM_THREADS: '4'
+  RUST_MIN_STACK: '16777216'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: Build linked circuits and standalone verifiers
+        run: |
+          set -euo pipefail
+          python3 -I -B tools/v5/link/stage.py "$RUNNER_TEMP/joint"
+          python3 -I -B tools/v5/combined/test_combined.py -v
+          cd "$RUNNER_TEMP/joint"
+          cargo +1.98.0 build --release --locked --workspace
+          cargo +1.98.0 test --release --locked -p rld-inventory --lib link:: -- --test-threads=1
+          mkdir -p "$GITHUB_WORKSPACE/bin"
+          cp target/release/{rld-inventory,rld-check,rld-flow,rld-flow-check,rld-shards,rld-combined,rld-combined-check,rld-path,rld-path-check,rld-link,rld-link-check} "$GITHUB_WORKSPACE/bin"
+          cd "$GITHUB_WORKSPACE/bin"
+          sha256sum rld-* > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: link-tools
+          path: bin
+          retention-days: 7
