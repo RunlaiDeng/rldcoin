@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [verify/v5-rld-prover]
-    paths: ['.github/workflows/v5-cross-domain-tests.yml', 'tools/v5/committee/test_destination.py', 'tools/v5/continuity/**', 'tools/v5/settlement_trial/{budget,capsule,delivery}.py', 'tools/v5/batched_paths/*.py']
+    paths: ['.github/workflows/v5-cross-domain-tests.yml', 'tools/v5/committee/test_destination.py', 'tools/v5/continuity/**', 'tools/v5/settlement_trial/budget.py', 'tools/v5/settlement_trial/capsule.py', 'tools/v5/settlement_trial/delivery.py', 'tools/v5/batched_paths/*.py']
 permissions:
   contents: read
 jobs:

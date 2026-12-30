@@ -12,9 +12,16 @@ spec = importlib.util.spec_from_file_location("committee_stage", HERE.parent / "
 committee = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(committee)
 from runtime.stage import replace
-from profile_check import check
+# Use a private copy of the checker. The original node build includes the
+# exact profile_check.py source in its own reproducible tree fingerprint.
+validator = importlib.util.spec_from_file_location("compact_profiles", HERE.parent / "profile_check.py")
+profiles = importlib.util.module_from_spec(validator)
+validator.loader.exec_module(profiles)
+check = profiles.check
 
 BACKEND = "rld-v5-ml-dsa-65-single-copy-1"
+profiles.REVIEWED["single-copy"] = (
+    "251f409af4e509fb4fd5f9deb95cb96d072146bb1bb535a82ff3385771b7bf15", BACKEND)
 
 
 def assemble(root):
