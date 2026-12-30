@@ -10,7 +10,7 @@ import optimized
 from runtime.stage import replace
 
 
-def stage(out, destination_only=False):
+def prepare(out, destination_only=False):
     out = out.resolve()
     optimized.stage.stage(out)
     joint = out / "crates/protocol/examples/joint"
@@ -30,6 +30,11 @@ def stage(out, destination_only=False):
     replace(trial, '    if args == ["inventories"] {',
             '    if args == ["committee"] { return committee_trial(); }\n'
             '    if args == ["inventories"] {')
+    return source_count
+
+
+def stage(out, destination_only=False):
+    source_count = prepare(out, destination_only)
     variants = {name: optimized.install(out, name) for name in ("settlement_trial", "verify_pair")}
     return dict(reference=optimized.stage.check(out, "import")["source_digest"],
                 source_validators=source_count, destination_validators=4,

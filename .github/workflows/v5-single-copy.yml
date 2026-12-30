@@ -1,0 +1,50 @@
+name: V5 single copy committee receipts
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/compact_export/stage.py', 'tools/v5/compact_export/witness.rs', '.github/workflows/v5-single-copy.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      RUST_MIN_STACK: '33554432'
+      RAYON_NUM_THREADS: '4'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: single copy committee receipts
+        run: |
+          set -euo pipefail
+          mkdir kit
+          d="$RUNNER_TEMP/domains"
+          python3 -I -B tools/v5/compact_export/stage.py "$d" >kit/build.json
+          (cd "$d" && cargo +1.98.0 build --release --locked -p rld-protocol --example settlement_trial --example session_settlement_trial --example verify_pair --example session_verify_pair)
+          bin="$d/target/release/examples"
+          export RLD_PUBLIC_INVENTORY="$d/src" RLD_DESTINATION_INVENTORY="$d/dst"
+          "$bin/settlement_trial" committee | tee kit/policy.json
+          "$bin/settlement_trial" sample > kit/sample.json
+          mkdir kit/reference kit/candidate
+          for name in settlement_trial verify_pair; do
+            cp "$bin/$name" "kit/reference/$name"
+            cp "$bin/session_$name" "kit/candidate/$name"
+          done
+          for arm in candidate reference; do
+            if "kit/$arm/settlement_trial" replay 0 "$d/not-valid" > "$d/rejected" 2>&1; then exit 1; fi
+            grep 'insufficient Mint work' "$d/rejected"
+            test ! -e "$d/not-valid"
+          done
+          (cd kit && sha256sum *.json */* > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: full-committee
+          path: kit
+          retention-days: 5
