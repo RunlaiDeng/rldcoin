@@ -1,0 +1,39 @@
+name: V5 recursive ledger checker
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/v5-rld-prover]
+    paths: ['tools/v5/ledger_trace/ledger.rs', 'tools/v5/ledger_trace/rld-*', 'tools/v5/ledger_trace/stage.py', 'tools/v5/ledger_trace/votes.hex', '.github/workflows/v5-ledger.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    env:
+      RUST_MIN_STACK: '33554432'
+      RAYON_NUM_THREADS: '4'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+      - name: recursive ledger checker
+        run: |
+          set -euo pipefail
+          mkdir kit
+          d="$RUNNER_TEMP/ledger"
+          python3 -I -B tools/v5/ledger_trace/stage.py "$d"
+          (cd "$d" && cargo +1.98.0 build --release --locked --workspace --bin rld-ledger --bin rld-ledger-check)
+          cp "$d"/target/release/{rld-ledger,rld-ledger-check} kit/
+          cd kit
+          ./rld-ledger key vk
+          sha256sum rld-* vk | tee SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ledger-kit
+          path: kit
+          retention-days: 5
