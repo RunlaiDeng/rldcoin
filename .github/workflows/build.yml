@@ -65,6 +65,21 @@ jobs:
           python -B tools/autonomy_trial.py --binary target/rld-node --signer target/release/rld
           cargo run --locked --offline --release --example accounts_trial -- 1000000
           cargo run --locked --offline --release --example economy
+      - name: Rehearse V2 on an isolated local chain
+        run: python -B tools/mainnet_trial.py
+      - name: Check mixed signing families at the block byte limit
+        if: runner.os == 'Linux'
+        run: cargo run --locked --offline --release --example slh_capacity
+      - name: Verify a pinned build fixture without publishing it
+        env:
+          FIXTURE_ID: 90d9b646b9784efe46dfcc030aa4e3e0ebfdfbe3113a692e88d1b01c252a55f9
+        shell: bash
+        run: |
+          python -B tools/mainnet_release.py build --start 1900000000 --network "$FIXTURE_ID"
+          python -IB tools/verify_release.py target/mainnet-kit --start 1900000000 --network "$FIXTURE_ID"
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a python -B clients/console_trial.py --kit target/mainnet-kit --network "$FIXTURE_ID"
+          fi
       - run: python -B -m unittest discover -s clients -v
       - name: Start the console, run a full node, stop and replay
         if: runner.os == 'Linux'

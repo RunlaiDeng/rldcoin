@@ -12,8 +12,9 @@ const SIG: usize = Suite::MlDsa65.signature_size();
 const COUNT: usize = 64;
 const HEADER: usize = 8 + 4 * 32 + 4 * 8 + 1;
 const PAYMENT: usize = 1 + 32 + 16 + 16 + 8 + SIG;
-const LIMIT: usize =
-    HEADER + COUNT * (74 + Suite::MlDsa87.signature_size() + Suite::MlDsa87.key_size());
+// The full canonical JSON block is at most 800 KiB. Raw compact bytes
+// (including the larger SLH signatures) must also fit the ECC payload limit.
+pub(crate) const LIMIT: usize = 2 * crate::pow::MAX_BLOCK_BYTES;
 
 fn field<const N: usize>(text: &str) -> Result<[u8; N]> {
     ensure!(
@@ -25,7 +26,7 @@ fn field<const N: usize>(text: &str) -> Result<[u8; N]> {
     Ok(bytes)
 }
 
-pub(super) fn encode(block: &Block) -> Result<Vec<u8>> {
+pub(crate) fn encode(block: &Block) -> Result<Vec<u8>> {
     let count = block.transactions.len();
     ensure!(count <= COUNT, "too many compact payments");
     let mut out = Vec::with_capacity(HEADER + count * PAYMENT + KEY * usize::from(count != 0));
@@ -60,6 +61,7 @@ pub(super) fn encode(block: &Block) -> Result<Vec<u8>> {
                 out.push(match suite {
                     Suite::MlDsa65 => 1,
                     Suite::MlDsa87 => 2,
+                    Suite::SlhDsaSha2_192s => 3,
                 });
             }
             let key = append_hex(&mut out, raw, suite.key_size())?;
@@ -71,6 +73,7 @@ pub(super) fn encode(block: &Block) -> Result<Vec<u8>> {
         out.extend_from_slice(&tx.nonce.to_be_bytes());
         append_hex(&mut out, &tx.signature, suite.signature_size())?;
     }
+    ensure!(out.len() <= LIMIT, "oversized compact block");
     Ok(out)
 }
 
@@ -99,7 +102,7 @@ fn take<'a, const N: usize>(input: &mut &'a [u8]) -> Result<&'a [u8; N]> {
     Ok(value)
 }
 
-pub(super) fn decode(mut bytes: &[u8]) -> Result<Block> {
+pub(crate) fn decode(mut bytes: &[u8]) -> Result<Block> {
     ensure!(
         (HEADER..=LIMIT).contains(&bytes.len()),
         "compact block length"
@@ -132,6 +135,10 @@ pub(super) fn decode(mut bytes: &[u8]) -> Result<Block> {
                     2 => {
                         saw_new = true;
                         Suite::MlDsa87
+                    }
+                    3 => {
+                        saw_new = true;
+                        Suite::SlhDsaSha2_192s
                     }
                     _ => anyhow::bail!("unknown compact suite"),
                 }

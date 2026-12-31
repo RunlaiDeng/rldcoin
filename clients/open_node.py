@@ -1,4 +1,4 @@
-"""Optional local console for the Rldcoin research and public test networks. Python 3.10+ with Tk."""
+"""Local Rldcoin console. Mainnet needs a separately pinned kit and an explicit network ID. Python 3.10+ with Tk."""
 import argparse
 import ipaddress
 import json
@@ -70,18 +70,43 @@ def endpoint(text, *, seed=False, local=False):
     return f"{host}:{int(port)}"
 
 
-def node_args(exe, data, listen, seeds, recipient=None, *, testnet=False, seed_files=(), prune=False):
+def network_flags(testnet=False, mainnet=False):
+    if mainnet and testnet:
+        raise ValueError("主网和测试网不能同时选择。")
+    return ["--mainnet"] if mainnet else ["--testnet"] if testnet else []
+
+
+def mainnet_profile(exe, network):
+    """Bind an explicit network ID to the local kit before opening any ledger."""
+    if not isinstance(network, str) or not re.fullmatch("[0-9a-f]{64}", network):
+        raise ValueError("网络 ID 应为 64 位小写十六进制字符。")
+    try:
+        expected = json.loads(exe.with_name("mainnet.json").read_bytes())
+        actual = run_json([str(exe), "--mainnet", "network"])
+        if (actual.get("network") == network and actual.get("domain") == "open-mainnet-2"
+                and actual.get("monetary") is True and actual.get("plan_only") is False
+                and type(actual.get("start")) is int and actual["start"] > 0 and actual == expected):
+            return actual
+    except (OSError, ValueError):
+        pass
+    raise ValueError("请核对主网发布包、创世参数文件和独立取得的网络 ID。")
+
+
+def node_args(exe, data, listen, seeds, recipient=None, *, testnet=False, mainnet=False, seed_files=(), prune=False):
     if not data.strip():
         raise ValueError("请选择专用节点目录。")
-    cmd = [str(exe), *(["--testnet"] if testnet else []), "node", "--data", str(Path(data).expanduser().resolve()),
+    cmd = [str(exe), *network_flags(testnet, mainnet), "node", "--data", str(Path(data).expanduser().resolve()),
            "--listen", endpoint(listen.strip())]
-    for peer in dict.fromkeys(re.findall(r"[^,，\s]+", seeds)):
+    peers = dict.fromkeys(re.findall(r"[^,，\s]+", seeds))
+    for peer in peers:
         cmd += ["--seed", endpoint(peer, seed=True)]
     for path in seed_files:
         cmd += ["--seed-file", str(Path(path).expanduser().resolve())]
     if prune:
         cmd += ["--prune-keep", str(KEEP)]
     if recipient is not None:
+        if mainnet and not peers and not seed_files and not (Path(data).expanduser() / "peers.json").is_file():
+            raise ValueError("主网首次联网挖矿需要至少一个可达的同网引导节点。")
         cmd += ["--mine-to", address(recipient)]
     return cmd
 
@@ -108,10 +133,11 @@ def run_json(argv, *, password=None, timeout=30):
     raise ValueError("暂时无法读取节点。请核对目录和端口，或稍后重试。")
 
 
-def wallet_address(exe, path, password, create):
+def wallet_address(exe, path, password, create, *, mainnet=False, testnet=False):
     if create and Path(path).exists():
         raise ValueError("钱包文件已存在，请选择新文件名。")
-    argv = [str(exe), "wallet" if create else "address", "--wallet", str(path), "--password-stdin"]
+    argv = [str(exe), *network_flags(testnet, mainnet), "wallet" if create else "address",
+            "--wallet", str(path), "--password-stdin"]
     return address(run_json(argv, password=password).get("address"))
 
 
@@ -141,6 +167,13 @@ class Console:
         self.busy = self.wallet_busy = self.closing = self.stopping = False
         self.results = queue.SimpleQueue()
         self.testnet = tk.BooleanVar(value=getattr(args, "testnet", False))
+        self.mainnet = getattr(args, "mainnet", False)
+        network_flags(self.testnet.get(), self.mainnet)
+        default_data = TESTNET_DATA if self.testnet.get() else DEFAULT_DATA
+        if self.mainnet:
+            profile = mainnet_profile(self.exe, args.network)
+            self.pinned_id = profile["network"]
+            default_data = DEFAULT_DATA.parent / f"{profile['domain']}-{profile['start']}"
         self.prune = tk.BooleanVar(value=False)
         self.seed_files = list(getattr(args, "seed_file", []))
         self.banner = tk.StringVar()
@@ -161,7 +194,7 @@ class Console:
         body = ttk.Frame(root, padding=(24, 16))
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
-        self.data = tk.StringVar(value=str(args.data or (TESTNET_DATA if self.testnet.get() else DEFAULT_DATA)))
+        self.data = tk.StringVar(value=str(args.data or default_data))
         self.listen = tk.StringVar(value="0.0.0.0:9736" if self.testnet.get() else "127.0.0.1:9736")
         self.set_banner()
         self.seeds = tk.StringVar(value=", ".join(args.seed))
@@ -208,6 +241,8 @@ class Console:
             ("公开测试网", self.testnet, self.switch_network),
             ("节省空间，仅保留最近 86,400 个高度的区块正文", self.prune, self.confirm_prune),
         ]:
+            if self.mainnet and var is self.testnet:
+                continue
             toggle = ttk.Checkbutton(modes, text=text, variable=var, command=command)
             toggle.pack(side="left", padx=(0, 18))
             self.locked.append(toggle)
@@ -236,7 +271,15 @@ class Console:
         root.after(100, self.drain)
         root.after(5000, self.periodic)
 
+    def expected_network(self):
+        if self.mainnet:
+            return self.pinned_id
+        return TESTNET if self.testnet.get() else RESEARCH
+
     def set_banner(self):
+        if self.mainnet:
+            self.banner.set(f"主网   ·   {self.pinned_id[:12]}…   ·   测试余额不转入")
+            return
         name = "公开测试网" if self.testnet.get() else "研究网"
         self.banner.set(f"{name}   ·   无真实币值")
 
@@ -354,7 +397,9 @@ class Console:
                 self.note.set("公开收款地址已填入。请备份加密钱包，并另外保管密码。")
             else:
                 self.note.set(result)
-        self.task(lambda: (wallet_address(self.exe, path, password, create),), done)
+        testnet = self.testnet.get()
+        self.task(lambda: (wallet_address(self.exe, path, password, create,
+                                         mainnet=self.mainnet, testnet=testnet),), done)
 
     def start(self):
         if self.child is not None:
@@ -365,7 +410,8 @@ class Console:
                 address(recipient)
             cmd = node_args(self.exe, self.data.get(), self.listen.get(), self.seeds.get(),
                             recipient if self.mining.get() else None,
-                            testnet=self.testnet.get(), seed_files=self.seed_files, prune=self.prune.get())
+                            testnet=self.testnet.get(), mainnet=self.mainnet,
+                            seed_files=self.seed_files, prune=self.prune.get())
             child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, creationflags=FLAGS)
         except (ValueError, OSError) as error:
@@ -403,12 +449,13 @@ class Console:
         try:
             self.network = address(row.get("network"))
             self.peer = endpoint(row.get("listen", ""), local=True)
-            if row.get("monetary") is not False or self.network != (TESTNET if self.testnet.get() else RESEARCH):
+            if row.get("monetary") is not self.mainnet or self.network != self.expected_network():
                 raise ValueError("所选网络不匹配")
         except (ValueError, AttributeError):
             self.stop()
             return
-        self.state.set("等待同步" if row.get("waiting") else "挖矿中" if row.get("mining") else "仅验证")
+        waiting = "等待创世或同步" if self.mainnet else "等待同步"
+        self.state.set(waiting if row.get("waiting") else "挖矿中" if row.get("mining") else "仅验证")
         self.note.set(f"本地节点 {self.peer}   ·   网络 {self.network[:12]}…")
         self.controls()
         self.refresh()
@@ -452,7 +499,7 @@ class Console:
         data = self.data.get().strip()
         account = self.recipient.get().strip()
         testnet = self.testnet.get()
-        cmd = [str(self.exe), *(["--testnet"] if testnet else [])]
+        cmd = [str(self.exe), *network_flags(testnet, self.mainnet)]
         try:
             if account:
                 address(account)
@@ -482,7 +529,7 @@ class Console:
                 self.note.set(report)
                 return
             try:
-                if report["network"] != (TESTNET if testnet else RESEARCH):
+                if report["network"] != self.expected_network():
                     raise ValueError
                 if child and (report["network"] != self.network or report.get("address") != (account or None)):
                     raise ValueError
@@ -506,10 +553,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rld", type=Path, default=binary())
     parser.add_argument("--data", type=Path)
-    parser.add_argument("--testnet", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--testnet", action="store_true")
+    group.add_argument("--mainnet", action="store_true", help="requires a separately verified mainnet kit")
+    parser.add_argument("--network", help="independently published mainnet ID")
     parser.add_argument("--seed-file", type=Path, action="append", default=[])
     parser.add_argument("--seed", action="append", default=[])
     args = parser.parse_args()
+    if args.mainnet != (args.network is not None):
+        parser.error("specify --mainnet and --network ID together")
     import tkinter as tk
     from tkinter import messagebox
     root = tk.Tk()
@@ -517,7 +569,11 @@ def main():
         messagebox.showerror("未找到本地程序", "请先运行 cargo build --release，或用 --rld 指定本地程序。")
         root.destroy()
         return
-    Console(root, args)
+    try:
+        Console(root, args)
+    except ValueError as error:
+        root.destroy()
+        parser.error(str(error))
     root.mainloop()
 
 

@@ -94,12 +94,12 @@ fn main() -> Result<()> {
         accounts = candidate;
     }
     let copy = start.elapsed().as_millis();
+    let after_copy = rss_kib();
     println!(
         "accounts={n} build_ms={build} initial_rss_kib={resident} verify_median_us={} snapshot_ms={copy} final_rss_kib={} state_root={}",
-        elapsed[2],
-        rss_kib(),
-        block.state_root
+        elapsed[2], after_copy, block.state_root
     );
+    roots(&accounts, n)?;
     #[cfg(feature = "wallet")]
     full_block(&mut accounts, n)?;
     Ok(())
@@ -154,6 +154,46 @@ fn full_block(accounts: &mut Accounts, n: u64) -> Result<()> {
     }
     println!(
         "testnet_synthetic_accounts={n} signed={count} full_block_verify_us={duration} fees_atoms={count}"
+    );
+    Ok(())
+}
+
+// Measure just the commitment, with the same one million balances, excluding
+// key generation, I/O, proof search and signature validation from both paths.
+fn roots(state: &Accounts, n: u64) -> Result<()> {
+    let issued = u128::from(n) * ATOMS;
+    let net = Network::candidate(1)?;
+    let init = Instant::now();
+    let original = net.state_root(state, issued)?;
+    let cold = init.elapsed().as_micros();
+    let mut elapsed = [0; 17];
+    let mut candidate = state.clone();
+    for (batch, sample) in elapsed.iter_mut().enumerate() {
+        let mut fork = candidate.clone();
+        for i in 0..64 {
+            fork.get_mut(&address((batch as u64 * 64 + i) % n))
+                .context("absent account")?
+                .nonce += 1;
+        }
+        let start = Instant::now();
+        let digest = net.state_root(&fork, issued)?;
+        *sample = start.elapsed().as_micros();
+        ensure!(digest != original, "stale root");
+        candidate = fork;
+    }
+    elapsed.sort_unstable();
+    let fresh: Accounts = candidate.iter().map(|(k, a)| (k.clone(), *a)).collect();
+    let start = Instant::now();
+    let rebuilt = net.state_root(&fresh, issued)?;
+    let rebuild = start.elapsed().as_micros();
+    ensure!(
+        rebuilt == net.state_root(&candidate, issued)?
+            && original == net.state_root(state, issued)?,
+        "incremental mismatch"
+    );
+    println!(
+        "v2_accounts={n} cold_root_us={cold} edited_per_snapshot=64 incremental_median_us={} rebuilt_root_us={rebuild} state_root={rebuilt}",
+        elapsed[8]
     );
     Ok(())
 }

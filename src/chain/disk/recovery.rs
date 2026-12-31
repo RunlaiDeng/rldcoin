@@ -67,11 +67,13 @@ impl Chain {
         let mut cursor: Option<(u64, String)> = None;
         loop {
             let mut changes = Vec::new();
+            let mut forks = Vec::new();
             let mut scanned = 0usize;
             let mut count = 0usize;
             {
                 let tx = self.disk.db.begin_read()?;
                 let rows = tx.open_table(BODIES)?;
+                let entries = tx.open_table(ENTRIES)?;
                 let start = cursor
                     .as_ref()
                     .map_or(Unbounded, |(h, id)| Excluded((*h, id.as_str())));
@@ -88,7 +90,18 @@ impl Chain {
                         );
                         changes.push((height, id.to_owned(), fresh));
                     }
-                    scanned += value.value().len();
+                    let old = entries.get(id)?.context("missing fork record")?;
+                    if old.value().first() == Some(&b'{') {
+                        let entry = record::unpack(id, old.value())?;
+                        let packed = record::pack(&entry)?;
+                        ensure!(
+                            record::unpack(id, &packed)? == entry,
+                            "lossy fork conversion"
+                        );
+                        forks.push((id.to_owned(), packed));
+                        stats.packed_forks += 1;
+                    }
+                    scanned += value.value().len() + old.value().len();
                     count += 1;
                     cursor = Some((height, id.to_owned()));
                     if count >= 256 || scanned >= 4 * 1024 * 1024 {
@@ -99,11 +112,18 @@ impl Chain {
             if count == 0 {
                 break;
             }
-            if changes.is_empty() {
+            if changes.is_empty() && forks.is_empty() {
                 continue;
             }
             let tx = self.disk.db.begin_write()?;
             {
+                let mut entries = tx.open_table(ENTRIES)?;
+                for (id, bytes) in forks {
+                    ensure!(
+                        entries.insert(id.as_str(), bytes.as_slice())?.is_some(),
+                        "fork record disappeared"
+                    );
+                }
                 let mut rows = tx.open_table(BODIES)?;
                 // Overwriting small rows leaves the old, nearly empty B-tree
                 // pages allocated. Rebuild this batch inside ONE transaction
@@ -126,7 +146,7 @@ impl Chain {
             }
             tx.commit()?;
         }
-        if stats.legacy != 0 || stats.corrected != 0 {
+        if stats.legacy != 0 || stats.corrected != 0 || stats.packed_forks != 0 {
             self.disk.compact()?;
             self.audit(now)?;
         }

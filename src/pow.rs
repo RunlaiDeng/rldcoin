@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 pub const MAX_TX: usize = 32;
 pub const MAX_BLOCK_BYTES: usize = 400 * 1024;
 pub const WINDOW: u64 = 32;
+pub const SLOW_SECONDS: u64 = 60;
+const FAST_WINDOW: u64 = 8;
 pub const INTERVAL: u64 = 10;
 pub const FUTURE_SECONDS: u64 = 30;
 const START: u64 = 1_798_588_800;
@@ -62,10 +64,10 @@ pub struct Tip {
     pub issued: u128,
     pub next_difficulty: u64,
     pub state_root: String,
-    window_start: u64,
+    pub(crate) window_start: u64,
 }
 
-pub(crate) use crate::mint::state_root;
+use crate::mint::state_root;
 
 impl Block {
     // Count the canonical V1 JSON representation without allocating a
@@ -144,6 +146,7 @@ impl Network {
     pub fn permits(&self, suite: crate::Suite, height: u64) -> bool {
         match suite {
             crate::Suite::MlDsa65 => true,
+            crate::Suite::SlhDsaSha2_192s => self.is_v2() && height >= Self::ROTATION_HEIGHT,
             crate::Suite::MlDsa87 => self.is_rotation() && height >= Self::ROTATION_HEIGHT,
         }
     }
@@ -168,7 +171,7 @@ impl Network {
     /// Exercise a scheduled start without assigning a launch date or ever
     /// allowing rehearsal history to become a monetary chain.
     pub fn candidate(start: u64) -> Result<Self> {
-        Self::scheduled("mainnet-rehearsal-1", start)
+        Self::scheduled("mainnet-rehearsal-2", start)
     }
 
     fn scheduled(domain: &str, start: u64) -> Result<Self> {
@@ -183,7 +186,7 @@ impl Network {
     /// Compute the canonical production genesis for review. Creating a plan
     /// never activates a network. Work and validation require a matching build.
     pub fn mainnet_plan(start: u64) -> Result<Self> {
-        Self::scheduled("open-mainnet-1", start)
+        Self::scheduled("open-mainnet-2", start)
     }
 
     /// These public constants identify a release, not a signing key or a
@@ -219,7 +222,7 @@ impl Network {
     }
 
     pub fn is_mainnet(&self) -> bool {
-        !self.dev && self.domain == "open-mainnet-1"
+        !self.dev && self.domain == "open-mainnet-2"
     }
 
     pub fn is_testnet(&self) -> bool {
@@ -227,7 +230,25 @@ impl Network {
     }
 
     pub fn is_candidate(&self) -> bool {
-        !self.dev && self.domain == "mainnet-rehearsal-1"
+        !self.dev && self.domain == "mainnet-rehearsal-2"
+    }
+
+    pub fn is_v2(&self) -> bool {
+        self.is_candidate() || self.is_mainnet()
+    }
+
+    pub fn window(&self) -> u64 {
+        if self.is_v2() { FAST_WINDOW } else { WINDOW }
+    }
+
+    /// Compute only from local, verified balances. Caches contain no network
+    /// or issuance data and can always be dropped and reconstructed.
+    pub fn state_root(&self, accounts: &Accounts, issued: u128) -> Result<String> {
+        if self.is_v2() {
+            accounts.merkle_root(&self.id(), issued)
+        } else {
+            state_root(&self.id(), accounts, issued)
+        }
     }
 
     pub fn directory(&self) -> String {
@@ -271,7 +292,7 @@ impl Network {
         if self.dev { (64, 1) } else { (65_536, 3) }
     }
     fn initial_difficulty(&self) -> u64 {
-        if self.dev { 4 } else { 64 }
+        if self.dev || self.is_v2() { 4 } else { 64 }
     }
 
     // The existing research chain and development fixtures keep their original
@@ -296,6 +317,10 @@ impl Network {
     pub fn id(&self) -> String {
         let mut hash = Sha256::new();
         hash.update(RULES);
+        if self.is_v2() {
+            hash.update(b"/V2/MERKLE16/W8-SLOW60/SLH-DSA-SHA2-192s-TAG03");
+            hash.update(Self::ROTATION_HEIGHT.to_be_bytes());
+        }
         if self.is_rotation() {
             hash.update(b"/ADD-MLDSA87-TAG02");
             hash.update(Self::ROTATION_HEIGHT.to_be_bytes());
@@ -307,7 +332,7 @@ impl Network {
         hash.update(self.costs().1.to_be_bytes());
         for n in [
             INTERVAL,
-            WINDOW,
+            self.window(),
             FUTURE_SECONDS,
             self.initial_difficulty(),
             MAX_DIFFICULTY,
@@ -323,7 +348,7 @@ impl Network {
 
     pub fn genesis(&self) -> Tip {
         let id = self.id();
-        let root = state_root(&id, &Accounts::new(), 0).expect("empty state");
+        let root = self.state_root(&Accounts::new(), 0).expect("empty state");
         Tip {
             id,
             height: 0,
@@ -356,7 +381,7 @@ impl Network {
         block: &Block,
     ) -> Result<mint::Transition> {
         mint::transition(
-            self.start,
+            self,
             block.timestamp,
             parent.issued,
             accounts,
@@ -364,6 +389,45 @@ impl Network {
             &block.miner,
             &block.transactions,
         )
+    }
+
+    // V2 uses elapsed header time to allow progress even if nearly all miners
+    // disappear. Never credit the undiscounted difficulty. A future header
+    // still has to pass the independent local time admission check.
+    fn required_work(&self, parent: &Tip, timestamp: u64) -> u64 {
+        if !self.is_v2() {
+            return parent.next_difficulty;
+        }
+        let periods = timestamp.saturating_sub(parent.timestamp) / SLOW_SECONDS;
+        (parent.next_difficulty >> periods.min(48)).max(1)
+    }
+
+    fn next_target(&self, parent: &Tip, block: &Block) -> (u64, u64) {
+        if self.is_v2() {
+            if block.height.is_multiple_of(FAST_WINDOW) {
+                // Include the gap crossing each window boundary. Never halve
+                // twice for a delayed last block.
+                let span = block.timestamp.saturating_sub(parent.window_start);
+                let next = if block.difficulty < parent.next_difficulty {
+                    block.difficulty
+                } else {
+                    adjust(block.difficulty, span, FAST_WINDOW * INTERVAL)
+                };
+                return (block.timestamp, next);
+            }
+            return (parent.window_start, block.difficulty);
+        }
+        let window_start = if (block.height - 1).is_multiple_of(WINDOW) {
+            block.timestamp
+        } else {
+            parent.window_start
+        };
+        let next = if block.height.is_multiple_of(WINDOW) {
+            retarget(block.difficulty, block.timestamp - window_start)
+        } else {
+            block.difficulty
+        };
+        (window_start, next)
     }
 
     fn shape(&self, parent: &Tip, block: &Block) -> Result<()> {
@@ -377,7 +441,7 @@ impl Network {
         );
         ensure!(block.timestamp >= parent.timestamp, "time regression");
         ensure!(
-            block.difficulty == parent.next_difficulty,
+            block.difficulty == self.required_work(parent, block.timestamp),
             "unexpected difficulty"
         );
         ensure!(
@@ -424,16 +488,7 @@ impl Network {
             .total_work
             .checked_add(u128::from(block.difficulty))
             .context("work overflow")?;
-        let window_start = if (block.height - 1).is_multiple_of(WINDOW) {
-            block.timestamp
-        } else {
-            parent.window_start
-        };
-        let next_difficulty = if block.height.is_multiple_of(WINDOW) {
-            retarget(block.difficulty, block.timestamp - window_start)
-        } else {
-            block.difficulty
-        };
+        let (window_start, next_difficulty) = self.next_target(parent, block);
         *accounts = next.accounts;
         Ok(Tip {
             id: hex::encode(digest),
@@ -474,7 +529,7 @@ impl Network {
             parent: parent.id.clone(),
             height: parent.height.checked_add(1).context("height exhausted")?,
             timestamp,
-            difficulty: parent.next_difficulty,
+            difficulty: self.required_work(parent, timestamp),
             miner: miner.into(),
             transactions,
             state_root: parent.state_root.clone(),
@@ -506,7 +561,10 @@ fn meets(argon: &Argon2<'_>, id: &[u8], difficulty: u64) -> Result<bool> {
 }
 
 fn retarget(current: u64, elapsed: u64) -> u64 {
-    let ideal = (WINDOW - 1) * INTERVAL;
+    adjust(current, elapsed, (WINDOW - 1) * INTERVAL)
+}
+
+fn adjust(current: u64, elapsed: u64, ideal: u64) -> u64 {
     if elapsed < ideal * 3 / 4 {
         (current * 2).min(MAX_DIFFICULTY)
     } else if elapsed > ideal * 3 / 2 {

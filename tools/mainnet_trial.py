@@ -1,0 +1,174 @@
+"""Exercise V2 end to end on disposable loopback peers. No monetary ledger."""
+import argparse
+from collections import defaultdict
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+from network_trial import ATOMS, Trial, check
+from verify_release import CANDIDATE, MAINNET, profile
+
+
+def be(n, size=8):
+    return n.to_bytes(size, 'big')
+
+
+def recompute(network, accounts, issued):
+    # Independent full scan. The node uses incremental commitments.
+    buckets = defaultdict(bytearray)
+    for key, (balance, nonce) in sorted(accounts.items()):
+        buckets[key[:4]] += key.encode() + be(balance, 16) + be(nonce)
+    groups = defaultdict(bytearray)
+    for key, rows in buckets.items():
+        groups[key[:2]] += key[2:].encode() + sha256(b'RLD-V2-BUCKET' + rows).digest()
+    branches = b''.join(key.encode() + sha256(b'RLD-V2-BRANCH\x01' + rows).digest()
+                        for key, rows in groups.items())
+    root = sha256(b'RLD-V2-BRANCH\x00' + branches).digest() if accounts else bytes(32)
+    return sha256(b'RLD-OPEN-STATE-2' + be(len(network)) + network.encode()
+                  + be(issued, 16) + be(len(accounts)) + root).hexdigest()
+
+
+def compare_history(path, net, tip):
+    header, *blocks = map(json.loads, path.read_bytes().splitlines())
+    check(header["tip"] == tip["tip"] and len(blocks) == tip["height"], "export mismatch")
+    accounts = defaultdict(lambda: [0, 0])
+    work = issued = count = 0
+    start = window = previous = net["start"]
+    base = net["initial_difficulty"]
+    for h, block in enumerate(blocks, 1):
+        stamp = block["timestamp"]
+        d = max(1, base >> min((stamp - previous) // 60, 48))
+        check(block["difficulty"] == d, "incorrect delayed work")
+        work += d
+        new_base = d
+        if h % 8 == 0:
+            if d == base:
+                if stamp - window < 60:
+                    new_base = min(2**48, d * 2)
+                elif stamp - window > 120:
+                    new_base = max(1, d // 2)
+            window = stamp
+        base, previous = new_base, stamp
+        fees = 0
+        for tx in block["transactions"]:
+            sender, recipient = tx["sender"], tx["recipient"]
+            amount, fee = int(tx["amount"]), int(tx["fee"])
+            check(accounts[sender][1] + 1 == tx["nonce"], "repeated payment")
+            accounts[sender][0] -= amount + fee
+            check(accounts[sender][0] >= 0, "negative balance")
+            accounts[sender][1] += 1
+            accounts[recipient][0] += amount
+            fees += fee
+            count += 1
+        reward = ATOMS if issued < min(stamp - start + 1, 4_096_000_000) * ATOMS else 0
+        issued += reward
+        if reward + fees:
+            accounts[block["miner"]][0] += reward + fees
+        check(sum(a[0] for a in accounts.values()) == issued, "supply mismatch")
+        check(block["state_root"] == recompute(net["network"], accounts, issued),
+              f"independent root mismatch at {h}")
+    check((int(tip["total_work"]), int(tip["issued"]), tip["next_difficulty"], count)
+          == (work, issued, base, 4), "replay mismatch")
+    return count
+
+
+def exercise(t):
+    # Enough elapsed slots for a short fork, even on a very fast machine.
+    start = int(time.time()) - 16
+    plan = t.run("mainnet-plan", "--start", str(start))
+    check(plan == profile(MAINNET, start, 64, plan=True), "independent production plan mismatch")
+    t.cmd += ["--mainnet-candidate", str(start)]
+    net = t.run("network")
+    check(net == profile(CANDIDATE, start, 64) and net["network"] != plan["network"]
+          and not net["monetary"], "unexpected rehearsal domain")
+    alice = t.run("wallet", "--wallet", "a.key", "--password-stdin", password=True)["address"]
+    bob = t.run("wallet", "--wallet", "b.key", "--suite", "slh-dsa-sha2-192s",
+                "--password-stdin", password=True)["address"]
+    miner = "a1" * 32
+
+    def pay(src, dest, amount, nonce, filename):
+        t.run("sign", "--wallet", src, "--password-stdin", "--to", dest, "--amount",
+              str(amount), "--fee", "17", "--nonce", str(nonce), "--out", filename, password=True)
+        t.run("submit", "--peer", t.contacts["a"], "--input", filename)
+
+    def mine(count, height):
+        t.wait("payment relay", lambda: t.status("b")["pending"] == count, timeout=90)
+        t.stop("b")
+        t.start("b", "--seed", t.contacts["a"], "--mine-to", miner, "--blocks", "1")
+        t.wait("connected work", lambda: t.status("a")["height"] == height and
+               t.status("a")["tip"] == t.status("b")["tip"], timeout=180)
+
+    t.start("a")
+    t.start("b", "--seed", t.contacts["a"], "--mine-to", alice, "--blocks", "1")
+    t.wait("genesis sync", lambda: t.status("a", alice)["balance"] == str(ATOMS), timeout=180)
+    pay("a.key", bob, ATOMS // 2, 1, "move.json")
+    mine(1, 2)
+    pay("b.key", alice, ATOMS // 4, 1, "spend.json")
+    pay("a.key", bob, 101, 2, "coexist.json")
+    mine(2, 3)
+    check(int(t.status("a", bob)["balance"]) == ATOMS // 4 - 17 + 101, "migration")
+    # Save the common prefix. D receives no contact cache or pending transfers.
+    t.stop("b")
+    base = t.run("export", "--data", "b", "--out", "prefix.jsonl")
+    t.run("import", "--input", "prefix.jsonl", "--expected-tip", base["tip"], "--data", "d")
+    t.start("b", "--seed", t.contacts["a"])
+    pay("a.key", bob, 51, 3, "requeued.json")
+    mine(1, 4)
+    displaced = t.status("a")
+    stronger = t.run("mine", "--data", "d", "--blocks", "4", "--to", "de" * 32)
+    check(int(stronger["total_work"]) > int(displaced["total_work"]), "expected heavier branch")
+    t.start("d", "--seed", t.contacts["a"])
+    t.wait("rollback and return to pool", lambda: all(t.status(n)["tip"] == stronger["tip"]
+           and t.status(n)["pending"] == 1 for n in "ab"), timeout=120)
+    check(t.status("a", alice)["nonce"] == 2, "displaced nonce survived")
+    t.stop("d")
+    mine(1, 8)
+    check(t.status("a", alice)["nonce"] == 3 and t.status("b")["pending"] == 0, "reconfirmation")
+    # Retire the first peer, bootstrap an empty node from one survivor.
+    t.stop("a")
+    t.start("c", "--seed", t.contacts["b"])
+    t.wait("cold sync", lambda: t.status("c")["height"] == 8, timeout=120)
+    t.stop("b")
+    t.start("b", "--seed", t.contacts["c"], "--mine-to", miner, "--blocks", "1")
+    t.wait("independent extension", lambda: t.status("c")["height"] == 9, timeout=180)
+    end = t.status("c", bob)
+    check(int(end["balance"]) == ATOMS // 4 - 17 + 152 and end["nonce"] == 1, "final balance")
+    for name in ("b", "c"):
+        t.stop(name)
+    t.run("backup", "--data", "b", "--out", "history.backup")
+    db = t.run("recover", "--source", "b", "--use-stored-tip", "--data", "single")
+    backup = t.run("recover", "--source", "history.backup", "--expected-tip", end["tip"],
+                   "--data", "restored")
+    cold = t.run("audit", "--data", "c")
+    t.run("export", "--data", "single", "--out", "ledger.jsonl")
+    replay = t.run("verify-branch", "--expected-tip", end["tip"], "--input", "ledger.jsonl")
+    for report in (db, backup, cold, replay):
+        for key in ("tip", "state_root", "issued", "total_work", "network", "height"):
+            check(report[key] == end[key], f"restored {key}")
+    paid = compare_history(t.root / "ledger.jsonl", net, end)
+    reject = subprocess.run([t.cmd[0], "--testnet", "verify-branch", "--input", "ledger.jsonl",
+                             "--expected-tip", end["tip"]], cwd=t.root, capture_output=True, timeout=30)
+    check(reject.returncode != 0 and b"archive network mismatch" in reject.stderr, "cross-domain import")
+    return dict(scope="loopback", monetary=False, domain=net["domain"], height=end["height"],
+                peers=4, tip=end["tip"], issued=end["issued"], transfers=paid,
+                slh_spend=True, fork_reconfirmed_once=True, bootstrap_retired=True,
+                roots_recomputed=end["height"], single_archive=True, backup=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default="target/release/rld" + (".exe" if os.name == "nt" else ""))
+    parser.add_argument("--signer", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as folder:
+        trial = Trial(args.binary.resolve(), Path(folder), True,
+                      args.signer.resolve() if args.signer else None)
+        try:
+            print(json.dumps(exercise(trial), indent=2))
+        finally:
+            for label in list(trial.nodes):
+                trial.stop(label)

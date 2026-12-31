@@ -319,3 +319,72 @@ fn new_best_tip_before_pruning_watermark_restarts_and_advances() -> Result<()> {
     assert!(x.insert(mine(&x, &"3".repeat(64), vec![], START + 81), NOW)?);
     Ok(())
 }
+
+#[cfg(feature = "node")]
+#[test]
+fn direct_catchup_batch_checks_every_block_before_committing() -> Result<()> {
+    let (a, b) = (Directory::new(), Directory::new());
+    let n = network();
+    let (mut source, mut restored) = (a.open(&n), b.open(&n));
+    for i in 1..=8 {
+        let block = mine(&source, &format!("{i:064x}"), vec![], START + i * 10);
+        source.insert(block, NOW)?;
+    }
+    let page = source.after(&restored.locator(), 8);
+    let mut bad = page.clone();
+    bad[7].state_root = "1".repeat(64);
+    assert!(restored.accept_batch(&bad, NOW).is_err());
+    assert_eq!(*restored.tip(), n.genesis());
+    assert!(!restored.contains(&page[0].id()));
+    drop(restored);
+    let mut restored = b.open(&n);
+    restored.accept_batch(&page, NOW)?;
+    assert_eq!(source.tip(), restored.tip());
+    drop(restored);
+    let restored = b.open(&n);
+    assert_eq!(restored.accounts(), source.accounts());
+    assert_eq!(restored.after(&[n.id()], 8), page);
+    Ok(())
+}
+
+#[test]
+fn large_signature_template_keeps_fifo_and_respects_block_bytes() -> Result<()> {
+    // Shape-only fixture. Signature verification is covered separately with
+    // real keys. No mock transaction is admitted to the chain.
+    let d = Directory::new();
+    let n = Network::candidate(START)?;
+    let mut c = d.open(&n);
+    let suite = crate::Suite::SlhDsaSha2_192s;
+    let key = vec![7; suite.key_size()];
+    let mut block = Block {
+        network: n.id(),
+        parent: n.id(),
+        height: u64::MAX,
+        timestamp: u64::MAX,
+        difficulty: u64::MAX,
+        miner: "22".repeat(32),
+        state_root: "33".repeat(32),
+        nonce: u64::MAX,
+        transactions: Vec::new(),
+    };
+    c.pool.pending = (1..=32)
+        .map(|nonce| Payment {
+            network: n.id(),
+            sender: suite.address(&key),
+            recipient: block.miner.clone(),
+            amount: 1,
+            fee: 1,
+            nonce,
+            public_key: suite.encode(&key),
+            signature: "ab".repeat(suite.signature_size()),
+        })
+        .collect();
+    block.transactions = c.block_payments();
+    assert_eq!(block.transactions, c.pool.pending[..24]);
+    assert!(serde_json::to_vec(&block)?.len() < n.max_block_bytes());
+    assert_eq!(compact::decode(&compact::encode(&block)?)?, block);
+    block.transactions.push(c.pool.pending[24].clone());
+    assert!(serde_json::to_vec(&block)?.len() > n.max_block_bytes());
+    assert_eq!(c.pool.pending.len(), 32);
+    Ok(())
+}

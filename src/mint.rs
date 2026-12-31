@@ -32,7 +32,7 @@ pub(crate) struct Transition {
 /// Build an isolated candidate shared by the miner and the verifier. Only
 /// touched account pages are copied. A rejected candidate is never published.
 pub(crate) fn transition(
-    start: u64,
+    net: &crate::pow::Network,
     timestamp: u64,
     parent_issued: u128,
     parent: &Accounts,
@@ -47,13 +47,13 @@ pub(crate) fn transition(
         fees = fees.checked_add(tx.fee).context("fee overflow")?;
     }
     // Fees transfer existing units. Only the subsidy increases supply.
-    let reward = subsidy(start, parent_issued, timestamp);
+    let reward = net.subsidy(parent_issued, timestamp);
     let issued = parent_issued
         .checked_add(reward)
         .context("supply overflow")?;
     let payout = reward.checked_add(fees).context("payout overflow")?;
     credit(&mut accounts, miner, payout)?;
-    let state_root = state_root(network, &accounts, issued)?;
+    let state_root = net.state_root(&accounts, issued)?;
     Ok(Transition {
         accounts,
         issued,
@@ -115,7 +115,7 @@ fn full_fee_load_across_last_subsidy_and_empty_block() -> Result<()> {
             .map(|i| sender.pay(&network, &recipient, 1, fee, offset * n + i))
             .collect::<Result<Vec<_>>>()?;
         let next = transition(
-            net.start(),
+            &net,
             time + offset,
             issued,
             &state,

@@ -135,7 +135,7 @@ class NativeTests(unittest.TestCase):
             row = json.loads(plan.stdout)
             self.assertTrue(row["plan_only"])
             self.assertFalse(row["monetary"])
-            self.assertEqual(row["domain"], "open-mainnet-1")
+            self.assertEqual(row["domain"], "open-mainnet-2")
             self.assertEqual(row["network"], row["genesis_parent"])
             self.assertEqual(row["genesis_allocation"], "0")
             default = subprocess.run([exe, "--mainnet", "network"], cwd=folder,

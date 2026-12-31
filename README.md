@@ -21,6 +21,27 @@ registration service or trusted source of consensus updates.
 [节点手册](docs/OPERATIONS.zh-CN.md) · [部署与观测](docs/TESTNET.zh-CN.md) ·
 [测试与内部复核](docs/READINESS.zh-CN.md) · [Protocol](spec/OPEN_POW.md)
 
+## Mainnet preparation
+
+[Candidate rules](spec/V2.md) · [主网发布工具](docs/RELEASE.zh-CN.md) ·
+[同步与存储](docs/HISTORY.zh-CN.md) · [Spending keys](spec/SPENDING.md)
+
+The isolated V2 rehearsal uses the proposed mainnet rules with a separate
+network ID. It starts at difficulty 4, adjusts every eight blocks and
+adapts to gaps in production. It uses incremental account commitments,
+compact history pages and both ML-DSA-65 and SLH-DSA-SHA2-192s spending keys
+from height 3. ML-DSA-65 alone authorizes spending at the first two heights.
+Existing test and research networks keep their rules. Back up data before
+updating. Older binaries cannot read new fork index rows directly.
+
+The normal download stays non-monetary. A separate, explicitly pinned
+release can be built once a start time and independently checked network ID
+are agreed. No date, monetary binaries, operator, privileged key or initial
+allocation is supplied here. Test fixtures must stay private to the test.
+Run `python3 -B tools/mainnet_trial.py` from a built source checkout to
+exercise mining, transfers, a fork, independent cold sync and recovery on
+loopback. This starts no public service.
+
 ## Eight design goals · 八项设计目标
 
 | # | [Design goals](https://rldcoin.com/#goals) | 设计目标 |
@@ -42,7 +63,7 @@ issue, verifies signed transfers and calculates balances. No operator has a
 mint key. Fees move existing units to the miner.
 
 The base also defines fork selection and supports ledger recovery.
-Every build uses the same rules, addresses and genesis identifiers.
+For a given network all builds use the same rules, addresses and genesis identifier.
 The included wallet is an optional local signer. Retail payments, offline
 cash, interstellar settlement and automated agents belong in separate
 applications. No application may credit an account by submitting a receipt.
@@ -155,6 +176,8 @@ synthetic histories. They use temporary storage and never dial external peers.
 python3 -B tools/window_trial.py
 python3 -B tools/autonomy_trial.py
 python3 -B tools/rotation_trial.py
+python3 -B tools/mainnet_trial.py
+cargo run --locked --release --example slh_capacity
 cargo run --locked --release --example accounts_trial -- 1000000
 cargo run --locked --release --example economy
 cargo run --release --locked --example payment_capacity

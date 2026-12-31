@@ -1,5 +1,10 @@
 # Rldcoin open proof of work, ruleset 1
 
+This file specifies V1. For the new rehearsal and proposed mainnet, apply
+the [V2 changes](V2.md), including the distinct genesis, work schedule,
+Merkle commitment, second spending family and compact transport. V1 tests
+and research ledgers retain their existing rules.
+
 This research ruleset has no membership list, signing committee, privileged
 transaction, hard-coded seed, trusted checkpoint, governance treasury or
 remote administrative method. A full node never needs a wallet. An operator
@@ -224,7 +229,7 @@ The research, test, rehearsal and planned monetary domains are distinct.
 A future monetary release must publish the proposed Unix start and the
 matching independently reproducible network ID before launch. A read-only
 `mainnet-plan --start UNIX_SECONDS` produces these parameters for discussion.
-A rehearsal uses `--mainnet-candidate UNIX_SECONDS` on its own network.
+A rehearsal uses `--mainnet-candidate UNIX_SECONDS` on its own V2 network.
 No schedule is selected here. The test distribution refuses activation.
 Production builds require both public compile-time values RLD_MAINNET_START
 and RLD_MAINNET_ID to agree. They confer no signing or upgrade authority.

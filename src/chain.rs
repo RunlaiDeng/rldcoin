@@ -1,12 +1,12 @@
 //! Fully verified fork tree. History, height indexes and undo data live on disk.
 //! Only the working account view and bounded pending pool stay resident.
-mod compact;
+pub(crate) mod compact;
 mod disk;
 mod ecc;
 mod journal;
 use crate::{
     payment::{Account, Accounts, Payment},
-    pow::{Block, MAX_TX, Network, Tip, state_root},
+    pow::{Block, MAX_TX, Network, Tip},
 };
 use anyhow::{Context, Result, ensure};
 use disk::Disk;
@@ -57,6 +57,7 @@ pub struct ArchiveStats {
     pub blocks: u64,
     pub legacy: u64,
     pub corrected: u64,
+    pub packed_forks: u64,
 }
 
 pub struct Chain {
@@ -118,10 +119,29 @@ impl Chain {
         self.pool.pending.clone()
     }
     pub fn block_payments(&self) -> Vec<Payment> {
-        self.pool
+        let pending = self
+            .pool
             .pending
             .iter()
-            .take(self.network.max_transactions())
+            .take(self.network.max_transactions());
+        if !self.network.is_v2() {
+            return pending.cloned().collect();
+        }
+        // Reserve more than the fixed header's maximum JSON length (all
+        // integer fields at u64::MAX). Stop at the first non-fitting payment
+        // to preserve nonce order. A later template will pick up the suffix.
+        let mut remaining = self.network.max_block_bytes() - 1024;
+        pending
+            .take_while(|tx| {
+                let Ok(bytes) = serde_json::to_vec(tx) else {
+                    return false;
+                };
+                let Some(left) = remaining.checked_sub(bytes.len() + 1) else {
+                    return false;
+                };
+                remaining = left;
+                true
+            })
             .cloned()
             .collect()
     }
@@ -194,6 +214,15 @@ impl Chain {
 
     /// Never send a page with gaps. A pruned node cannot serve genesis sync.
     pub fn after(&self, locator: &[String], limit: usize) -> Vec<Block> {
+        self.after_budget(locator, limit, usize::MAX)
+    }
+
+    pub(crate) fn after_budget(
+        &self,
+        locator: &[String],
+        limit: usize,
+        mut remaining: usize,
+    ) -> Vec<Block> {
         let common = locator
             .iter()
             .filter_map(|id| self.disk.entry(id).ok())
@@ -209,6 +238,15 @@ impl Chain {
             let Ok((_, block)) = self.selected_block(height) else {
                 break;
             };
+            if remaining != usize::MAX {
+                let Ok(data) = serde_json::to_vec(&block) else {
+                    break;
+                };
+                let Some(left) = remaining.checked_sub(data.len()) else {
+                    break;
+                };
+                remaining = left;
+            }
             blocks.push(block);
         }
         blocks
@@ -249,7 +287,7 @@ impl Chain {
             self.disk.entry(id)?.apply_delta(&mut accounts, true)?;
         }
         ensure!(
-            state_root(&self.network.id(), &accounts, parent.tip.issued)? == parent.tip.state_root,
+            self.network.state_root(&accounts, parent.tip.issued)? == parent.tip.state_root,
             "branch account state mismatch"
         );
         Ok(accounts)
@@ -288,6 +326,47 @@ impl Chain {
             parent: block.parent.clone(),
             changes,
         })
+    }
+
+    // A small direct extension can publish its rows and state in one
+    // transaction. Never import a remote snapshot. Each child still verifies
+    // against the immediately preceding, independently computed parent.
+    // Forks and nodes with local pending payments use the usual single-block
+    // path so selection, requeuing and nonce handling stay exactly the same.
+    #[cfg(feature = "node")]
+    pub(crate) fn accept_batch(&mut self, blocks: &[Block], now: u64) -> Result<()> {
+        ensure!((1..=8).contains(&blocks.len()), "invalid batch length");
+        if blocks.len() == 1 || blocks[0].parent != self.tip.id || !self.pool.pending.is_empty() {
+            for block in blocks {
+                self.insert(block.clone(), now)?;
+            }
+            return Ok(());
+        }
+        let mut balances = self.balances.clone();
+        let mut tip = &self.tip;
+        let mut entries = Vec::with_capacity(blocks.len());
+        let mut path = Vec::with_capacity(blocks.len());
+        let mut touched = BTreeSet::new();
+        for block in blocks {
+            let entry = self.verify_entry(tip, &mut balances, block, now)?;
+            touched.extend(entry.changes.iter().map(|c| c.key.clone()));
+            path.push(entry.tip.id.clone());
+            entries.push(entry);
+            tip = &entries.last().context("missing verified tip")?.tip;
+        }
+        let transition = disk::Transition {
+            common: self.tip.height,
+            path: &path,
+            accounts: &balances,
+            touched,
+            pool: None,
+        };
+        self.disk.persist_many(&entries, blocks, Some(transition))?;
+        self.tip = tip.clone();
+        self.side = None;
+        self.pool.projected = balances.clone();
+        self.balances = balances;
+        Ok(())
     }
 
     pub fn insert(&mut self, block: Block, now: u64) -> Result<bool> {

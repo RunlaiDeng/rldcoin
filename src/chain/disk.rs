@@ -1,5 +1,6 @@
 //! A single redb commit publishes the block, undo/redo record, active index,
 //! affected account rows, pool and tip. No authoritative files outside the DB.
+mod record;
 mod recovery;
 use super::*;
 use crate::valid_id;
@@ -140,7 +141,7 @@ impl Disk {
             );
         }
         ensure!(
-            state_root(&net.id(), &balances, tip.issued)? == tip.state_root,
+            net.state_root(&balances, tip.issued)? == tip.state_root,
             "snapshot account root mismatch"
         );
         let mut pool = Pool {
@@ -175,8 +176,7 @@ impl Disk {
             last.apply_delta(&mut before, false)?;
             let parent = chain.disk.parent(&last)?;
             ensure!(
-                state_root(&chain.network.id(), &before, parent.tip.issued)?
-                    == parent.tip.state_root,
+                chain.network.state_root(&before, parent.tip.issued)? == parent.tip.state_root,
                 "snapshot undo state mismatch"
             );
             let block = if last.tip.height <= pruned {
@@ -288,9 +288,7 @@ impl Disk {
             .open_table(ENTRIES)?
             .get(id)?
             .context("unknown block")?;
-        let entry: Entry = serde_json::from_slice(data.value())?;
-        ensure!(entry.tip.id == id, "entry mismatch");
-        Ok(entry)
+        record::unpack(id, data.value())
     }
     pub(super) fn parent(&self, entry: &Entry) -> Result<Entry> {
         let p = self.entry(&entry.parent)?;
@@ -349,38 +347,55 @@ impl Disk {
         block: &Block,
         win: Option<Transition<'_>>,
     ) -> Result<()> {
+        self.persist_many(
+            std::slice::from_ref(entry),
+            std::slice::from_ref(block),
+            win,
+        )
+    }
+
+    pub(super) fn persist_many(
+        &self,
+        entries: &[Entry],
+        blocks: &[Block],
+        win: Option<Transition<'_>>,
+    ) -> Result<()> {
+        ensure!(entries.len() == blocks.len(), "misaligned block batch");
+        let tip = &entries.last().context("missing batch tip")?.tip;
         let write = self.db.begin_write()?;
-        let tip = &entry.tip;
-        ensure!(
-            write
-                .open_table(ENTRIES)?
-                .insert(tip.id.as_str(), encode(entry)?.as_slice())?
-                .is_none(),
-            "duplicate fork record"
-        );
-        if tip.height > self.pruned {
+        {
+            let mut forks = write.open_table(ENTRIES)?;
             let mut bodies = write.open_table(BODIES)?;
-            ensure!(
-                bodies
-                    .insert(
-                        (tip.height, tip.id.as_str()),
-                        protected_body(block)?.as_slice()
-                    )?
-                    .is_none(),
-                "duplicate body"
-            );
+            for (entry, block) in entries.iter().zip(blocks) {
+                let t = &entry.tip;
+                ensure!(
+                    forks
+                        .insert(t.id.as_str(), record::pack(entry)?.as_slice())?
+                        .is_none(),
+                    "duplicate fork record"
+                );
+                if t.height > self.pruned {
+                    ensure!(
+                        bodies
+                            .insert((t.height, t.id.as_str()), protected_body(block)?.as_slice())?
+                            .is_none(),
+                        "duplicate body"
+                    );
+                }
+            }
             if self.pruned == 0 {
                 let count = bodies.len()?;
                 let mut meta = write.open_table(META)?;
                 if let Some(previous) = meta.get(COUNT)? {
                     ensure!(
-                        u64::from_be_bytes(previous.value().try_into()?).checked_add(1)
+                        u64::from_be_bytes(previous.value().try_into()?)
+                            .checked_add(entries.len() as u64)
                             == Some(count),
                         "archive body count mismatch"
                     );
                 } else {
                     ensure!(
-                        count.checked_add(1) == Some(write.open_table(ENTRIES)?.len()?),
+                        count.checked_add(1) == Some(forks.len()?),
                         "incomplete legacy archive"
                     );
                 }
@@ -413,7 +428,10 @@ impl Disk {
             // A shorter, higher-work fork can end below the watermark. Retain
             // exactly its boundary body so every restart still verifies PoW.
             if tip.height <= self.pruned {
-                meta.insert("boundary", encode(block)?.as_slice())?;
+                meta.insert(
+                    "boundary",
+                    encode(blocks.last().context("missing boundary")?)?.as_slice(),
+                )?;
             } else {
                 meta.remove("boundary")?;
             }

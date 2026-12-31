@@ -160,6 +160,7 @@ fn one_way_contacts_can_push_competing_forks_across_pages() -> Result<()> {
     // A manual, outbound-only exchange bypasses the automatic dial scheduler.
     let remote = Shared {
         extended: false,
+        packed: false,
         identity: Identity::new()?,
         network: net.id(),
         chain: b,
@@ -218,6 +219,7 @@ fn extended_catchup_stays_bounded_and_does_not_trust_tip_claims() -> Result<()> 
         |chain: Arc<Mutex<Chain>>, addr: SocketAddr, other: SocketAddr| -> Result<Shared> {
             Ok(Shared {
                 extended: true,
+                packed: false,
                 identity: Identity::new()?,
                 network: net.id(),
                 chain,
@@ -245,5 +247,61 @@ fn extended_catchup_stays_bounded_and_does_not_trust_tip_claims() -> Result<()> 
     let page = first.page(two, second.query(one)?)?;
     second.receive(one, second.query(one)?, page)?;
     assert!(second.book().caught_up());
+    Ok(())
+}
+
+#[cfg(feature = "wallet")]
+#[test]
+fn compact_history_amortizes_pages_without_skipping_validation() -> Result<()> {
+    let lab = Lab::new()?;
+    let net = Network::dev("packed-page", 10_000)?;
+    let owner = Wallet::generate();
+    let a = lab.open("a", &net)?;
+    let b = lab.open("b", &net)?;
+    for i in 1..=65 {
+        if i > 1 {
+            let tx = owner.pay(&net.id(), &"22".repeat(32), 10, 1, i - 1)?;
+            assert!(a.lock().unwrap().submit(tx)?);
+        }
+        mine(&a, &owner.address(), 10_000 + 10 * i)?;
+    }
+    let shared =
+        |chain: Arc<Mutex<Chain>>, addr: SocketAddr, other: SocketAddr| -> Result<Shared> {
+            Ok(Shared {
+                extended: true,
+                packed: true,
+                identity: Identity::new()?,
+                network: net.id(),
+                chain,
+                book: Mutex::new(Book::new(addr, addr, vec![other])?),
+                port: addr.port(),
+                stop: AtomicBool::new(false),
+            })
+        };
+    let one = "127.0.0.1:9921".parse()?;
+    let two = "127.0.0.1:9922".parse()?;
+    let first = shared(a, one, two)?;
+    let second = shared(b, two, one)?;
+    let page = first.page(two, second.query(one)?)?;
+    assert_eq!(page.blocks.len(), CATCHUP_BLOCKS);
+    let mut json = Vec::new();
+    send(&mut json, &page, PAGE)?;
+    let mut packed = Vec::new();
+    send_page(&mut packed, page, true)?;
+    println!(
+        "blocks={} json_bytes={} packed_bytes={}",
+        CATCHUP_BLOCKS,
+        json.len(),
+        packed.len()
+    );
+    assert!(packed.len() < json.len() / 2);
+    assert!(read_page(&mut &packed[..packed.len() - 1], true).is_err());
+    let page = read_page(&mut &packed[..], true)?;
+    assert!(second.receive(one, second.query(one)?, page)?);
+    let page = first.page(two, second.query(one)?)?;
+    assert_eq!(page.blocks.len(), 1);
+    second.receive(one, second.query(one)?, page)?;
+    assert_eq!(first.chain()?.tip(), second.chain()?.tip());
+    assert_eq!(first.chain()?.accounts(), second.chain()?.accounts());
     Ok(())
 }

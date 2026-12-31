@@ -23,11 +23,11 @@ pub(super) struct Key {
 
 #[derive(Subcommand)]
 pub(super) enum Command {
-    /// Create a fresh spending key. The alternate suite requires --rotation.
+    /// Create a fresh spending key. SLH-DSA requires V2, ML-DSA-87 requires --rotation.
     Wallet {
         #[command(flatten)]
         key: Key,
-        #[arg(long, value_parser=["ml-dsa-65", "ml-dsa-87"],default_value="ml-dsa-65")]
+        #[arg(long, value_parser=["ml-dsa-65", "ml-dsa-87", "slh-dsa-sha2-192s"],default_value="ml-dsa-65")]
         suite: String,
     },
     /// Recover the public address from an encrypted wallet.
@@ -78,12 +78,16 @@ impl Key {
 pub(super) fn run(command: Command, net: &Network) -> Result<()> {
     match command {
         Command::Wallet { key, suite } => {
-            let suite = if suite == "ml-dsa-87" {
-                ensure!(net.is_rotation(), "ML-DSA-87 requires --rotation");
-                Suite::MlDsa87
-            } else {
-                Suite::MlDsa65
+            let suite = match suite.as_str() {
+                "ml-dsa-65" => Suite::MlDsa65,
+                "ml-dsa-87" => Suite::MlDsa87,
+                "slh-dsa-sha2-192s" => Suite::SlhDsaSha2_192s,
+                _ => anyhow::bail!("unknown spending suite"),
             };
+            ensure!(
+                net.permits(suite, u64::MAX),
+                "spending suite incompatible with selected network"
+            );
             let wallet =
                 Wallet::create_with_suite(&key.wallet, key.password(true)?.as_bytes(), suite)?;
             print_json(&json!({"address":wallet.address()}))
@@ -104,7 +108,12 @@ pub(super) fn run(command: Command, net: &Network) -> Result<()> {
             nonce,
             out,
         } => {
-            let tx = key.open()?.pay(&net.id(), &to, amount, fee, nonce)?;
+            let wallet = key.open()?;
+            ensure!(
+                net.permits(wallet.suite(), u64::MAX),
+                "wallet incompatible with selected network"
+            );
+            let tx = wallet.pay(&net.id(), &to, amount, fee, nonce)?;
             let mut file = File::create_new(out)?;
             serde_json::to_writer(&file, &tx)?;
             file.write_all(b"\n")?;

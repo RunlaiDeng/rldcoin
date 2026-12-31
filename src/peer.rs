@@ -5,7 +5,7 @@ mod book;
 mod tls;
 
 use crate::{
-    chain::{Chain, MAX_LOCATOR, MAX_POOL},
+    chain::{Chain, MAX_LOCATOR, MAX_POOL, compact},
     now,
     payment::Payment,
     pow::{Block, MAX_BLOCK_BYTES, MAX_TX},
@@ -33,7 +33,9 @@ const BLOCKS: usize = 8;
 // when its previous chunks were empty blocks, each under 1 KiB on the wire.
 const CATCHUP_BLOCKS: usize = 64;
 const CONTROL: usize = 96 * 1024;
-const PAGE: usize = BLOCKS * MAX_BLOCK_BYTES + MAX_TX * 16 * 1024 + 4096 + CATCHUP_BLOCKS * 1024;
+const HISTORY: usize = BLOCKS * MAX_BLOCK_BYTES;
+const PAGE: usize = HISTORY + MAX_TX * 16 * 1024 + 4096 + CATCHUP_BLOCKS * 1024;
+const INVENTORY: usize = MAX_TX * 34 * 1024 + 4096;
 const INBOUND: usize = 8;
 const OUTBOUND: usize = 4;
 
@@ -82,17 +84,69 @@ fn send(stream: &mut impl Write, value: &impl Serialize, limit: usize) -> Result
 }
 
 fn read<T: DeserializeOwned>(stream: &mut impl Read, limit: usize) -> Result<T> {
+    Ok(serde_json::from_slice(&read_bytes(stream, limit)?)?)
+}
+
+fn read_bytes(stream: &mut impl Read, limit: usize) -> Result<Vec<u8>> {
     let mut header = [0; 4];
     stream.read_exact(&mut header)?;
     let len = u32::from_be_bytes(header) as usize;
     ensure!((1..=limit).contains(&len), "invalid frame size");
     let mut bytes = vec![0; len];
     stream.read_exact(&mut bytes)?;
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(bytes)
+}
+
+// V2 retains the JSON inventory and follows it with independent compact
+// blocks. Both peers know the encoding from the genesis-bound profile.
+// Bound the encoded AND expanded sizes even with a shared-key dictionary.
+fn send_page(stream: &mut impl Write, mut page: Page, packed: bool) -> Result<()> {
+    if !packed {
+        return send(stream, &page, PAGE);
+    }
+    let blocks = std::mem::take(&mut page.blocks);
+    ensure!(blocks.len() <= CATCHUP_BLOCKS, "too many outgoing blocks");
+    send(stream, &page, INVENTORY)?;
+    stream.write_all(&[blocks.len() as u8])?;
+    for block in blocks {
+        let bytes = compact::encode(&block)?;
+        stream.write_all(&u32::try_from(bytes.len())?.to_be_bytes())?;
+        stream.write_all(&bytes)?;
+    }
+    stream.flush()?;
+    Ok(())
+}
+
+fn read_page(stream: &mut impl Read, packed: bool) -> Result<Page> {
+    if !packed {
+        return read(stream, PAGE);
+    }
+    let mut page: Page = read(stream, INVENTORY)?;
+    let mut count = [0];
+    stream.read_exact(&mut count)?;
+    ensure!(
+        page.blocks.is_empty() && usize::from(count[0]) <= CATCHUP_BLOCKS,
+        "bad compact page"
+    );
+    let mut wire = HISTORY;
+    let mut expanded = HISTORY;
+    for _ in 0..count[0] {
+        let bytes = read_bytes(stream, wire.min(compact::LIMIT))?;
+        wire -= bytes.len();
+        let block = compact::decode(&bytes)?;
+        let length = serde_json::to_vec(&block)?.len();
+        ensure!(length <= compact::LIMIT, "oversize expanded block");
+        expanded = expanded
+            .checked_sub(length)
+            .context("oversize expanded page")?;
+        page.blocks.push(block);
+    }
+    Ok(page)
 }
 
 struct Shared {
     extended: bool,
+    packed: bool,
     identity: Identity,
     network: String,
     chain: Arc<Mutex<Chain>>,
@@ -155,8 +209,12 @@ impl Shared {
         let known: HashSet<_> = query.known.into_iter().collect();
         let chain = self.chain()?;
         let chunk = self.page_chunk();
-        let mut blocks = chain.after(&query.locator, chunk);
-        if self.extended {
+        let mut blocks = if self.packed {
+            chain.after_budget(&query.locator, CATCHUP_BLOCKS, HISTORY)
+        } else {
+            chain.after(&query.locator, chunk)
+        };
+        if self.extended && !self.packed {
             while blocks.len() < CATCHUP_BLOCKS
                 && !blocks.is_empty()
                 && blocks.len().is_multiple_of(chunk)
@@ -216,17 +274,19 @@ impl Shared {
             offset: page.offset,
             caught_up: false,
         };
-        for block in page.blocks {
-            ensure!(
-                match &cursor.block {
-                    Some(id) => &block.parent == id,
-                    None => query.locator.contains(&block.parent),
-                },
-                "discontinuous peer branch"
-            );
-            let id = block.id();
-            self.chain()?.insert(block, now())?;
-            cursor.block = Some(id);
+        // Release the ledger lock regularly on full-cost proof checks.
+        for batch in page.blocks.chunks(self.page_chunk()) {
+            for block in batch {
+                ensure!(
+                    match &cursor.block {
+                        Some(id) => &block.parent == id,
+                        None => query.locator.contains(&block.parent),
+                    },
+                    "discontinuous peer branch"
+                );
+                cursor.block = Some(block.id());
+            }
+            self.chain()?.accept_batch(batch, now())?;
         }
         if cursor.block.is_none() {
             cursor.block = query.locator.into_iter().next();
@@ -259,8 +319,8 @@ impl Shared {
         let other = read(&mut stream, CONTROL)?;
         let page = self.page(addr, other)?;
         let more = page.blocks.len() >= self.page_chunk() || page.payments.len() == MAX_TX;
-        send(&mut stream, &page, PAGE)?;
-        Ok(self.receive(addr, query, read(&mut stream, PAGE)?)? || more)
+        send_page(&mut stream, page, self.packed)?;
+        Ok(self.receive(addr, query, read_page(&mut stream, self.packed)?)? || more)
     }
 
     fn serve(&self, tcp: TcpStream, from: SocketAddr) -> Result<()> {
@@ -275,8 +335,8 @@ impl Shared {
                 let query = self.query(addr)?;
                 let reply = self.page(addr, other)?;
                 send(&mut stream, &query, CONTROL)?;
-                let page = read(&mut stream, PAGE)?;
-                send(&mut stream, &reply, PAGE)?;
+                let page = read_page(&mut stream, self.packed)?;
+                send_page(&mut stream, reply, self.packed)?;
                 self.receive(addr, query, page)?;
                 Ok(())
             }
@@ -396,7 +456,7 @@ pub fn start(
     let local = listener.local_addr()?;
     let advertise = advertise.unwrap_or(local);
     let book = Book::new(local, advertise, seeds)?;
-    let (network, extended) = {
+    let (network, extended, packed) = {
         let lock = chain
             .lock()
             .map_err(|_| anyhow::anyhow!("chain unavailable"))?;
@@ -404,10 +464,12 @@ pub fn start(
         (
             net.id(),
             net.is_testnet() || net.is_candidate() || net.is_mainnet(),
+            net.is_v2(),
         )
     };
     let shared = Arc::new(Shared {
         extended,
+        packed,
         identity: Identity::new()?,
         network,
         chain,

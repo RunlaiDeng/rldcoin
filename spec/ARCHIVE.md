@@ -12,9 +12,10 @@ Stop the process. Keep a separate copy before upgrading. Old JSON bodies
 and the new format can coexist. Every new body is protected immediately.
 Run `repack` on a stopped unpruned ledger to upgrade existing rows and
 persist any local corrections. First it verifies the complete fork tree.
-It rewrites at most 256 records per transaction, ending a batch when the
-input reaches 4 MiB. Re-run after interruption. Do not downgrade a migrated
-database. Redb can reserve sparse space beyond actual page allocation.
+It scans at most 256 blocks and their fork records per transaction,
+ending a batch when the combined input reaches 4 MiB. Re-run after
+interruption. Do not downgrade a migrated database. Redb can reserve
+sparse space beyond actual page allocation.
 
 ```sh
 rld --testnet repack --data var/test
@@ -36,6 +37,11 @@ parent directory. Reserve space for a second database during recovery.
 A crash may leave a hidden partial file. Never activate it. Repeat with a
 fresh path. The JSON report counts all blocks read, legacy JSON bodies and
 frames that needed correction as `archive.blocks`, `legacy` and `corrected`.
+The `packed_forks` count measures JSON fork records converted by `repack`.
+These derived rows retain all reversible account changes and use a
+row-specific checksum. See the [record layout](../docs/HISTORY.zh-CN.md).
+New records can coexist with the original JSON rows. Downgrading requires
+a pre-upgrade copy, or a portable backup on a compatible network.
 
 Recovery from the database requires a cleanly readable redb catalog,
 metadata and complete body table. The count in `meta-1/archive_body_count_v1`
@@ -78,15 +84,18 @@ At most 64 payments fit this codec. Per-network limits still apply.
 
 ### Tagged compact block RLDCP002
 
-Only blocks containing at least one ML-DSA-87 debit in the [upgrade
-rehearsal](OPEN_POW.md#spending-key-upgrade-rehearsal) use this layout.
-RLDCP001 remains canonical for all other blocks, including empty blocks.
+Use this layout for any block with a tagged key, including ML-DSA-87 in
+the [upgrade rehearsal](OPEN_POW.md#spending-key-upgrade-rehearsal) or
+[SLH-DSA-SHA2-192s](SPENDING.md) in V2. RLDCP001 remains canonical for
+empty blocks and blocks with only ML-DSA-65 payments.
 The header layout is identical except for the magic. For each *new*
 dictionary index a single byte precedes the raw key. Value 1 selects the
 original 1,952-byte key and 3,309-byte signature. Value 2 selects a
-2,592-byte key and 4,627-byte signature. Repeated indices carry no suite
-or key. Reconstruct the public key field for suite 2 by prepending hex
-`02` to the raw key hex. Reject unknown tags and redundant tagged bodies.
+2,592-byte key and 4,627-byte signature. Value 3 selects a 48-byte key
+and 16,224-byte signature. Repeated indices carry no suite or key.
+Prepend hex `02` or `03` to the raw key hex for suites 2 and 3 respectively.
+Reject unknown tags and redundant tagged bodies. The network and candidate
+height determine which signatures are valid.
 The outer parity and portable backup formats are unchanged.
 
 ### Local protection RLDXOR01

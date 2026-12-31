@@ -303,12 +303,17 @@ fn network_report(net: &Network, plan: bool) -> Result<()> {
         "max_transactions":net.max_transactions(), "max_block_bytes":net.max_block_bytes(),
         "atoms_per_rld":ATOMS.to_string(), "issuance_cap_atoms":CAP.to_string(),
         "mining":"Argon2id", "initial_difficulty":genesis.next_difficulty,
-        "target_seconds":rld::pow::INTERVAL, "window":rld::pow::WINDOW,
+        "target_seconds":rld::pow::INTERVAL, "window":net.window(),
         "spending":"ML-DSA-65", "transport":"TLS1.3/X25519MLKEM768/ML-DSA-65"
     });
     if net.is_rotation() {
         info["additional_spending"] =
             json!({"suite":"ML-DSA-87", "tag":"02", "from_height":Network::ROTATION_HEIGHT});
+    }
+    if net.is_v2() {
+        info["additional_spending"] = json!({"suite":"SLH-DSA-SHA2-192s", "tag":"03", "from_height":Network::ROTATION_HEIGHT});
+        info["state_commitment"] = json!("merkle16-v2");
+        info["slow_seconds"] = json!(rld::pow::SLOW_SECONDS);
     }
     print_json(&info)
 }
@@ -351,10 +356,13 @@ fn main() -> Result<()> {
         Command::Spending(cmd) => spending::run(cmd, &net),
         Command::Submit { peer: addr, input } => {
             let mut data = Vec::new();
-            File::open(input)?.take(16385).read_to_end(&mut data)?;
-            ensure!(data.len() <= 16384, "payment file too large");
+            let limit = if net.is_v2() { 34 * 1024 } else { 16 * 1024 };
+            File::open(input)?
+                .take(limit as u64 + 1)
+                .read_to_end(&mut data)?;
+            ensure!(data.len() <= limit, "payment file too large");
             let tx: Payment = serde_json::from_slice(&data)?;
-            tx.verify(&net.id())?;
+            net.verify_payment_at(&tx, u64::MAX)?;
             let id = tx.id();
             peer::push(addr, &net.id(), tx)?;
             print_json(&json!({"relayed":id,"confirmed":false}))

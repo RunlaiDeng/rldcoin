@@ -19,8 +19,9 @@ def wait(console, ready):
         time.sleep(0.02)
 
 
-def trial(root, folder, testnet, exe, wallet):
-    console = Console(root, SimpleNamespace(rld=exe, seed=[], data=folder, testnet=testnet))
+def trial(root, folder, testnet, exe, wallet, network):
+    console = Console(root, SimpleNamespace(rld=exe, seed=[], data=folder, testnet=testnet,
+                                            mainnet=bool(network), network=network))
     try:
         assert len(console.wallet_buttons) == (2 if wallet else 0)
         with socket.socket() as s:
@@ -30,6 +31,8 @@ def trial(root, folder, testnet, exe, wallet):
         console.start_button.invoke()
         wait(console, lambda: console.balance.get() == "0 RLD")
         assert console.state.get() == "仅验证"
+        if network:
+            assert console.network == network and console.banner.get().startswith("主网")
         assert console.start_button.instate(["disabled"])
         console.stop_button.invoke()
         wait(console, lambda: console.child is None)
@@ -45,13 +48,17 @@ def trial(root, folder, testnet, exe, wallet):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--node-only", type=Path, help="CLI built without the wallet feature")
+    parser.add_argument("--kit", type=Path, help="disposable build fixture only, never a live network")
+    parser.add_argument("--network", help="fixture mainnet ID")
     args = parser.parse_args()
-    for use_testnet in (False, True):
+    if bool(args.kit) != bool(args.network) or (args.kit and args.node_only):
+        parser.error("use --kit and --network together without --node-only")
+    exe = args.kit / binary().name if args.kit else args.node_only or binary()
+    for use_testnet in ([False] if args.kit else [False, True]):
         window = tk.Tk()
         try:
             with tempfile.TemporaryDirectory() as folder:
-                trial(window, Path(folder), use_testnet, args.node_only or binary(),
-                      args.node_only is None)
+                trial(window, Path(folder), use_testnet, exe, args.node_only is None, args.network)
         finally:
             for handle in window.tk.splitlist(window.tk.call("after", "info")):
                 window.after_cancel(handle)

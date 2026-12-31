@@ -1,8 +1,12 @@
-//! Local ML-DSA spending keys. This wallet has no consensus role.
+//! Local spending keys. This wallet has no consensus role.
 use crate::{Suite, payment::Payment};
 use anyhow::{Result, anyhow, ensure};
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::{AeadInPlace, KeyInit, XChaCha20Poly1305};
+use fips205::{
+    slh_dsa_sha2_192s as slh,
+    traits::{KeyGen, SerDes, Signer},
+};
 use libcrux_ml_dsa::ml_dsa_65::{
     MLDSA65Signature, MLDSA65SigningKey, MLDSA65VerificationKey, portable,
 };
@@ -41,9 +45,28 @@ fn cipher(password: &[u8], salt: &[u8; 32]) -> Result<XChaCha20Poly1305> {
 // The format fixes Argon2id v19 (64 MiB, 3 iterations, p=1) and XChaCha20-Poly1305.
 // Header and tag lengths are fixed. No untrusted KDF settings or legacy import.
 const MAGIC: &[u8] = b"RLD-POW-MLDSA65-WALLET-V1";
-const MAGIC87: &[u8] = b"RLD-POW-MLDSA87-WALLET-V1";
+const MAGIC87: &[u8; MAGIC.len()] = b"RLD-POW-MLDSA87-WALLET-V1";
+const MAGIC_SLH: &[u8; MAGIC.len()] = b"RLD-POW-SLH192S-WALLET-V1";
 const HEADER: usize = MAGIC.len() + 32 + 24;
 const SIZE: usize = HEADER + 32 + 16;
+const SLH_SIZE: usize = HEADER + 3 * slh::N + 16;
+
+impl Suite {
+    fn wallet_size(self) -> usize {
+        match self {
+            Self::MlDsa65 | Self::MlDsa87 => SIZE,
+            Self::SlhDsaSha2_192s => SLH_SIZE,
+        }
+    }
+
+    fn fresh_seed(self) -> Result<Zeroizing<Vec<u8>>> {
+        let mut bytes = Zeroizing::new(vec![0; self.wallet_size() - HEADER - 16]);
+        OsRng
+            .try_fill_bytes(&mut bytes)
+            .map_err(|_| anyhow!("OS randomness unavailable"))?;
+        Ok(bytes)
+    }
+}
 
 struct Secret87(MLDSA87SigningKey);
 
@@ -59,30 +82,39 @@ enum Keys {
         Box<MLDSA65VerificationKey>,
     ),
     MlDsa87(Box<Secret87>, Box<MLDSA87VerificationKey>),
+    Slh(Box<slh::PrivateKey>, [u8; slh::PK_LEN]),
 }
 
 pub struct Wallet(Keys);
 
 impl Wallet {
-    fn from_seed(seed: &[u8; 32], suite: Suite) -> Self {
-        Self(match suite {
+    fn from_seed(seed: &[u8], suite: Suite) -> Result<Self> {
+        Ok(Self(match suite {
             Suite::MlDsa65 => {
                 let mut secret = Box::new(Zeroizing::new([0u8; MLDSA65SigningKey::len()]));
                 let mut public = Box::new(MLDSA65VerificationKey::zero());
-                portable::generate_key_pair_mut(*seed, &mut secret, public.as_ref_mut());
+                portable::generate_key_pair_mut(seed.try_into()?, &mut secret, public.as_ref_mut());
                 Keys::MlDsa65(secret, public)
             }
             Suite::MlDsa87 => {
                 let mut secret = Box::new(Secret87(MLDSA87SigningKey::zero()));
                 let mut public = Box::new(MLDSA87VerificationKey::zero());
                 ml_dsa_87::portable::generate_key_pair_mut(
-                    *seed,
+                    seed.try_into()?,
                     secret.0.as_ref_mut(),
                     public.as_ref_mut(),
                 );
                 Keys::MlDsa87(secret, public)
             }
-        })
+            Suite::SlhDsaSha2_192s => {
+                // Three independent, uniformly random FIPS 205 seed components.
+                let ([sk_seed, sk_prf, pk_seed], []) = seed.as_chunks::<{ slh::N }>() else {
+                    anyhow::bail!("invalid SLH-DSA seed size");
+                };
+                let (pk, sk) = slh::KG::keygen_from_seed(sk_seed, sk_prf, pk_seed);
+                Keys::Slh(Box::new(sk), pk.into_bytes())
+            }
+        }))
     }
 
     pub fn generate() -> Self {
@@ -90,14 +122,14 @@ impl Wallet {
     }
 
     pub fn generate_with_suite(suite: Suite) -> Result<Self> {
-        let seed = random::<32>()?;
-        Ok(Self::from_seed(&seed, suite))
+        Self::from_seed(&suite.fresh_seed()?, suite)
     }
 
     fn public(&self) -> (Suite, &[u8]) {
         match &self.0 {
             Keys::MlDsa65(_, key) => (Suite::MlDsa65, key.as_slice()),
             Keys::MlDsa87(_, key) => (Suite::MlDsa87, key.as_slice()),
+            Keys::Slh(_, key) => (Suite::SlhDsaSha2_192s, key),
         }
     }
 
@@ -137,6 +169,11 @@ impl Wallet {
                 .map_err(|_| anyhow!("ML-DSA-87 signing failed"))?;
                 hex::encode(signature.as_slice())
             }
+            Keys::Slh(secret, _) => hex::encode(
+                secret
+                    .try_sign_with_rng(&mut OsRng, msg, suite.context(), true)
+                    .map_err(|_| anyhow!("SLH-DSA-SHA2-192s signing failed"))?,
+            ),
         };
         Ok((suite.encode(public), sig))
     }
@@ -171,22 +208,23 @@ impl Wallet {
     }
 
     pub fn create_with_suite(path: &Path, password: &[u8], suite: Suite) -> Result<Self> {
-        let mut seed = random::<32>()?;
+        let mut seed = suite.fresh_seed()?;
         let salt = random::<32>()?;
         let nonce = random::<24>()?;
         let cipher = cipher(password, &salt)?;
-        let wallet = Self::from_seed(&seed, suite);
-        let mut bytes = Vec::with_capacity(SIZE);
+        let wallet = Self::from_seed(&seed, suite)?;
+        let mut bytes = Vec::with_capacity(suite.wallet_size());
         bytes.extend_from_slice(match suite {
             Suite::MlDsa65 => MAGIC,
             Suite::MlDsa87 => MAGIC87,
+            Suite::SlhDsaSha2_192s => MAGIC_SLH,
         });
         bytes.extend_from_slice(&*salt);
         bytes.extend_from_slice(&*nonce);
         let tag = cipher
-            .encrypt_in_place_detached((&*nonce).into(), &bytes, &mut *seed)
+            .encrypt_in_place_detached((&*nonce).into(), &bytes, &mut seed)
             .map_err(|_| anyhow!("wallet encryption failed"))?;
-        bytes.extend_from_slice(&*seed);
+        bytes.extend_from_slice(&seed);
         bytes.extend_from_slice(&tag);
 
         let mut options = OpenOptions::new();
@@ -214,30 +252,35 @@ impl Wallet {
         let mut file = File::open(path)?;
         let meta = file.metadata()?;
         ensure!(
-            meta.is_file() && meta.len() == SIZE as u64,
+            meta.is_file() && [SIZE as u64, SLH_SIZE as u64].contains(&meta.len()),
             "invalid wallet size"
         );
-        let mut bytes = [0u8; SIZE];
+        let mut bytes = vec![0u8; meta.len() as usize];
         file.read_exact(&mut bytes)?;
         ensure!(file.read(&mut [0])? == 0, "invalid wallet format");
         let suite = if bytes.starts_with(MAGIC) {
             Suite::MlDsa65
         } else if bytes.starts_with(MAGIC87) {
             Suite::MlDsa87
+        } else if bytes.starts_with(MAGIC_SLH) {
+            Suite::SlhDsaSha2_192s
         } else {
             anyhow::bail!("unknown wallet format");
         };
+        ensure!(
+            bytes.len() == suite.wallet_size(),
+            "wallet suite size mismatch"
+        );
         let (header, payload) = bytes.split_at(HEADER);
         let (salt, nonce) = header[MAGIC.len()..].split_at(32);
-        let (encrypted, tag) = payload.split_at(32);
-        let mut seed = Zeroizing::new([0u8; 32]);
-        seed.copy_from_slice(encrypted);
+        let (encrypted, tag) = payload.split_at(payload.len() - 16);
+        let mut seed = Zeroizing::new(encrypted.to_vec());
         let nonce: &[u8; 24] = nonce.try_into()?;
         let tag: &[u8; 16] = tag.try_into()?;
         cipher(password, salt.try_into()?)?
-            .decrypt_in_place_detached(nonce.into(), header, &mut *seed, tag.into())
+            .decrypt_in_place_detached(nonce.into(), header, &mut seed, tag.into())
             .map_err(|_| anyhow!("wallet authentication failed"))?;
-        Ok(Self::from_seed(&seed, suite))
+        Self::from_seed(&seed, suite)
     }
 }
 
@@ -288,8 +331,8 @@ mod tests {
         use crate::pow::Network;
         let net = Network::rotation();
         let first = Network::ROTATION_HEIGHT;
-        let old = Wallet::from_seed(&[7; 32], Suite::MlDsa65);
-        let new = Wallet::from_seed(&[8; 32], Suite::MlDsa87);
+        let old = Wallet::from_seed(&[7; 32], Suite::MlDsa65)?;
+        let new = Wallet::from_seed(&[8; 32], Suite::MlDsa87)?;
         let incoming = old.pay(&net.id(), &new.address(), 99, 1, 1)?;
         let outgoing = new.pay(&net.id(), &old.address(), 42, 1, 1)?;
         assert!(outgoing.public_key.starts_with("02"));
@@ -339,6 +382,91 @@ mod tests {
         assert!(build(&parent).is_err());
         parent.height = 2;
         build(&parent)?;
+        Ok(())
+    }
+
+    #[test]
+    fn slh_keygen_matches_nist_acvp_and_address_vector() -> Result<()> {
+        // NIST ACVP SLH-DSA-keyGen-FIPS205 sample group 5, case 41.
+        // These published test seeds must never be used to hold funds.
+        let seed = hex::decode(concat!(
+            "040266529c1864088925506c20a624a2b6d50cd77c1c6f0d",
+            "2841150ae8157512ef34a343ffea77ff7d9e814b45a8b414",
+            "64462665f4202886206a8f632267186ca6a1cad08a2b9a86",
+        ))?;
+        let wallet = Wallet::from_seed(&seed, Suite::SlhDsaSha2_192s)?;
+        assert_eq!(
+            hex::encode(wallet.public().1),
+            concat!(
+                "64462665f4202886206a8f632267186ca6a1cad08a2b9a86",
+                "2c6a7bc4ac4aaa84accef60d529f0311274f205e8da642c9",
+            )
+        );
+        assert_eq!(
+            wallet.address(),
+            "6be383125f2cd878b6ad7af44346d0ea0c3ae0f2a8a7cd84ece3a36c53f71c4e"
+        );
+        assert!(Wallet::from_seed(&seed[..32], Suite::SlhDsaSha2_192s).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn slh_wallet_reopens_and_spends_only_from_activation_on_v2() -> Result<()> {
+        use crate::pow::Network;
+        let path = std::env::temp_dir().join(format!("rld-slh-{}", hex::encode(*random::<16>()?)));
+        let suite = Suite::SlhDsaSha2_192s;
+        let password = b"SLH-DSA test only";
+        let original = Wallet::create_with_suite(&path, password, suite)?;
+        let new = Wallet::open(&path, password)?;
+        assert_eq!(new.suite(), suite);
+        assert_eq!(new.address(), original.address());
+        assert!(Wallet::open(&path, b"wrong").is_err());
+        let mut bytes = fs::read(&path)?;
+        assert!(bytes.starts_with(MAGIC_SLH));
+        bytes[HEADER] ^= 1;
+        fs::write(&path, &bytes)?;
+        assert!(Wallet::open(&path, password).is_err());
+        bytes[..MAGIC.len()].copy_from_slice(MAGIC);
+        fs::write(&path, &bytes)?;
+        assert!(Wallet::open(&path, password).is_err());
+        fs::remove_file(&path)?;
+
+        let net = Network::candidate(1_900_000_000)?;
+        let old = Wallet::generate();
+        let incoming = old.pay(&net.id(), &new.address(), 99, 1, 1)?;
+        let outgoing = new.pay(&net.id(), &old.address(), 25, 1, 1)?;
+        assert_eq!(outgoing.public_key.len(), 98);
+        assert!(outgoing.public_key.starts_with("03"));
+        assert_eq!(outgoing.signature.len(), 32_448);
+        assert!(serde_json::to_vec(&outgoing)?.len() < 34 * 1024);
+        for height in [1, 2, 3, 4, u64::MAX] {
+            net.verify_payment_at(&incoming, height)?;
+            assert_eq!(
+                net.verify_payment_at(&outgoing, height).is_ok(),
+                height >= 3
+            );
+        }
+        let plan = Network::mainnet_plan(net.start())?;
+        assert!(!plan.permits(suite, 2));
+        assert!(plan.permits(suite, 3));
+        assert!(plan.verify_payment_at(&outgoing, 3).is_err());
+        for other in [
+            Network::default(),
+            Network::testnet(),
+            Network::rotation(),
+            Network::dev(net.domain(), net.start())?,
+        ] {
+            assert!(!other.permits(suite, u64::MAX));
+        }
+        let mut changed = outgoing.clone();
+        changed.amount += 1;
+        assert!(net.verify_payment_at(&changed, 3).is_err());
+        let mut changed = outgoing.clone();
+        changed.public_key.replace_range(..2, "02");
+        assert!(net.verify_payment_at(&changed, 3).is_err());
+        let mut changed = outgoing;
+        changed.signature.pop();
+        assert!(net.verify_payment_at(&changed, 3).is_err());
         Ok(())
     }
 

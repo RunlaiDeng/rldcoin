@@ -185,7 +185,7 @@ fn public_testnet_rehearsal_and_research_never_share_history() -> Result<()> {
     );
     assert_eq!(
         rehearsal.id(),
-        "7e57918e2b6c7885c2720e875106c21a6532d3cb2a031194a552e2814697556f"
+        "31517f81a2f0d6cbc6e3795ed58d6f107656520a4989fe535c041011abfc3cec"
     );
     let domains = [
         Network::default(),
@@ -205,7 +205,7 @@ fn public_testnet_rehearsal_and_research_never_share_history() -> Result<()> {
         assert_eq!(parent.total_work, 0);
         if !net.is_dev() {
             assert_eq!(net.costs(), (65536, 3));
-            assert_eq!(parent.next_difficulty, 64);
+            assert_eq!(parent.next_difficulty, if net.is_v2() { 4 } else { 64 });
         }
         #[cfg(feature = "wallet")]
         let payment = sender.pay(&net.id(), &recipient, 123, 1, 1)?;
@@ -234,7 +234,7 @@ fn monetary_plan_is_reviewable_but_needs_two_matching_build_pins() -> Result<()>
     // Offline test fixture only. No date in this test represents a launch.
     let time = "1900000000";
     let plan = Network::mainnet_plan(time.parse()?)?;
-    let id = "790e3703f387675ce96ab1b6b5b15afc7cc3e869f7211842a3c58bdd677b7884";
+    let id = "90d9b646b9784efe46dfcc030aa4e3e0ebfdfbe3113a692e88d1b01c252a55f9";
     assert_eq!(plan.id(), id);
     assert_eq!(plan.genesis().issued, 0);
     assert_eq!(Network::from_pins(Some(time), Some(id))?, plan);
@@ -357,5 +357,65 @@ fn transfers_and_fees_commit_together_only_after_verification() -> Result<()> {
     assert_eq!(state[&recipient].balance, 40);
     assert_eq!(state[&miner].balance, ATOMS + 5);
     assert_eq!(state.values().map(|a| a.balance).sum::<u128>(), tip.issued);
+    Ok(())
+}
+
+#[test]
+fn v2_low_work_start_and_delayed_blocks_use_actual_work() -> Result<()> {
+    let net = Network::candidate(1_700_000_000)?;
+    let parent = net.genesis();
+    let time = parent.timestamp;
+    assert_eq!(parent.next_difficulty, 4);
+    for (gap, work) in [(0, 4), (59, 4), (60, 2), (119, 2), (120, 1), (3600, 1)] {
+        assert_eq!(net.required_work(&parent, time + gap), work);
+    }
+    let mut high = parent.clone();
+    high.next_difficulty = MAX_DIFFICULTY;
+    assert_eq!(net.required_work(&high, u64::MAX), 1);
+    assert_eq!(
+        Network::testnet().required_work(&high, u64::MAX),
+        MAX_DIFFICULTY
+    );
+    let mut state = Accounts::new();
+    let miner = "01".repeat(32);
+    let mut b = net
+        .mine(&parent, &state, &miner, vec![], time + 120, 1)?
+        .unwrap();
+    assert_eq!(b.difficulty, 1);
+    assert!(net.verify(&parent, &mut state, &b, time + 89).is_err());
+    b.difficulty = 4;
+    assert!(net.shape(&parent, &b).is_err());
+    b.difficulty = 1;
+    let tip = net.verify(&parent, &mut state, &b, time + 120)?;
+    assert_eq!(
+        (tip.issued, tip.total_work, tip.next_difficulty),
+        (ATOMS, 1, 1)
+    );
+    assert_eq!(tip.state_root, net.state_root(&state, ATOMS)?);
+    Ok(())
+}
+
+#[test]
+fn v2_regular_windows_include_the_boundary_gap_and_recover() -> Result<()> {
+    let net = Network::candidate(100)?;
+    let mut parent = net.genesis();
+    let mut b = net
+        .job(&parent, &Accounts::new(), &"12".repeat(32), vec![], 101)?
+        .block;
+    for (span, next) in [(59, 8), (60, 4), (80, 4), (120, 4), (121, 2)] {
+        parent.height = 7;
+        b.height = 8;
+        parent.timestamp = parent.window_start + span - 1;
+        b.timestamp = parent.timestamp + 1;
+        assert_eq!(net.next_target(&parent, &b), (b.timestamp, next));
+    }
+    b.timestamp = parent.timestamp + 60;
+    b.difficulty = net.required_work(&parent, b.timestamp);
+    assert_eq!(net.next_target(&parent, &b), (b.timestamp, 2));
+    parent.window_start = b.timestamp;
+    parent.next_difficulty = 2;
+    b.height = 16;
+    b.timestamp += 50;
+    assert_eq!(net.next_target(&parent, &b), (b.timestamp, 4));
     Ok(())
 }

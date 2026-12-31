@@ -8,18 +8,26 @@ use serde::{
 };
 use std::{collections::BTreeMap, fmt, ops::Index, sync::Arc};
 
+mod merkle;
+use merkle::Cached;
+
 const LEAF_LIMIT: usize = 64;
 type Leaf = Vec<(String, Account)>;
 type Page = Vec<Arc<Leaf>>;
-type Directory = BTreeMap<[u8; 2], Arc<Page>>;
+// Store sixteen adjacent 16-bit buckets together on a 12-bit prefix.
+// Local page and 64-row leaf boundaries have no consensus meaning.
+type Group = BTreeMap<u8, Arc<Cached<Page>>>;
+type Directory = BTreeMap<[u8; 2], Arc<Cached<Group>>>;
 
-#[derive(Clone, Debug, Default, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Accounts {
     pages: Arc<Directory>,
     len: usize,
 }
 
 // Page boundaries may differ for identical states built in different orders.
+impl Eq for Accounts {}
+
 impl PartialEq for Accounts {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.pages, &other.pages)
@@ -27,11 +35,12 @@ impl PartialEq for Accounts {
     }
 }
 
-fn prefix(key: &str) -> [u8; 2] {
-    let mut bytes = [0; 2];
+fn prefix(key: &str) -> ([u8; 2], u8) {
+    let mut bytes = [0; 3];
     let n = key.len().min(bytes.len());
     bytes[..n].copy_from_slice(&key.as_bytes()[..n]);
-    bytes
+    let [a, b, c] = bytes;
+    ([a, b], c)
 }
 
 // Every stored leaf is nonempty. Keys smaller than the entire range
@@ -59,7 +68,9 @@ impl Accounts {
     }
 
     pub fn get(&self, key: &str) -> Option<&Account> {
-        let page = self.pages.get(&prefix(key))?;
+        let (p, q) = prefix(key);
+        let page = self.pages.get(&p)?.data.get(&q)?;
+        let page = &page.data;
         let leaf = &page[bucket(page, key)];
         Some(&leaf[locate(leaf, key).ok()?].1)
     }
@@ -69,7 +80,9 @@ impl Accounts {
     }
 
     pub fn get_mut(&mut self, key: &str) -> Option<&mut Account> {
-        let page = Arc::make_mut(Arc::make_mut(&mut self.pages).get_mut(&prefix(key))?);
+        let (p, q) = prefix(key);
+        let group = Arc::make_mut(Arc::make_mut(&mut self.pages).get_mut(&p)?).edit();
+        let page = Arc::make_mut(group.get_mut(&q)?).edit();
         let i = bucket(page, key);
         let leaf = &mut page[i];
         let at = locate(leaf, key).ok()?;
@@ -77,11 +90,9 @@ impl Accounts {
     }
 
     pub fn insert(&mut self, key: String, value: Account) -> Option<Account> {
-        let page = Arc::make_mut(
-            Arc::make_mut(&mut self.pages)
-                .entry(prefix(&key))
-                .or_default(),
-        );
+        let (p, q) = prefix(&key);
+        let group = Arc::make_mut(Arc::make_mut(&mut self.pages).entry(p).or_default()).edit();
+        let page = Arc::make_mut(group.entry(q).or_default()).edit();
         // The disk table streams keys in order. Append directly to the last
         // leaf, starting a fresh one when it fills.
         let append = page
@@ -122,9 +133,10 @@ impl Accounts {
     }
 
     pub fn remove(&mut self, key: &str) -> Option<Account> {
-        let p = prefix(key);
+        let (p, q) = prefix(key);
         let pages = Arc::make_mut(&mut self.pages);
-        let page = Arc::make_mut(pages.get_mut(&p)?);
+        let group = Arc::make_mut(pages.get_mut(&p)?).edit();
+        let page = Arc::make_mut(group.get_mut(&q)?).edit();
         let i = bucket(page, key);
         let bucket = &mut page[i];
         let at = locate(bucket, key).ok()?;
@@ -134,7 +146,10 @@ impl Accounts {
         if leaf.is_empty() {
             page.remove(i);
             if page.is_empty() {
-                pages.remove(&p);
+                group.remove(&q);
+                if group.is_empty() {
+                    pages.remove(&p);
+                }
             }
         }
         Some(removed)
@@ -143,7 +158,8 @@ impl Accounts {
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&String, &Account)> {
         self.pages
             .values()
-            .flat_map(|p| p.iter())
+            .flat_map(|group| group.data.values())
+            .flat_map(|p| p.data.iter())
             .flat_map(|l| l.iter())
             .map(|(key, value)| (key, value))
     }
@@ -260,13 +276,16 @@ mod tests {
         let mut reverse: Accounts = flat.clone().into_iter().rev().collect();
         assert_eq!(ordered, reverse);
         assert_eq!(serde_json::to_vec(&ordered)?, serde_json::to_vec(&flat)?);
-        let page = &ordered.pages[b"00"];
+        let page = &ordered.pages[b"00"].data[&b'0'].data;
         assert_eq!(page.len(), 4096 / LEAF_LIMIT);
         assert!(page.iter().all(|l| (1..=LEAF_LIMIT).contains(&l.len())));
         let mut next = ordered.clone();
         next.get_mut(ordered.keys().next().unwrap()).unwrap().nonce = 0;
         let untouched = page.len() - 1;
-        assert!(Arc::ptr_eq(&page[untouched], &next.pages[b"00"][untouched]));
+        assert!(Arc::ptr_eq(
+            &page[untouched],
+            &next.pages[b"00"].data[&b'0'].data[untouched]
+        ));
         assert_eq!(ordered.values().next().unwrap().nonce, 1);
 
         // Remove whole leaves, including the first one. Reintroduce the
