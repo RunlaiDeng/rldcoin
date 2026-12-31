@@ -556,6 +556,60 @@ impl Chain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v2_genesis_inscription_survives_recovery_and_is_checked_on_open() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("rld-genesis-{:032x}", rand::random::<u128>()));
+        let net = Network::candidate(10)?;
+        let id = net.id();
+        let mut chain = Chain::open(&dir, net.clone(), 1000)?;
+        let first = net
+            .mine(
+                chain.tip(),
+                chain.accounts(),
+                &"1".repeat(64),
+                vec![],
+                130,
+                1,
+            )?
+            .context("difficulty one")?;
+        chain.insert(first, 1000)?;
+        drop(chain);
+        let chain = Chain::open(&dir, net.clone(), 1000)?;
+        let backup = dir.join("backup");
+        chain.backup(&backup, 1000)?;
+        let (restored, _) = Chain::recover(
+            &backup,
+            &dir.join("restored"),
+            net.clone(),
+            Some(&chain.tip.id),
+            1000,
+        )?;
+        for c in [&chain, &restored] {
+            let genesis = c.disk.entry(&c.disk.at(0)?)?;
+            assert_eq!(genesis.tip, net.genesis());
+            assert_eq!(
+                genesis.tip.genesis_message.as_deref(),
+                Some("铸造于地球\n愿有一天，地球二字不再多余")
+            );
+            assert!(c.tip().genesis_message.is_none());
+        }
+        drop(restored);
+        // Leave the recorded network ID and the block at height one intact.
+        let mut altered = chain.disk.entry(&id)?;
+        altered.tip.genesis_message = None;
+        let tx = chain.disk.db.begin_write()?;
+        tx.open_table(ENTRIES)?
+            .insert(id.as_str(), encode(&altered)?.as_slice())?;
+        tx.commit()?;
+        drop(chain);
+        assert!(
+            matches!(Chain::open_fast(&dir, net, 1000), Err(e) if e.to_string() == "genesis mismatch")
+        );
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     #[test]
     fn atomic_snapshot_and_independent_full_replay() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("rld-replay-{:032x}", rand::random::<u128>()));

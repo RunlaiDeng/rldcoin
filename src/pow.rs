@@ -1,4 +1,5 @@
-//! The only genesis data are public rules. Cumulative work and issuance are
+//! Genesis commits the public rules and, on V2, a fixed inscription.
+//! Cumulative work and issuance are
 //! derived from the parent, never accepted from a peer or local checkpoint.
 use crate::{
     ATOMS, CAP,
@@ -21,6 +22,8 @@ pub const INTERVAL: u64 = 10;
 pub const FUTURE_SECONDS: u64 = 30;
 const START: u64 = 1_798_588_800;
 const RULES: &[u8] = b"RLD-OPEN-POW-1/MLDSA65/ARGON2ID19/ACCOUNTS/NO-ALLOC";
+// Consensus bytes: one LF, no BOM or final newline, independent of checkout EOL.
+const GENESIS_MESSAGE: &str = "铸造于地球\n愿有一天，地球二字不再多余";
 const MAX_DIFFICULTY: u64 = 1 << 48;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +62,9 @@ pub struct Block {
 pub struct Tip {
     pub id: String,
     pub height: u64,
+    /// Only the V2 height-zero record carries the inscription.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genesis_message: Option<String>,
     pub timestamp: u64,
     pub total_work: u128,
     pub issued: u128,
@@ -343,6 +349,9 @@ impl Network {
         }
         hash.update(CAP.to_be_bytes());
         hash.update(ATOMS.to_be_bytes());
+        if self.is_v2() {
+            add_text(&mut hash, GENESIS_MESSAGE);
+        }
         hex::encode(hash.finalize())
     }
 
@@ -352,6 +361,7 @@ impl Network {
         Tip {
             id,
             height: 0,
+            genesis_message: self.is_v2().then(|| GENESIS_MESSAGE.to_owned()),
             timestamp: self.start,
             total_work: 0,
             issued: 0,
@@ -431,6 +441,9 @@ impl Network {
     }
 
     fn shape(&self, parent: &Tip, block: &Block) -> Result<()> {
+        if self.is_v2() && parent.height == 0 {
+            ensure!(parent == &self.genesis(), "genesis mismatch");
+        }
         ensure!(
             block.network == self.id() && block.parent == parent.id,
             "wrong network or parent"
@@ -493,6 +506,7 @@ impl Network {
         Ok(Tip {
             id: hex::encode(digest),
             height: block.height,
+            genesis_message: None,
             timestamp: block.timestamp,
             issued: next.issued,
             total_work,

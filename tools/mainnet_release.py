@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from verify_release import MAINNET, PRODUCTION, check_profile, inventory, pinned, profile, verify
@@ -34,7 +35,8 @@ def build(start, network, dest):
             src = ROOT / ("clients/open_node.py" if name == "open_node.py" else name)
             (kit / name).parent.mkdir(exist_ok=True)
             shutil.copy2(src, kit / name)
-        (kit / "mainnet.json").write_text(json.dumps(expected, indent=2) + "\n", encoding="ascii", newline="\n")
+        (kit / "mainnet.json").write_text(json.dumps(expected, indent=2, ensure_ascii=False) + "\n",
+                                          encoding="utf-8", newline="\n")
         (kit / "SHA256SUMS").write_bytes(inventory(kit))
         result = verify(kit, start, network)
         kit.rename(dest)
@@ -53,7 +55,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         if args.command == "plan":
-            print(json.dumps(profile(MAINNET, args.start, 64, plan=True)))
+            sys.stdout.reconfigure(encoding="utf-8")
+            print(json.dumps(profile(MAINNET, args.start, 64, plan=True), ensure_ascii=False))
         else:
             print(json.dumps(build(args.start, args.network, args.dest)))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

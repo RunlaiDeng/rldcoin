@@ -11,6 +11,7 @@ import struct
 
 MAINNET = "open-mainnet-2"
 CANDIDATE = "mainnet-rehearsal-2"
+GENESIS_MESSAGE = "铸造于地球\n愿有一天，地球二字不再多余"
 COMMON = {"open_node.py", "LICENSE", "spec/OPEN_POW.md", "spec/ARCHIVE.md", "tools/verify_release.py"}
 V2_DOCS = {"docs/RELEASE.zh-CN.md", "docs/HISTORY.zh-CN.md", "spec/SPENDING.md", "spec/V2.md"}
 PRODUCTION = COMMON | V2_DOCS | {"mainnet.json"}
@@ -38,6 +39,9 @@ def profile(domain, start, limit, *, plan=False):
                struct.pack(">Q", len(name)) + name + b"\x00" +
                struct.pack(">QII7Q", start, 65_536, 3, *fields) +
                cap.to_bytes(16, "big") + atoms.to_bytes(16, "big"))
+    if v2:
+        message = GENESIS_MESSAGE.encode("utf-8")
+        genesis += struct.pack(">Q", len(message)) + message
     net = hashlib.sha256(genesis).hexdigest()
     prefix = b"RLD-OPEN-STATE-2" if v2 else b"RLD-OPEN-STATE-1"
     empty = prefix + struct.pack(">Q", 64) + net.encode("ascii") + bytes(24)
@@ -53,6 +57,7 @@ def profile(domain, start, limit, *, plan=False):
     if rotation:
         result["additional_spending"] = dict(suite="ML-DSA-87", tag="02", from_height=3)
     if v2:
+        result["genesis_message"] = GENESIS_MESSAGE
         result["additional_spending"] = dict(suite="SLH-DSA-SHA2-192s", tag="03", from_height=3)
         result["state_commitment"] = "merkle16-v2"
         result["slow_seconds"] = 60

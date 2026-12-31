@@ -14,14 +14,18 @@ else:
 CHECK = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/verify_release.py"))
 # Public test vector, never a launch declaration.
 START = 1_900_000_000
-NETWORK = "90d9b646b9784efe46dfcc030aa4e3e0ebfdfbe3113a692e88d1b01c252a55f9"
+NETWORK = "2bb76cab663856989ac67c11004e2c2445b997bcfa26d09eb0aa73377fdf48cd"
+MESSAGE = "铸造于地球\n愿有一天，地球二字不再多余"
 
 
 class ReleaseTests(unittest.TestCase):
     def test_profile_uses_explicit_pins(self):
         row = CHECK["pinned"](START, NETWORK)
-        self.assertEqual(row["genesis_state"], "f7ef01641828fafbbb8f4f22bf089abe06539636f12f291059758effff29bdf6")
-        self.assertNotEqual(row["network"], CHECK["profile"](CHECK["CANDIDATE"], START, 64)["network"])
+        self.assertEqual(row["genesis_state"], "a8a55df1f3e0971dd76702a8d8702d3495e0943cb917cf1fb688b8679e367d5b")
+        rehearsal = CHECK["profile"](CHECK["CANDIDATE"], START, 64)
+        self.assertEqual(rehearsal["network"], "8984d105d7a6bed58a6f9b3afb406865d0c430b2450369bdb36600bf40a554e6")
+        for net in (row, rehearsal):
+            self.assertEqual(net["genesis_message"], MESSAGE)
         for start, network in [(0, NETWORK), (2**64, NETWORK), (START + 1, NETWORK),
                                (START, None), (None, NETWORK), (START, NETWORK.upper())]:
             with self.subTest(start=start, network=network), self.assertRaises(ValueError):
@@ -53,6 +57,8 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(folder, START, NETWORK, digest)
             for change in [dict(monetary=1), dict(plan_only=True), dict(genesis_allocation="1"),
+                           dict(genesis_message=MESSAGE + "\n"), dict(genesis_message=MESSAGE.replace("\n", "\r\n")),
+                           dict(genesis_message=MESSAGE.replace("，", ",")),
                            dict(start=START + 1), dict(genesis_state="ff" * 32)]:
                 profile.write_text(json.dumps(row | change))
                 sums.write_bytes(CHECK["inventory"](folder))
@@ -69,7 +75,9 @@ class ReleaseTests(unittest.TestCase):
             for filename, domain, limit in [("network.json", "open-research", 32),
                                              ("testnet.json", "open-testnet-1", 64),
                                              ("rotation.json", "open-rotation-1", 25)]:
-                (folder / filename).write_text(json.dumps(CHECK["profile"](domain, 1798588800, limit)))
+                row = CHECK["profile"](domain, 1798588800, limit)
+                self.assertNotIn("genesis_message", row)
+                (folder / filename).write_text(json.dumps(row))
             sums = folder / "SHA256SUMS"
             sums.write_bytes(CHECK["inventory"](folder))
             verify = CHECK["verify"]
@@ -90,7 +98,7 @@ class ReleaseTests(unittest.TestCase):
             exe = Path(name) / "rld"
             row = CHECK["pinned"](START, NETWORK)
             profile = exe.with_name("mainnet.json")
-            profile.write_text(json.dumps(row))
+            profile.write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
             with patch.object(app, "run_json", return_value=row) as run:
                 self.assertEqual(app.mainnet_profile(exe, NETWORK), row)
                 run.assert_called_once_with([str(exe), "--mainnet", "network"])

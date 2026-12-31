@@ -30,7 +30,7 @@ class Trial:
     def run(self, *args, password=False):
         # An isolated key client can sign for a node built without wallet support.
         exe = self.signer if args[0] in ("wallet", "sign") else self.cmd[0]
-        result = subprocess.run([exe, *self.cmd[1:], *args], cwd=self.root, text=True,
+        result = subprocess.run([exe, *self.cmd[1:], *args], cwd=self.root, encoding="utf-8",
                                 input=self.password if password else None,
                                 capture_output=True, timeout=180)
         check(result.returncode == 0, result.stderr)

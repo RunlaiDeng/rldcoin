@@ -311,6 +311,7 @@ fn network_report(net: &Network, plan: bool) -> Result<()> {
             json!({"suite":"ML-DSA-87", "tag":"02", "from_height":Network::ROTATION_HEIGHT});
     }
     if net.is_v2() {
+        info["genesis_message"] = json!(genesis.genesis_message);
         info["additional_spending"] = json!({"suite":"SLH-DSA-SHA2-192s", "tag":"03", "from_height":Network::ROTATION_HEIGHT});
         info["state_commitment"] = json!("merkle16-v2");
         info["slow_seconds"] = json!(rld::pow::SLOW_SECONDS);

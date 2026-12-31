@@ -72,7 +72,7 @@ jobs:
         run: cargo run --locked --offline --release --example slh_capacity
       - name: Verify a pinned build fixture without publishing it
         env:
-          FIXTURE_ID: 90d9b646b9784efe46dfcc030aa4e3e0ebfdfbe3113a692e88d1b01c252a55f9
+          FIXTURE_ID: 2bb76cab663856989ac67c11004e2c2445b997bcfa26d09eb0aa73377fdf48cd
         shell: bash
         run: |
           python -B tools/mainnet_release.py build --start 1900000000 --network "$FIXTURE_ID"

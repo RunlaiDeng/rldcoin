@@ -73,6 +73,7 @@ pub(super) fn unpack(id: &str, value: &[u8]) -> Result<Entry> {
     let tip = Tip {
         id: id.to_owned(),
         height: u64::from_be_bytes(take(&mut bytes)?),
+        genesis_message: None,
         timestamp: u64::from_be_bytes(take(&mut bytes)?),
         total_work: u128::from_be_bytes(take(&mut bytes)?),
         issued: u128::from_be_bytes(take(&mut bytes)?),

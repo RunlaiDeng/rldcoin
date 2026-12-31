@@ -185,7 +185,7 @@ fn public_testnet_rehearsal_and_research_never_share_history() -> Result<()> {
     );
     assert_eq!(
         rehearsal.id(),
-        "31517f81a2f0d6cbc6e3795ed58d6f107656520a4989fe535c041011abfc3cec"
+        "8984d105d7a6bed58a6f9b3afb406865d0c430b2450369bdb36600bf40a554e6"
     );
     let domains = [
         Network::default(),
@@ -200,6 +200,13 @@ fn public_testnet_rehearsal_and_research_never_share_history() -> Result<()> {
     let recipient = "cd".repeat(32);
     for (i, net) in domains.iter().enumerate() {
         let parent = net.genesis();
+        assert_eq!(parent.genesis_message.is_some(), net.is_v2());
+        assert_eq!(
+            serde_json::to_value(&parent)?
+                .get("genesis_message")
+                .is_some(),
+            net.is_v2()
+        );
         assert_eq!(parent.issued, 0);
         assert_eq!(parent.id, net.id());
         assert_eq!(parent.total_work, 0);
@@ -234,9 +241,17 @@ fn monetary_plan_is_reviewable_but_needs_two_matching_build_pins() -> Result<()>
     // Offline test fixture only. No date in this test represents a launch.
     let time = "1900000000";
     let plan = Network::mainnet_plan(time.parse()?)?;
-    let id = "90d9b646b9784efe46dfcc030aa4e3e0ebfdfbe3113a692e88d1b01c252a55f9";
+    let id = "2bb76cab663856989ac67c11004e2c2445b997bcfa26d09eb0aa73377fdf48cd";
     assert_eq!(plan.id(), id);
     assert_eq!(plan.genesis().issued, 0);
+    assert_eq!(
+        plan.genesis().genesis_message.as_deref(),
+        Some("铸造于地球\n愿有一天，地球二字不再多余")
+    );
+    assert_eq!(
+        plan.genesis().state_root,
+        "a8a55df1f3e0971dd76702a8d8702d3495e0943cb917cf1fb688b8679e367d5b"
+    );
     assert_eq!(Network::from_pins(Some(time), Some(id))?, plan);
     assert!(Network::from_pins(None, None).is_err());
     assert!(Network::from_pins(None, Some(id)).is_err());
@@ -382,11 +397,18 @@ fn v2_low_work_start_and_delayed_blocks_use_actual_work() -> Result<()> {
         .mine(&parent, &state, &miner, vec![], time + 120, 1)?
         .unwrap();
     assert_eq!(b.difficulty, 1);
+    assert_eq!(b.parent, net.id());
+    let mut altered = parent.clone();
+    altered.genesis_message = Some(format!("{GENESIS_MESSAGE}\n"));
+    assert!(net.shape(&altered, &b).is_err());
+    altered.genesis_message = None;
+    assert!(net.shape(&altered, &b).is_err());
     assert!(net.verify(&parent, &mut state, &b, time + 89).is_err());
     b.difficulty = 4;
     assert!(net.shape(&parent, &b).is_err());
     b.difficulty = 1;
     let tip = net.verify(&parent, &mut state, &b, time + 120)?;
+    assert!(tip.genesis_message.is_none());
     assert_eq!(
         (tip.issued, tip.total_work, tip.next_difficulty),
         (ATOMS, 1, 1)
