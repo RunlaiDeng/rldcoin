@@ -22,8 +22,9 @@ use rustls::{
     sign::CertifiedKey,
 };
 
-pub(super) const ALPN: &[u8] = b"rld-pow/1";
-pub(super) const RELAY: &[u8] = b"rld-pow/2";
+// One application protocol for every network. Both endpoints require the
+// active tip and the binary relay, including for a single payment.
+const ALPN: &[u8] = super::ALPN.as_bytes();
 
 #[derive(Debug)]
 struct RawKey(WebPkiSupportedAlgorithms);
@@ -138,7 +139,7 @@ impl Identity {
             .with_protocol_versions(versions)?
             .with_client_cert_verifier(verifier)
             .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(cert)));
-        client.alpn_protocols = vec![RELAY.to_vec(), ALPN.to_vec()];
+        client.alpn_protocols = vec![ALPN.to_vec()];
         server.alpn_protocols = client.alpn_protocols.clone();
         client.resumption = Resumption::disabled();
         server.send_tls13_tickets = 0;
@@ -224,7 +225,7 @@ impl Write for Socket {
 impl Identity {
     fn check(&self, connection: &rustls::CommonState) -> anyhow::Result<()> {
         anyhow::ensure!(
-            matches!(connection.alpn_protocol(), Some(ALPN | RELAY))
+            connection.alpn_protocol() == Some(ALPN)
                 && connection.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3)
                 && connection.negotiated_key_exchange_group().map(|g| g.name())
                     == Some(rustls::NamedGroup::X25519MLKEM768),
@@ -309,31 +310,29 @@ mod tests {
     }
 
     #[test]
-    fn either_legacy_endpoint_negotiates_the_original_protocol() -> anyhow::Result<()> {
-        for (old_client, old_server) in [(true, false), (false, true), (false, false)] {
-            let mut server = Identity::new()?;
-            let mut client = Identity::new()?;
-            if old_client {
-                Arc::get_mut(&mut client.client).unwrap().alpn_protocols = vec![ALPN.to_vec()];
+    fn requires_current_alpn_in_both_directions() -> anyhow::Result<()> {
+        for protocols in [
+            vec![],
+            vec![b"rld-pow/1".to_vec()],
+            vec![b"rld-pow/2".to_vec(), b"rld-pow/1".to_vec()],
+        ] {
+            for replace_client in [false, true] {
+                let mut server = Identity::new()?;
+                let mut client = Identity::new()?;
+                assert_eq!(client.client.alpn_protocols, [ALPN.to_vec()]);
+                assert_eq!(server.server.alpn_protocols, [ALPN.to_vec()]);
+                if replace_client {
+                    Arc::get_mut(&mut client.client).unwrap().alpn_protocols = protocols.clone();
+                } else {
+                    Arc::get_mut(&mut server.server).unwrap().alpn_protocols = protocols.clone();
+                }
+                let listener = TcpListener::bind("127.0.0.1:0")?;
+                let addr = listener.local_addr()?;
+                let worker =
+                    thread::spawn(move || server.accept(listener.accept().unwrap().0).is_err());
+                assert!(client.connect(addr).is_err());
+                assert!(worker.join().unwrap());
             }
-            if old_server {
-                Arc::get_mut(&mut server.server).unwrap().alpn_protocols = vec![ALPN.to_vec()];
-            }
-            let expected = if old_client || old_server {
-                ALPN
-            } else {
-                RELAY
-            };
-            let listener = TcpListener::bind("127.0.0.1:0")?;
-            let addr = listener.local_addr()?;
-            let worker = thread::spawn(move || -> anyhow::Result<()> {
-                let stream = server.accept(listener.accept()?.0)?;
-                assert_eq!(stream.conn.alpn_protocol(), Some(expected));
-                Ok(())
-            });
-            let stream = client.connect(addr)?;
-            assert_eq!(stream.conn.alpn_protocol(), Some(expected));
-            worker.join().unwrap()?;
         }
         Ok(())
     }
@@ -347,6 +346,7 @@ mod tests {
         let client_key = client.public.clone();
         let worker = thread::spawn(move || -> anyhow::Result<()> {
             let mut stream = server.accept(listener.accept()?.0)?;
+            assert_eq!(stream.conn.alpn_protocol(), Some(ALPN));
             assert_eq!(stream.conn.peer_certificates().unwrap()[0], client_key);
             stream.write_all(b"ok")?;
             stream.flush()?;

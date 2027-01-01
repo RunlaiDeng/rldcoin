@@ -13,9 +13,9 @@ DOMAIN = "foundation"
 BLOCKS = 33  # Include the first difficulty change.
 
 
-def exercise(root, node, writer):
-    def run(binary, *args, domain=DOMAIN, reject=False):
-        cmd = [binary, "--devnet", domain, "--start", "1", *args]
+def exercise(root, node):
+    def run(*args, domain=DOMAIN, reject=False):
+        cmd = [node, "--devnet", domain, "--start", "1", *args]
         p = subprocess.run(cmd, cwd=root, timeout=120, capture_output=True, text=True)
         if reject:
             if p.returncode != 1 or p.stdout:
@@ -25,8 +25,8 @@ def exercise(root, node, writer):
             raise RuntimeError(f"{cmd} failed: {p.stderr}")
         return json.loads(p.stdout.splitlines()[-1])
 
-    run(writer, "mine", "--data", "sole", "--to", MINER, "--blocks", str(BLOCKS))
-    ref = run(writer, "audit", "--data", "sole", "--address", MINER)
+    run("mine", "--data", "sole", "--to", MINER, "--blocks", str(BLOCKS))
+    ref = run("audit", "--data", "sole", "--address", MINER)
     if (ref["height"] != BLOCKS or ref["issued"] != str(BLOCKS * 10**24)
             or ref["balance"] != ref["issued"]):
         raise ValueError("unexpected supply or miner balance")
@@ -36,8 +36,8 @@ def exercise(root, node, writer):
             if report[key] != ref[key]:
                 raise ValueError(f"{key} differs from source audit")
 
-    run(writer, "backup", "--data", "sole", "--out", "backup.rlda")
-    run(writer, "export", "--data", "sole", "--out", "branch.jsonl")
+    run("backup", "--data", "sole", "--out", "backup.rlda")
+    run("export", "--data", "sole", "--out", "branch.jsonl")
 
     def fingerprints():
         return {p: hashlib.sha256((root / p).read_bytes()).digest()
@@ -48,15 +48,15 @@ def exercise(root, node, writer):
         ("sole", "from-db", ["--use-stored-tip"]),
         ("backup.rlda", "from-file", ["--expected-tip", ref["tip"]]),
     ):
-        restored = run(node, "recover", "--source", source, "--data", target, *proof)
+        restored = run("recover", "--source", source, "--data", target, *proof)
         if restored["archive"]["blocks"] != BLOCKS:
             raise ValueError(f"missing blocks after recovery from {source}")
-        compare(run(node, "audit", "--data", target, "--address", MINER))
+        compare(run("audit", "--data", target, "--address", MINER))
 
     verify = ("verify-branch", "--input", "branch.jsonl", "--address", MINER, "--expected-tip")
-    compare(run(node, *verify, ref["tip"]))
-    run(node, *verify, ref["network"], reject=True)  # Valid ID, wrong height.
-    run(node, *verify, ref["tip"], domain="elsewhere", reject=True)
+    compare(run(*verify, ref["tip"]))
+    run(*verify, ref["network"], reject=True)  # Valid ID, wrong height.
+    run(*verify, ref["tip"], domain="elsewhere", reject=True)
     if fingerprints() != original or (root / "var").exists():
         raise ValueError("source changed or an implicit ledger was created")
     print(json.dumps(dict(height=BLOCKS, issued=ref["issued"], tip=ref["tip"],
@@ -67,7 +67,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--node", type=Path,
                         default="target/release/rld" + (".exe" if os.name == "nt" else ""))
-    parser.add_argument("--previous", type=Path, help="older CLI that supports backup and export")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        exercise(Path(tmp).resolve(), args.node.resolve(), (args.previous or args.node).resolve())
+        exercise(Path(tmp).resolve(), args.node.resolve())

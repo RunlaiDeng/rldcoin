@@ -2,8 +2,8 @@
 
 This file specifies V1. For the new rehearsal and proposed mainnet, apply
 the [candidate rules](V2.md), including the distinct genesis, work schedule,
-Merkle commitment, second spending family and compact transport. V1 tests
-and research ledgers retain their existing rules.
+Merkle commitment and second spending family. All networks use the same
+compact relay. Research and test ledgers retain their own rules.
 
 This research ruleset has no membership list, signing committee, privileged
 transaction, hard-coded seed, trusted checkpoint, governance treasury or
@@ -28,7 +28,7 @@ Identifiers are SHA-256 digests represented as 64 lowercase hex characters.
 Fixed-width integers in commitments are big-endian. Text uses a u64 byte
 length followed by the bytes. The block digest covers the protocol tag,
 network, parent, height, Unix seconds, required difficulty, miner, state root,
-ordered payment count and IDs, and a u64 nonce. On open-research and legacy dev domains the limits are 32 payments
+ordered payment count and IDs, and a u64 nonce. On open-research and development domains the limits are 32 payments
 and 400 KiB of normalized compact JSON per block. Open-testnet-1, the rehearsal
 and the mainnet plan bind 64 payments and 800 KiB in their genesis IDs.
 Unknown fields are rejected. The wire JSON is not used for signing. Account
@@ -88,7 +88,7 @@ fee income, archive funding or mining profitability.
 ## Peer protocol, durability and delayed delivery
 
 Peers exchange length-prefixed public messages over TLS 1.3 with ALPN
-`rld-pow/2` or `rld-pow/1`, X25519MLKEM768 key exchange and ephemeral ML-DSA-65 raw public
+`rld-pow/3`, X25519MLKEM768 key exchange and ephemeral ML-DSA-65 raw public
 keys on both ends. This proves possession of the session's keys, not a
 long-term identity or reputation. Network data is verified independently.
 A seed can introduce peers but cannot name a valid tip. Sync uses block
@@ -98,18 +98,18 @@ Connection limits are local resource controls and impose no global node cap.
 Up to 32 explicit contacts can be resolved from multiple DNS names
 and local network-bound lists. Testnet and rehearsal clients wait for a
 successful exchange with a known, locally verified tip when starting a miner
-with bootstrap contacts. A peer cannot authorize a new state. Up to four
-expanded non-empty blocks fit one page, with up to 64 blocks during empty
-catch-up. The previous eight-block research format remains interoperable.
+with bootstrap contacts. A peer cannot authorize a new state. Each history page
+contains at most 64 blocks. Both encoded and reconstructed block data must
+fit within 3,276,800 bytes per page. Local writes group up to four blocks.
 
 ### Negotiated relay
 
-The preferred ALPN is `rld-pow/2`. If either endpoint offers only
-`rld-pow/1`, use the original Sync, Push and Status formats, including
-the original compact history on V2 networks. Never retry failed authentication
-as plaintext. The transport version is independent of network identity.
-Every command begins with a length-prefixed JSON request containing the
-network ID. Only the new ALPN enables Relay and Submit. All lengths below
+The only application protocol is `rld-pow/3`. Reject a missing or mismatched
+ALPN during the handshake. Never retry with plaintext. The transport version
+is independent of network identity. The local `network` command reports it
+in the `alpn` field. Every command begins with a
+length-prefixed JSON request containing the network ID. The commands are
+`Relay`, `Submit` and `Status`. All frame lengths below
 are four-byte big-endian payload lengths. All binary integers are unsigned
 and big-endian. Every ID uses its full 32 bytes.
 
@@ -167,8 +167,8 @@ including valid repeats. After flushing a multi-payment submission, the
 client can wait through the remaining portion of the original 12-second
 connection budget for the single reply. Incoming workers and single-payment
 requests keep the standard three-second idle timeout. A later failure does not roll back prior submissions.
-A legacy peer receives a separate Push request per payment. No acknowledgment
-provides block confirmation.
+A single payment uses the same Submit command with count 1. An
+acknowledgment confirms receipt only.
 
 ### Local durability
 

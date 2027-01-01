@@ -90,7 +90,7 @@ fn discovers_third_node_then_transfers_and_recovers_without_bootstrap() -> Resul
     assert_eq!(report["pending"], 0);
     assert_eq!(report["tip"], second);
     assert!(status(p.local_addr(), &"f".repeat(64), None).is_err());
-    // A fresh process identity may serve the old journal with no authority approval.
+    // A fresh process identity can serve the same database.
     let reopened = lab.open("b", &net)?;
     let _q = start(reopened.clone(), old_addr, vec![], None)?;
     wait(|| reopened.lock().unwrap().tip().id == second);
@@ -102,10 +102,10 @@ fn bidirectional_sync_downloads_multiple_pages_before_reorg() -> Result<()> {
     let lab = Lab::new()?;
     let net = Network::dev("multiframe-fork", 10_000)?;
     let (a, b) = (lab.open("a", &net)?, lab.open("b", &net)?);
-    for i in 1..=35 {
+    for i in 1..=67 {
         mine(&a, &"a".repeat(64), 10_000 + i * 10)?;
     }
-    for i in 1..=34 {
+    for i in 1..=66 {
         mine(&b, &"b".repeat(64), 10_000 + i)?;
     }
     let old = a.lock().unwrap().tip().clone();
@@ -145,22 +145,51 @@ fn bounded_frames_and_cached_discovery_scope() {
 }
 
 #[test]
+fn rejects_removed_sync_and_requires_valid_page_header() -> Result<()> {
+    let lab = Lab::new()?;
+    let net = Network::dev("strict-relay", 1000)?;
+    let local = "127.0.0.1:0".parse()?;
+    let peer = start(lab.open("a", &net)?, local, vec![], None)?;
+    let query = peer.shared.query(local)?;
+    let obsolete = json!({
+        "network": net.id(),
+        "command": {"Sync": {"port": 8888, "query": {
+            "locator": [net.id()], "known": [], "offset": 0
+        }}}
+    });
+    assert!(serde_json::from_value::<Request>(obsolete).is_err());
+    for (tip, blocks) in [
+        (Value::Null, 0),
+        (json!("abcd"), 0),
+        (json!(net.id()), CATCHUP_BLOCKS + 1),
+    ] {
+        let header = json!({"tip": tip, "hints": [], "offset": 0, "blocks": blocks, "keep": false});
+        let mut frame = Vec::new();
+        send(&mut frame, &header, CONTROL)?;
+        frame.extend_from_slice(&[0, 0, 0, 1, 0]);
+        let mut input = frame.as_slice();
+        assert!(peer.shared.read_relay_page(&mut input, &query).is_err());
+        // A bad header is rejected before reading any following data.
+        assert_eq!(input.len(), 5);
+    }
+    Ok(())
+}
+
+#[test]
 fn one_way_contacts_can_push_competing_forks_across_pages() -> Result<()> {
     let lab = Lab::new()?;
     let net = Network::dev("outbound-only", 10_000)?;
     let (a, b) = (lab.open("a", &net)?, lab.open("b", &net)?);
-    for i in 1..=10 {
+    for i in 1..=66 {
         mine(&a, &"a".repeat(64), 10_000 + i)?;
     }
-    for i in 1..=12 {
+    for i in 1..=68 {
         mine(&b, &"b".repeat(64), 10_000 + i)?;
     }
     let best = b.lock().unwrap().tip().clone();
     let p = start(a.clone(), "127.0.0.1:0".parse()?, vec![], None)?;
     // A manual, outbound-only exchange bypasses the automatic dial scheduler.
     let remote = Shared {
-        extended: false,
-        packed: false,
         identity: Identity::new()?,
         network: net.id(),
         chain: b,
@@ -194,6 +223,9 @@ fn live_seed_refresh_requires_verified_tip_before_mining() -> Result<()> {
     wait(|| node.caught_up());
     let view = status(node.local_addr(), &network.id(), None)?;
     assert_eq!(view["locator"], json!([network.id()]));
+    for key in ["address", "balance", "nonce"] {
+        assert!(view.get(key).is_none());
+    }
     assert_eq!(view["pruned_through"], 0);
     assert!(
         view["storage_bytes"]
@@ -206,7 +238,7 @@ fn live_seed_refresh_requires_verified_tip_before_mining() -> Result<()> {
 }
 
 #[test]
-fn extended_catchup_stays_bounded_and_does_not_trust_tip_claims() -> Result<()> {
+fn catchup_stays_bounded_and_does_not_trust_tip_claims() -> Result<()> {
     let lab = Lab::new()?;
     // Use a dev chain only here to exercise multi-page wire logic cheaply.
     let net = Network::dev("wire-pages", 1000)?;
@@ -219,8 +251,6 @@ fn extended_catchup_stays_bounded_and_does_not_trust_tip_claims() -> Result<()> 
     let shared =
         |chain: Arc<Mutex<Chain>>, addr: SocketAddr, other: SocketAddr| -> Result<Shared> {
             Ok(Shared {
-                extended: true,
-                packed: false,
                 identity: Identity::new()?,
                 network: net.id(),
                 chain,
@@ -242,7 +272,7 @@ fn extended_catchup_stays_bounded_and_does_not_trust_tip_claims() -> Result<()> 
     assert!(!second.book().caught_up());
     let mut page = first.page(two, &second.query(one)?)?;
     assert_eq!(page.blocks.len(), 6);
-    page.tip = Some("11".repeat(32));
+    page.tip = "11".repeat(32);
     second.receive(one, second.query(one)?, page)?;
     assert_eq!(*second.chain()?.tip(), *first.chain()?.tip());
     assert!(!second.book().caught_up());
@@ -270,8 +300,6 @@ fn compact_history_amortizes_pages_without_skipping_validation() -> Result<()> {
     let shared =
         |chain: Arc<Mutex<Chain>>, addr: SocketAddr, other: SocketAddr| -> Result<Shared> {
             Ok(Shared {
-                extended: true,
-                packed: true,
                 identity: Identity::new()?,
                 network: net.id(),
                 chain,
@@ -285,25 +313,29 @@ fn compact_history_amortizes_pages_without_skipping_validation() -> Result<()> {
     let two = "127.0.0.1:9922".parse()?;
     let first = shared(a, one, two)?;
     let second = shared(b, two, one)?;
-    let page = first.page(two, &second.query(one)?)?;
+    let query = second.query(one)?;
+    let page = first.page(two, &query)?;
     assert_eq!(page.blocks.len(), CATCHUP_BLOCKS);
-    let mut json = Vec::new();
-    send(&mut json, &page, PAGE)?;
+    let expanded = serde_json::to_vec(&page.blocks)?.len();
     let mut packed = Vec::new();
-    send_page(&mut packed, page, true)?;
-    println!(
-        "blocks={} json_bytes={} packed_bytes={}",
-        CATCHUP_BLOCKS,
-        json.len(),
-        packed.len()
+    relay::write_page(&mut packed, &net.id(), &query, page, true)?;
+    assert!(packed.len() < expanded / 2);
+    assert!(
+        second
+            .read_relay_page(&mut &packed[..packed.len() - 1], &query)
+            .is_err()
     );
-    assert!(packed.len() < json.len() / 2);
-    assert!(read_page(&mut &packed[..packed.len() - 1], true).is_err());
-    let page = read_page(&mut &packed[..], true)?;
-    assert!(second.receive(one, second.query(one)?, page)?);
-    let page = first.page(two, &second.query(one)?)?;
+    let (page, keep) = second.read_relay_page(&mut &packed[..], &query)?;
+    assert!(keep);
+    assert!(second.receive(one, query, page)?);
+    let query = second.query(one)?;
+    let page = first.page(two, &query)?;
     assert_eq!(page.blocks.len(), 1);
-    second.receive(one, second.query(one)?, page)?;
+    let mut next = Vec::new();
+    relay::write_page(&mut next, &net.id(), &query, page, false)?;
+    let (page, keep) = second.read_relay_page(&mut &next[..], &query)?;
+    assert!(!keep);
+    second.receive(one, query, page)?;
     assert_eq!(first.chain()?.tip(), second.chain()?.tip());
     assert_eq!(first.chain()?.accounts(), second.chain()?.accounts());
     Ok(())
@@ -322,6 +354,9 @@ fn batch_submission_preserves_order_and_individual_admission() -> Result<()> {
     let txs = (1..=65)
         .map(|nonce| funds.pay(&net.id(), &"ef".repeat(32), 1, 1, nonce))
         .collect::<Result<Vec<_>>>()?;
+    // Binary submissions are mandatory even for a single payment.
+    let obsolete = json!({"network": net.id(), "command": {"Push": txs[0]}});
+    assert!(serde_json::from_value::<Request>(obsolete).is_err());
     assert!(push_many(addr, &net.id(), &[]).is_err());
     assert!(push_many(addr, &net.id(), &txs).is_err());
     let err = push_many(addr, &net.id(), &[txs[0].clone(), txs[2].clone()]).unwrap_err();

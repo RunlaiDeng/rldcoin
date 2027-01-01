@@ -40,13 +40,15 @@ network ID. It starts at difficulty 4, adjusts every eight blocks and
 adapts to gaps in production. It uses incremental account commitments,
 compact history pages and both ML-DSA-65 and SLH-DSA-SHA2-192s spending keys
 from height 3. ML-DSA-65 alone authorizes spending at the first two heights.
-Existing test and research networks keep their rules. Back up data before
-updating. Older binaries cannot read newly written account, fork or shared-key
-rows directly. To roll back, restore a portable backup to a fresh directory.
+Each research profile keeps its consensus rules. Use an empty directory for
+a new ledger. Back up the node directory and wallet separately before any
+change. To restore a complete history, run `recover` with a validated
+portable backup in a fresh directory, then audit it against the recorded tip.
 
-New peers negotiate binary payments, exact inventory updates and reuse of
-pending payments and public keys. A legacy peer automatically selects the
-original TLS application protocol. For several signed payments, repeat
+All peers require TLS 1.3 and ALPN `rld-pow/3`. The node rejects a mismatched
+protocol at the handshake. The relay sends binary payments and exact
+inventory updates, reusing known transactions and public keys.
+For several signed payments, repeat
 `--input` with `submit` to share a handshake. See the
 [transport rules](spec/OPEN_POW.md#negotiated-relay) and
 [带宽与存储实测](https://github.com/RunlaiDeng/rldcoin/blob/main/docs/RELAY_BENCHMARK.md).
@@ -115,7 +117,7 @@ use `rld::branch::verify` or the CLI's `verify-branch` command.
 For a shared non-monetary trial, agree on a common Unix start and verify the
 rehearsal ID independently. The [deployment guide](docs/TESTNET.zh-CN.md)
 covers the node, monitor, desktop and offline evidence checks. The
-`--testnet` flag still selects the original testnet. Its observations do not
+`--testnet` flag still selects the public testnet. Its observations do not
 count toward the public rehearsal.
 
 ```sh
@@ -124,7 +126,7 @@ python3 -IB tools/soak.py --mainnet-candidate "$START" --network "${REHEARSAL_ID
 python3 clients/open_node.py --mainnet-candidate "$START" --network "$REHEARSAL_ID"
 ```
 
-## Join V1 or run locally
+## Join the public testnet or run locally
 
 Use Rust 1.98.0, a native C/C++ toolchain and CMake. From the repository root:
 
@@ -140,7 +142,7 @@ The desktop storage checkbox opts in to keeping the latest 86,400 heights of
 block bodies. Leave it unchecked on archive nodes.
 
 New bodies are compact and have local error correction. On a stopped full
-archive, use `repack` to migrate legacy rows or persist repairs, `backup` to
+archive, use `repack` to verify all branches and persist repairs, `backup` to
 save all branches on separate media, and `recover` to rebuild an independent
 ledger offline. See [single-node recovery](spec/ARCHIVE.md) for commands,
 tested failure boundaries and the versioned byte layout.
@@ -179,8 +181,8 @@ The mining service never needs the spending key. Confirmations are probabilistic
   network option selects the original research profile.
 - All received blocks are verified locally. Atomic disk snapshots accelerate
   restart. Use `inspect` for stopped-node state and `audit` for independent
-  full replay on an unpruned store. Old open-PoW journals migrate on first
-  open. Back up the directory first and never alternate client versions.
+  full replay on an unpruned store. A node refuses unsupported ledger
+  formats. Keep the source untouched and restore to a fresh directory.
 - Same-network archives support delayed delivery. A node rejects archives
   from other networks. No monetary mainnet starts automatically.
 
@@ -217,11 +219,3 @@ cargo run --locked --release --example economy
 cargo run --release --locked --example payment_capacity
 cargo run --release --locked --example storage_trial -- 50000
 ```
-
-## History
-
-The [retired prototypes](https://github.com/RunlaiDeng/rldcoin/tree/f8e60b538fe9649606f20c223d80c446cd384aaf/legacy)
-remain in Git history and the repository. Git source archives, the Cargo
-package, root build and node distribution exclude them. Never use those balances, keys or storage
-as input to a live node. Original open PoW source at
-[e9510af1](https://github.com/RunlaiDeng/rldcoin/tree/e9510af1ce155a34cb9f7ba550cf5bd3bd2a76f8).

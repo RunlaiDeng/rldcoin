@@ -13,10 +13,9 @@ use std::{
 const MAGIC: &[u8; 8] = b"RLDBAK01";
 
 impl ArchiveStats {
-    fn record(&mut self, format: Format) {
+    fn record(&mut self, corrected: bool) {
         self.blocks += 1;
-        self.legacy += u64::from(format == Format::Json);
-        self.corrected += u64::from(format == Format::Corrected);
+        self.corrected += u64::from(corrected);
     }
 }
 
@@ -59,48 +58,31 @@ impl Staged {
 }
 
 impl Chain {
-    /// Audit before rewriting. Bound both dirty bytes and the lifetime of
-    /// each read snapshot so that redb can reuse pages throughout migration.
+    /// Audit first, then persist correctable bodies and keys in bounded
+    /// transactions. An interruption leaves the remaining rows repairable.
     pub fn repack(&mut self, now: u64) -> Result<ArchiveStats> {
         self.audit(now)?;
         let mut stats = ArchiveStats::default();
-        let mut converted = false;
         let mut cursor: Option<(u64, String)> = None;
         loop {
             let mut changes = Vec::new();
-            let mut forks = Vec::new();
             let mut scanned = 0usize;
             let mut count = 0usize;
             {
                 let tx = self.disk.db.begin_read()?;
                 let rows = tx.open_table(BODIES)?;
-                let entries = tx.open_table(ENTRIES)?;
                 let start = cursor
                     .as_ref()
                     .map_or(Unbounded, |(h, id)| Excluded((*h, id.as_str())));
                 for row in rows.range((start, Unbounded))? {
                     let (key, value) = row?;
                     let (height, id) = key.value();
-                    let (block, format) = read_body(&tx, value.value(), height, id)?;
-                    stats.record(format);
-                    if matches!(format, Format::Json | Format::Corrected)
-                        || (format == Format::Protected && shared::eligible(&block)?)
-                    {
+                    let (block, corrected) = read_body(&tx, value.value(), height, id)?;
+                    stats.record(corrected);
+                    if corrected {
                         changes.push((height, id.to_owned(), block));
-                        converted = true;
                     }
-                    let old = entries.get(id)?.context("missing fork record")?;
-                    if record::outdated(old.value()) {
-                        let entry = record::unpack(id, old.value())?;
-                        let packed = record::pack(&entry)?;
-                        ensure!(
-                            record::unpack(id, &packed)? == entry,
-                            "lossy fork conversion"
-                        );
-                        forks.push((id.to_owned(), packed));
-                        stats.packed_forks += 1;
-                    }
-                    scanned += value.value().len() + old.value().len();
+                    scanned += value.value().len();
                     count += 1;
                     cursor = Some((height, id.to_owned()));
                     if count >= 256 || scanned >= 4 * 1024 * 1024 {
@@ -111,75 +93,24 @@ impl Chain {
             if count == 0 {
                 break;
             }
-            if changes.is_empty() && forks.is_empty() {
+            if changes.is_empty() {
                 continue;
             }
             let tx = self.disk.db.begin_write()?;
             {
-                let mut entries = tx.open_table(ENTRIES)?;
-                for (id, bytes) in forks {
-                    ensure!(
-                        entries.insert(id.as_str(), bytes.as_slice())?.is_some(),
-                        "fork record disappeared"
-                    );
-                }
                 let mut rows = tx.open_table(BODIES)?;
-                // Overwriting small rows leaves the old, nearly empty B-tree
-                // pages allocated. Rebuild this batch inside ONE transaction
-                // so neighboring pages can coalesce without a visible gap.
-                for (height, id, _) in &changes {
-                    ensure!(
-                        rows.remove(&(*height, id.as_str()))?.is_some(),
-                        "body disappeared"
-                    );
-                }
                 for (height, id, block) in changes {
                     let bytes = shared::store(&tx, &block, true)?;
                     ensure!(
                         rows.insert((height, id.as_str()), bytes.as_slice())?
-                            .is_none(),
-                        "duplicate replacement"
+                            .is_some(),
+                        "body disappeared"
                     );
                 }
-                tx.open_table(META)?
-                    .insert(COUNT, rows.len()?.to_be_bytes().as_slice())?;
             }
             tx.commit()?;
         }
-        // The account view was checked against a full replay above. Preserve
-        // crash consistency even when old and new snapshot rows coexist.
-        let mut accounts = self.balances.iter().peekable();
-        while accounts.peek().is_some() {
-            let mut batch = Vec::new();
-            {
-                let tx = self.disk.db.begin_read()?;
-                let rows = tx.open_table(ACCOUNTS)?;
-                for (key, account) in accounts.by_ref().take(1024) {
-                    let old = rows.get(key.as_str())?.context("missing account")?;
-                    if old.value().first() == Some(&b'{') {
-                        let packed = record::snapshot(account);
-                        ensure!(
-                            record::read_snapshot(&packed)? == *account,
-                            "lossy account conversion"
-                        );
-                        batch.push((key.as_str(), packed));
-                    }
-                }
-            }
-            if !batch.is_empty() {
-                let tx = self.disk.db.begin_write()?;
-                {
-                    let mut rows = tx.open_table(ACCOUNTS)?;
-                    for (key, packed) in batch {
-                        rows.insert(key, packed.as_slice())?;
-                        stats.packed_accounts += 1;
-                    }
-                }
-                tx.commit()?;
-            }
-        }
-        if converted || stats.packed_forks != 0 || stats.packed_accounts != 0 {
-            self.disk.compact()?;
+        if stats.corrected != 0 {
             self.audit(now)?;
         }
         Ok(stats)
@@ -203,8 +134,8 @@ impl Chain {
         for row in bodies.iter()? {
             let (key, value) = row?;
             let (h, id) = key.value();
-            let (block, format) = read_body(&tx, value.value(), h, id)?;
-            stats.record(format);
+            let (block, corrected) = read_body(&tx, value.value(), h, id)?;
+            stats.record(corrected);
             let bytes = protected_body(&block)?;
             out.write_all(&u32::try_from(bytes.len())?.to_be_bytes())?;
             out.write_all(&bytes)?;
@@ -276,7 +207,7 @@ impl Chain {
         let db = builder().open_read_only(path)?;
         let tx = db.begin_read()?;
         let meta = tx.open_table(META)?;
-        shared::check_network(&meta, &self.net().id())?;
+        let count = check_metadata(&meta, &self.net().id())?;
         ensure!(
             meta.get("pruned")?.context("missing watermark")?.value() == 0_u64.to_be_bytes(),
             "source was pruned"
@@ -288,22 +219,14 @@ impl Chain {
             "source tip mismatch"
         );
         let bodies = tx.open_table(BODIES)?;
-        let count = match meta.get(COUNT)? {
-            Some(n) => u64::from_be_bytes(n.value().try_into()?),
-            None => tx
-                .open_table(ENTRIES)?
-                .len()?
-                .checked_sub(1)
-                .context("missing genesis")?,
-        };
         ensure!(bodies.len()? == count, "incomplete body table");
         let mut stats = ArchiveStats::default();
         for row in bodies.iter()? {
             let (key, value) = row?;
             let (height, id) = key.value();
-            let (block, format) = read_body(&tx, value.value(), height, id)
+            let (block, corrected) = read_body(&tx, value.value(), height, id)
                 .with_context(|| format!("recover height {height}"))?;
-            stats.record(format);
+            stats.record(corrected);
             self.insert(block, now)?;
         }
         ensure!(
@@ -355,8 +278,7 @@ impl Chain {
             digest.update(hex::decode(&key.1)?);
             last = Some(key);
             self.insert(block, now)?;
-            stats.blocks += 1;
-            stats.corrected += u64::from(corrected);
+            stats.record(corrected);
         }
         ensure!(self.tip.id == stored_tip, "replayed tip mismatch");
         let mut checksum = [0u8; 32];

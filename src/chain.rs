@@ -3,14 +3,12 @@
 pub(crate) mod compact;
 mod disk;
 mod ecc;
-mod journal;
 use crate::{
     payment::{Account, Accounts, Payment},
     pow::{Block, MAX_TX, Network, Tip},
 };
 use anyhow::{Context, Result, ensure};
 use disk::Disk;
-use journal::Journal;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -19,14 +17,6 @@ use std::{
 
 pub const MAX_POOL: usize = 32 * MAX_TX;
 pub const MAX_LOCATOR: usize = 74;
-
-// Reader for the original research network journal.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Event {
-    Block(Block),
-    Payment(Payment),
-}
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -55,10 +45,7 @@ struct Pool {
 #[derive(Default, Debug, Serialize)]
 pub struct ArchiveStats {
     pub blocks: u64,
-    pub legacy: u64,
     pub corrected: u64,
-    pub packed_forks: u64,
-    pub packed_accounts: u64,
 }
 
 pub struct Chain {

@@ -128,10 +128,10 @@ class ObservationTests(unittest.TestCase):
 
     def test_observer_profile_rejects_other_networks(self):
         profile = dict(domain="open-testnet-1", network=soak.NETWORK, development=False, testnet=True,
-                       monetary=False, issuance_cap_atoms=str(soak.CAP))
+                       alpn=soak.verify_release.ALPN, monetary=False, issuance_cap_atoms=str(soak.CAP))
         with patch.object(soak, "call", return_value=profile):
             self.assertEqual(soak.profile(Path(__file__), PEERS)["peers"], PEERS)
-            for field, value in dict(domain="open-research", network="1" * 64,
+            for field, value in dict(domain="open-research", network="1" * 64, alpn=None,
                                      monetary=True, development=True, testnet=False, issuance_cap_atoms="1").items():
                 with self.subTest(field), self.assertRaises(ValueError):
                     with patch.object(soak, "call", return_value={**profile, field: value}):

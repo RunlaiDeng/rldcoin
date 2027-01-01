@@ -12,6 +12,7 @@ import struct
 MAINNET = "open-mainnet-2"
 CANDIDATE = "mainnet-rehearsal-2"
 GENESIS_MESSAGE = "铸造于地球\n愿有一天，地球二字不再多余"
+ALPN = "rld-pow/3"
 COMMON = {"open_node.py", "LICENSE", "spec/OPEN_POW.md", "spec/ARCHIVE.md", "tools/verify_release.py"}
 V2_DOCS = {"docs/RELEASE.zh-CN.md", "docs/HISTORY.zh-CN.md", "spec/SPENDING.md", "spec/V2.md"}
 PRODUCTION = COMMON | V2_DOCS | {"mainnet.json"}
@@ -53,7 +54,7 @@ def profile(domain, start, limit, *, plan=False):
                   max_block_bytes=size, monetary=domain == MAINNET and not plan, development=False,
                   plan_only=plan, testnet=domain == "open-testnet-1", candidate=domain == CANDIDATE,
                   target_seconds=10, initial_difficulty=difficulty, window=window, spending="ML-DSA-65",
-                  transport="TLS1.3/X25519MLKEM768/ML-DSA-65", mining="Argon2id")
+                  transport="TLS1.3/X25519MLKEM768/ML-DSA-65", mining="Argon2id", alpn=ALPN)
     if rotation:
         result["additional_spending"] = dict(suite="ML-DSA-87", tag="02", from_height=3)
     if v2:
@@ -81,7 +82,7 @@ def check_profile(raw, expected):
     actual = json.loads(raw, object_pairs_hook=unique)
     # Avoid Python's False == 0 and True == 1 when checking flags.
     if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
-        raise ValueError(f"genesis or economics differ for {expected['domain']}")
+        raise ValueError(f"network profile differs for {expected['domain']}")
 
 
 def inventory(folder):
@@ -109,9 +110,6 @@ def verify(folder, start=None, network=None, manifest_sha256=None):
     checksums = folder / "SHA256SUMS"
     required = PRODUCTION if monetary else RESEARCH
     files = {f.relative_to(folder).as_posix() for f in folder.rglob("*") if f.is_file() and f != checksums}
-    # The previous research distribution (830abb6d) predates the rehearsal documents.
-    if not monetary and files.isdisjoint(V2_DOCS):
-        required = RESEARCH - V2_DOCS
     if files != required | {"rld"} and files != required | {"rld.exe"}:
         raise ValueError("unexpected files or wrong kit type, check the mainnet pins")
     expected = inventory(folder)

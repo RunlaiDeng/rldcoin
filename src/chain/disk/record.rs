@@ -1,10 +1,8 @@
-//! Reversible per-block account changes. Keep the original JSON reader for
-//! existing ledgers, and the genesis row in its original empty-parent format.
+//! Reversible account changes for every non-genesis block.
 //! This derived index can be rebuilt from the protected bodies alone.
 use super::*;
 use sha2::{Digest, Sha256};
 
-const OLD_MAGIC: &[u8; 8] = b"RLDFK001";
 const MAGIC: &[u8; 8] = b"RLDFK002";
 const MAX_CHANGES: usize = 1 + 2 * 64;
 
@@ -24,10 +22,7 @@ fn put(out: &mut Vec<u8>, field: &[u8]) {
     out.extend_from_slice(&field[skip..]);
 }
 
-fn number<const N: usize>(bytes: &mut &[u8], compact: bool) -> Result<[u8; N]> {
-    if !compact {
-        return take(bytes);
-    }
+fn number<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N]> {
     let size = usize::from(take::<1>(bytes)?[0]);
     ensure!(size <= N && size <= bytes.len(), "invalid integer width");
     ensure!(size == 0 || bytes[0] != 0, "nonminimal integer");
@@ -50,17 +45,10 @@ pub(super) fn snapshot(a: &Account) -> Vec<u8> {
 }
 
 pub(super) fn read_snapshot(mut bytes: &[u8]) -> Result<Account> {
-    if bytes.first() == Some(&b'{') {
-        return Ok(serde_json::from_slice(bytes)?);
-    }
     ensure!(take::<1>(&mut bytes)? == [2], "unknown account format");
-    let a = account(&mut bytes, true)?;
+    let a = account(&mut bytes)?;
     ensure!(bytes.is_empty(), "trailing account data");
     Ok(a)
-}
-
-pub(super) fn outdated(bytes: &[u8]) -> bool {
-    bytes.starts_with(OLD_MAGIC) || bytes.first() == Some(&b'{')
 }
 
 pub(super) fn pack(entry: &Entry) -> Result<Vec<u8>> {
@@ -97,37 +85,30 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N]> {
     Ok(*field)
 }
 
-fn account(bytes: &mut &[u8], compact: bool) -> Result<Account> {
+fn account(bytes: &mut &[u8]) -> Result<Account> {
     Ok(Account {
-        balance: u128::from_be_bytes(number(bytes, compact)?),
-        nonce: u64::from_be_bytes(number(bytes, compact)?),
+        balance: u128::from_be_bytes(number(bytes)?),
+        nonce: u64::from_be_bytes(number(bytes)?),
     })
 }
 
 pub(super) fn unpack(id: &str, value: &[u8]) -> Result<Entry> {
-    if value.first() == Some(&b'{') {
-        let entry: Entry = serde_json::from_slice(value)?;
-        ensure!(entry.tip.id == id, "entry mismatch");
-        return Ok(entry);
-    }
     let (mut bytes, digest) = value
         .split_last_chunk::<32>()
         .context("missing fork checksum")?;
     ensure!(*digest == checksum(id, bytes), "invalid fork checksum");
-    let magic = &take::<8>(&mut bytes)?;
-    let compact = magic == MAGIC;
-    ensure!(compact || magic == OLD_MAGIC, "unknown fork record");
+    ensure!(&take::<8>(&mut bytes)? == MAGIC, "unknown fork record");
     let parent = hex::encode(take::<32>(&mut bytes)?);
     let state_root = hex::encode(take::<32>(&mut bytes)?);
     let tip = Tip {
         id: id.to_owned(),
-        height: u64::from_be_bytes(number(&mut bytes, compact)?),
+        height: u64::from_be_bytes(number(&mut bytes)?),
         genesis_message: None,
-        timestamp: u64::from_be_bytes(number(&mut bytes, compact)?),
-        total_work: u128::from_be_bytes(number(&mut bytes, compact)?),
-        issued: u128::from_be_bytes(number(&mut bytes, compact)?),
-        next_difficulty: u64::from_be_bytes(number(&mut bytes, compact)?),
-        window_start: u64::from_be_bytes(number(&mut bytes, compact)?),
+        timestamp: u64::from_be_bytes(number(&mut bytes)?),
+        total_work: u128::from_be_bytes(number(&mut bytes)?),
+        issued: u128::from_be_bytes(number(&mut bytes)?),
+        next_difficulty: u64::from_be_bytes(number(&mut bytes)?),
+        window_start: u64::from_be_bytes(number(&mut bytes)?),
         state_root,
     };
     let count = usize::from(take::<1>(&mut bytes)?[0]);
@@ -139,12 +120,8 @@ pub(super) fn unpack(id: &str, value: &[u8]) -> Result<Entry> {
         ensure!(flags <= 3, "invalid change flags");
         changes.push(Change {
             key,
-            before: (flags & 1 != 0)
-                .then(|| account(&mut bytes, compact))
-                .transpose()?,
-            after: (flags & 2 != 0)
-                .then(|| account(&mut bytes, compact))
-                .transpose()?,
+            before: (flags & 1 != 0).then(|| account(&mut bytes)).transpose()?,
+            after: (flags & 2 != 0).then(|| account(&mut bytes)).transpose()?,
         });
     }
     ensure!(bytes.is_empty(), "trailing fork data");
@@ -166,7 +143,7 @@ mod tests {
                 let a = Account { balance, nonce };
                 let encoded = snapshot(&a);
                 assert_eq!(read_snapshot(&encoded)?, a);
-                assert_eq!(read_snapshot(&encode(&a)?)?, a);
+                assert!(read_snapshot(&encode(&a)?).is_err());
                 assert!(encoded.len() < encode(&a)?.len());
                 for n in 0..encoded.len() {
                     assert!(read_snapshot(&encoded[..n]).is_err());
@@ -181,35 +158,10 @@ mod tests {
         Ok(())
     }
 
-    // Independent fixture for the immediately preceding fixed-width layout.
-    fn old_row(entry: &Entry) -> Result<Vec<u8>> {
-        let t = &entry.tip;
-        let mut v = b"RLDFK001".to_vec();
-        v.extend(hex::decode(&entry.parent)?);
-        v.extend(hex::decode(&t.state_root)?);
-        v.extend(t.height.to_be_bytes());
-        v.extend(t.timestamp.to_be_bytes());
-        v.extend(t.total_work.to_be_bytes());
-        v.extend(t.issued.to_be_bytes());
-        v.extend(t.next_difficulty.to_be_bytes());
-        v.extend(t.window_start.to_be_bytes());
-        assert_eq!(entry.changes.len(), 1);
-        let change = &entry.changes[0];
-        v.push(1);
-        v.extend(hex::decode(&change.key)?);
-        v.push(3);
-        for a in [change.before.unwrap(), change.after.unwrap()] {
-            v.extend(a.balance.to_be_bytes());
-            v.extend(a.nonce.to_be_bytes());
-        }
-        v.extend(checksum(&t.id, &v));
-        Ok(v)
-    }
-
     #[test]
-    fn repack_legacy_fork_rows_and_verify_checksums() -> Result<()> {
+    fn verify_fork_checksums_and_encoding() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("rld-forks-{:032x}", rand::random::<u128>()));
-        let net = Network::dev("old-fork", 10)?;
+        let net = Network::dev("fork-record", 10)?;
         let mut chain = Chain::open_fast(&dir, net.clone(), 1000)?;
         let miner = "1".repeat(64);
         for height in 1..=4 {
@@ -227,37 +179,19 @@ mod tests {
         }
         let id = chain.tip.id.clone();
         let entry = chain.disk.entry(&id)?;
-        let original = encode(&entry)?;
         let mut packed = pack(&entry)?;
-        assert_eq!(packed.len(), 186); // fixed-width RLDFK001 used 250 bytes
-        assert!(packed.len() < original.len() / 2);
+        assert_eq!(packed.len(), 186);
         assert!(unpack(&id, &packed)? == entry);
         assert!(unpack(&net.id(), &packed).is_err());
-        println!("legacy_row={} packed_row={}", original.len(), packed.len());
+        assert!(unpack(&id, &encode(&entry)?).is_err());
         packed[45] ^= 1;
         assert!(unpack(&id, &packed).is_err());
-        let parent = chain.disk.parent(&entry)?;
-        let fixed = old_row(&parent)?;
-        assert_eq!(fixed.len(), 250);
-        assert!(unpack(&parent.tip.id, &fixed)? == parent);
-        let tx = chain.disk.db.begin_write()?;
-        tx.open_table(ENTRIES)?
-            .insert(parent.tip.id.as_str(), fixed.as_slice())?;
-        let old_account = encode(&chain.accounts()[&miner])?;
-        assert_eq!(old_account.len(), 49);
-        assert_eq!(snapshot(&chain.accounts()[&miner]).len(), 14);
-        tx.open_table(ACCOUNTS)?
-            .insert(miner.as_str(), old_account.as_slice())?;
-        tx.open_table(ENTRIES)?
-            .insert(id.as_str(), original.as_slice())?;
-        tx.commit()?;
-        drop(chain);
-        let mut chain = Chain::open(&dir, net.clone(), 1000)?;
-        for (forks, accounts) in [(2, 1), (0, 0)] {
-            let stats = chain.repack(1000)?;
-            assert_eq!(stats.packed_forks, forks);
-            assert_eq!(stats.packed_accounts, accounts);
-        }
+        let mut invalid = pack(&entry)?;
+        invalid[7] ^= 1;
+        let data_end = invalid.len() - 32;
+        let digest = checksum(&id, &invalid[..data_end]);
+        invalid[data_end..].copy_from_slice(&digest);
+        assert!(unpack(&id, &invalid).is_err());
         drop(chain);
         assert_eq!(Chain::open(&dir, net, 1000)?.tip().id, id);
         fs::remove_dir_all(dir)?;

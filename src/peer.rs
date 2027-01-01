@@ -30,14 +30,15 @@ use std::{
 };
 use tls::Identity;
 
-const BLOCKS: usize = 8;
-// At most eight legacy or four expanded non-empty blocks. Only extend a batch
-// when its previous chunks were empty blocks, each under 1 KiB on the wire.
+/// Required by every peer and published in the local network report.
+pub const ALPN: &str = "rld-pow/3";
+
+// Bound both encoded and expanded history. Release the ledger lock after
+// each group of at most four independently verified blocks.
 const CATCHUP_BLOCKS: usize = 64;
+const HISTORY: usize = 8 * MAX_BLOCK_BYTES;
+const VERIFY_BATCH: usize = 4;
 const CONTROL: usize = 96 * 1024;
-const HISTORY: usize = BLOCKS * MAX_BLOCK_BYTES;
-const PAGE: usize = HISTORY + MAX_TX * 16 * 1024 + 4096 + CATCHUP_BLOCKS * 1024;
-const INVENTORY: usize = MAX_TX * 34 * 1024 + 4096;
 const INBOUND: usize = 8;
 const OUTBOUND: usize = 4;
 
@@ -50,36 +51,33 @@ struct Request {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Command {
-    Sync { port: u16, query: Query },
-    Push(Payment),
     Relay { port: u16 },
     Submit { count: u8 },
     Status(Option<String>),
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Query {
     // The active tip can differ from a cursor following a competing fork.
-    // The legacy query has no such field and must keep its exact schema.
-    #[serde(skip)]
-    tip: Option<String>,
+    tip: String,
     locator: Vec<String>,
     known: Vec<String>,
     offset: usize,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Page {
-    // Present on the new profiles only. The reported tip never selects a
-    // branch. A local check merely tells the miner when it can begin work.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tip: Option<String>,
+    // The reported tip never selects a branch. A local check merely tells
+    // the miner when it can begin work.
+    tip: String,
     blocks: Vec<Block>,
     payments: Vec<Payment>,
     hints: Vec<SocketAddr>,
     offset: usize,
+}
+
+impl Page {
+    fn may_have_more(&self) -> bool {
+        self.blocks.len() >= VERIFY_BATCH || self.payments.len() == MAX_TX
+    }
 }
 
 fn send(stream: &mut impl Write, value: &impl Serialize, limit: usize) -> Result<()> {
@@ -105,56 +103,7 @@ fn read_bytes(stream: &mut impl Read, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-// V2 retains the JSON inventory and follows it with independent compact
-// blocks. Both peers know the encoding from the genesis-bound profile.
-// Bound the encoded AND expanded sizes even with a shared-key dictionary.
-fn send_page(stream: &mut impl Write, mut page: Page, packed: bool) -> Result<()> {
-    if !packed {
-        return send(stream, &page, PAGE);
-    }
-    let blocks = std::mem::take(&mut page.blocks);
-    ensure!(blocks.len() <= CATCHUP_BLOCKS, "too many outgoing blocks");
-    send(stream, &page, INVENTORY)?;
-    stream.write_all(&[blocks.len() as u8])?;
-    for block in blocks {
-        let bytes = compact::encode(&block)?;
-        stream.write_all(&u32::try_from(bytes.len())?.to_be_bytes())?;
-        stream.write_all(&bytes)?;
-    }
-    stream.flush()?;
-    Ok(())
-}
-
-fn read_page(stream: &mut impl Read, packed: bool) -> Result<Page> {
-    if !packed {
-        return read(stream, PAGE);
-    }
-    let mut page: Page = read(stream, INVENTORY)?;
-    let mut count = [0];
-    stream.read_exact(&mut count)?;
-    ensure!(
-        page.blocks.is_empty() && usize::from(count[0]) <= CATCHUP_BLOCKS,
-        "bad compact page"
-    );
-    let mut wire = HISTORY;
-    let mut expanded = HISTORY;
-    for _ in 0..count[0] {
-        let bytes = read_bytes(stream, wire.min(compact::LIMIT))?;
-        wire -= bytes.len();
-        let block = compact::decode(&bytes)?;
-        let length = serde_json::to_vec(&block)?.len();
-        ensure!(length <= compact::LIMIT, "oversize expanded block");
-        expanded = expanded
-            .checked_sub(length)
-            .context("oversize expanded page")?;
-        page.blocks.push(block);
-    }
-    Ok(page)
-}
-
 struct Shared {
-    extended: bool,
-    packed: bool,
     identity: Identity,
     network: String,
     chain: Arc<Mutex<Chain>>,
@@ -197,15 +146,11 @@ impl Shared {
             locator = chain.locator_from(&id);
         }
         Ok(Query {
-            tip: Some(chain.tip().id.clone()),
+            tip: chain.tip().id.clone(),
             locator,
             known: chain.pool_ids(),
             offset: cursor.offset,
         })
-    }
-
-    fn page_chunk(&self) -> usize {
-        if self.extended { BLOCKS / 2 } else { BLOCKS }
     }
 
     fn page(&self, addr: SocketAddr, query: &Query) -> Result<Page> {
@@ -224,38 +169,13 @@ impl Shared {
         let hints = self.book().hints(addr);
         let known: HashSet<_> = query.known.iter().collect();
         let chain = self.chain()?;
-        let chunk = self.page_chunk();
-        let mut blocks = if self.packed {
-            chain.after_budget(&query.locator, CATCHUP_BLOCKS, HISTORY)
-        } else {
-            chain.after(&query.locator, chunk)
-        };
-        if self.extended && !self.packed {
-            while blocks.len() < CATCHUP_BLOCKS
-                && !blocks.is_empty()
-                && blocks.len().is_multiple_of(chunk)
-                && blocks[blocks.len() - chunk..]
-                    .iter()
-                    .all(|b| b.transactions.is_empty())
-            {
-                let last = blocks.last().context("empty sync batch")?.id();
-                let next = chain.after(&[last], chunk);
-                if next.is_empty() {
-                    break;
-                }
-                blocks.extend(next);
-            }
-        }
+        let blocks = chain.after_budget(&query.locator, CATCHUP_BLOCKS, HISTORY);
         let mut payments = Vec::new();
         let mut offset = 0;
         // A peer on a new tip may already have mined the payments we are
         // about to send back. Learn the block first and recheck next round.
         // Never use this hint to choose a branch or skip block validation.
-        if query
-            .tip
-            .as_ref()
-            .is_none_or(|tip| tip == &chain.tip().id || chain.contains(tip))
-        {
+        if query.tip == chain.tip().id || chain.contains(&query.tip) {
             for (index, id) in chain.pool_ids().iter().enumerate().skip(query.offset) {
                 if !known.contains(id) {
                     payments.push(chain.payment(id).context("missing pending payment")?);
@@ -267,7 +187,7 @@ impl Shared {
             }
         }
         Ok(Page {
-            tip: self.extended.then(|| chain.tip().id.clone()),
+            tip: chain.tip().id.clone(),
             blocks,
             payments,
             hints,
@@ -277,30 +197,21 @@ impl Shared {
 
     fn receive(&self, addr: SocketAddr, query: Query, page: Page) -> Result<bool> {
         ensure!(
-            page.blocks.len()
-                <= (if self.extended {
-                    CATCHUP_BLOCKS
-                } else {
-                    BLOCKS
-                })
-                && (if self.extended {
-                    page.tip.as_deref().is_some_and(valid_id)
-                } else {
-                    page.tip.is_none()
-                })
+            page.blocks.len() <= CATCHUP_BLOCKS
+                && valid_id(&page.tip)
                 && page.payments.len() <= MAX_TX
                 && page.hints.len() <= HINTS
                 && page.offset <= MAX_POOL,
             "invalid inventory page"
         );
-        let more = page.blocks.len() >= self.page_chunk() || page.payments.len() == MAX_TX;
+        let more = page.may_have_more();
         let mut cursor = Cursor {
             block: None,
             offset: page.offset,
             caught_up: false,
         };
         // Release the ledger lock regularly on full-cost proof checks.
-        for batch in page.blocks.chunks(self.page_chunk()) {
+        for batch in page.blocks.chunks(VERIFY_BATCH) {
             for block in batch {
                 ensure!(
                     match &cursor.block {
@@ -321,9 +232,7 @@ impl Shared {
         for tx in page.payments {
             let _ = self.chain()?.submit(tx);
         }
-        if let Some(tip) = page.tip {
-            cursor.caught_up = self.chain()?.contains(&tip);
-        }
+        cursor.caught_up = self.chain()?.contains(&page.tip);
         self.book().learn(addr, page.hints, cursor);
         Ok(more)
     }
@@ -333,26 +242,7 @@ impl Shared {
         if let Some(link) = link.filter(|link| link.reusable()) {
             return self.exchange(addr, link);
         }
-        let mut stream = self.identity.connect(addr)?;
-        if stream.conn.alpn_protocol() == Some(tls::RELAY) {
-            return self.open_relay(addr, stream);
-        }
-        let request = Request {
-            network: self.network.clone(),
-            command: Command::Sync {
-                port: self.port,
-                query: self.query(addr)?,
-            },
-        };
-        send(&mut stream, &request, CONTROL)?;
-        let Command::Sync { query, .. } = request.command else {
-            unreachable!()
-        };
-        let other = read(&mut stream, CONTROL)?;
-        let page = self.page(addr, &other)?;
-        let more = page.blocks.len() >= self.page_chunk() || page.payments.len() == MAX_TX;
-        send_page(&mut stream, page, self.packed)?;
-        Ok(self.receive(addr, query, read_page(&mut stream, self.packed)?)? || more)
+        self.open_relay(addr, self.identity.connect(addr)?)
     }
 
     fn serve(&self, tcp: TcpStream, from: SocketAddr) -> Result<()> {
@@ -360,38 +250,13 @@ impl Shared {
         let request: Request = read(&mut stream, CONTROL)?;
         ensure!(request.network == self.network, "wrong peer network");
         match request.command {
-            Command::Sync { port, query: other } => {
+            Command::Relay { port } => {
                 ensure!(port != 0, "missing listening port");
                 // A direct contact can specify only a port on its observed IP.
                 let addr = SocketAddr::new(from.ip().to_canonical(), port);
-                let query = self.query(addr)?;
-                let reply = self.page(addr, &other)?;
-                send(&mut stream, &query, CONTROL)?;
-                let page = read_page(&mut stream, self.packed)?;
-                send_page(&mut stream, reply, self.packed)?;
-                self.receive(addr, query, page)?;
-                Ok(())
-            }
-            Command::Relay { port } => {
-                ensure!(
-                    stream.conn.alpn_protocol() == Some(tls::RELAY),
-                    "unnegotiated relay"
-                );
-                ensure!(port != 0, "missing listening port");
-                let addr = SocketAddr::new(from.ip().to_canonical(), port);
                 self.serve_relay(addr, stream)
             }
-            Command::Submit { count } => {
-                ensure!(
-                    stream.conn.alpn_protocol() == Some(tls::RELAY),
-                    "unnegotiated submission"
-                );
-                self.serve_payments(&mut stream, count)
-            }
-            Command::Push(tx) => {
-                let accepted = self.chain()?.submit(tx).is_ok();
-                send(&mut stream, &accepted, CONTROL)
-            }
+            Command::Submit { count } => self.serve_payments(&mut stream, count),
             Command::Status(address) => {
                 ensure!(address.as_deref().is_none_or(valid_id), "bad address");
                 let report = self.report(from, address.as_deref())?;
@@ -410,12 +275,6 @@ impl Shared {
         let mut value = crate::report::node(&chain, address)?;
         value["locator"] = json!(chain.locator());
         value["peers"] = json!(peers);
-        // Keep the original peer status fields even when no account was requested.
-        if address.is_none() {
-            value["address"] = Value::Null;
-            value["balance"] = json!("0");
-            value["nonce"] = json!(0);
-        }
         Ok(value)
     }
 }
@@ -504,20 +363,12 @@ pub fn start(
     let local = listener.local_addr()?;
     let advertise = advertise.unwrap_or(local);
     let book = Book::new(local, advertise, seeds)?;
-    let (network, extended, packed) = {
-        let lock = chain
-            .lock()
-            .map_err(|_| anyhow::anyhow!("chain unavailable"))?;
-        let net = lock.net();
-        (
-            net.id(),
-            net.is_testnet() || net.is_candidate() || net.is_mainnet(),
-            net.is_v2(),
-        )
-    };
+    let network = chain
+        .lock()
+        .map_err(|_| anyhow::anyhow!("chain unavailable"))?
+        .net()
+        .id();
     let shared = Arc::new(Shared {
-        extended,
-        packed,
         identity: Identity::new()?,
         network,
         chain,
@@ -533,20 +384,6 @@ pub fn start(
         local,
         thread: Some(thread),
     })
-}
-
-fn request<T: DeserializeOwned>(addr: SocketAddr, network: &str, command: Command) -> Result<T> {
-    ensure!(valid_id(network), "bad network ID");
-    let mut stream = Identity::new()?.connect(addr)?;
-    send(
-        &mut stream,
-        &Request {
-            network: network.to_owned(),
-            command,
-        },
-        CONTROL,
-    )?;
-    read(&mut stream, CONTROL)
 }
 
 /// Submit only an already signed payment. The reply is a pool acknowledgment.
@@ -569,8 +406,18 @@ pub fn push_many(addr: SocketAddr, network: &str, txs: &[Payment]) -> Result<()>
 
 /// One node's untrusted view. Never use these claims to select a chain.
 pub fn status(addr: SocketAddr, network: &str, address: Option<&str>) -> Result<Value> {
+    ensure!(valid_id(network), "bad network ID");
     ensure!(address.is_none_or(valid_id), "bad address");
-    let report: Value = request(addr, network, Command::Status(address.map(str::to_owned)))?;
+    let mut stream = Identity::new()?.connect(addr)?;
+    send(
+        &mut stream,
+        &Request {
+            network: network.to_owned(),
+            command: Command::Status(address.map(str::to_owned)),
+        },
+        CONTROL,
+    )?;
+    let report: Value = read(&mut stream, CONTROL)?;
     ensure!(
         report["network"] == network && report["address"].as_str() == address,
         "incorrect status scope"

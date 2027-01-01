@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(feature = "wallet")]
 use crate::{ATOMS, wallet::Wallet};
-use std::{fs, io::Write, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 const START: u64 = 10_000;
 const NOW: u64 = START + 100_000;
@@ -147,73 +147,35 @@ fn detached_payments_restore_in_order_and_invalid_descendants_leave_the_pool() {
 }
 
 #[test]
-fn legacy_journal_recovers_interrupted_tail_and_migrates_once() {
-    let d = Directory::new();
+fn unsupported_directories_are_left_untouched() -> Result<()> {
     let net = network();
-    let source = Directory::new();
-    let mut c = source.open(&net);
-    assert!(Chain::open(&source.0, net.clone(), NOW).is_err());
-    let miner = "1".repeat(64);
-    let one = mine(&c, &miner, vec![], START);
-    c.insert(one.clone(), NOW).unwrap();
-    let mut log = Journal::open(&d.0, &net.id(), |_| Ok(())).unwrap();
-    log.append(&serde_json::to_vec(&Event::Block(one)).unwrap())
-        .unwrap();
-    drop(log);
-    let legacy = d.0.join("events");
-    let bytes = fs::read(&legacy).unwrap();
-    fs::write(d.0.join("HEAD.next"), b"stage").unwrap();
-    fs::OpenOptions::new()
-        .append(true)
-        .open(&legacy)
-        .unwrap()
-        .write_all(b"partial")
-        .unwrap();
-    let mut migrated = d.open(&net);
-    assert_eq!(migrated.tip(), c.tip());
-    assert_eq!(migrated.accounts(), c.accounts());
-    assert_eq!(fs::read(&legacy).unwrap(), bytes);
-    assert!(!d.0.join("HEAD.next").exists());
-    let next = mine(&migrated, &miner, vec![], START + 1);
-    migrated.insert(next.clone(), NOW).unwrap();
-    drop(migrated);
-    assert_eq!(d.open(&net).tip().id, next.id());
+    for name in ["HEAD", "events", "HEAD.next", "LOCK"] {
+        let d = Directory::new();
+        let marker = d.0.join(name);
+        fs::write(&marker, b"preserve")?;
+        assert!(Chain::open_fast(&d.0, net.clone(), NOW).is_err());
+        assert_eq!(fs::read(&marker)?, b"preserve");
+        assert_eq!(fs::read_dir(&d.0)?.count(), 1);
+    }
+    let d = Directory::new();
+    let first = d.open(&net);
+    assert!(Chain::open_fast(&d.0, net.clone(), NOW).is_err());
+    drop(first);
     assert!(Chain::open_fast(&d.0, Network::default(), NOW).is_err());
-    let mut log = Journal::open(&d.0, &net.id(), |_| Ok(())).unwrap();
-    log.append(&serde_json::to_vec(&Event::Block(next)).unwrap())
-        .unwrap();
-    drop(log);
-    assert!(Chain::open_fast(&d.0, net, NOW).is_err());
+    assert_eq!(d.open(&net).tip(), &net.genesis());
+    Ok(())
 }
 
 #[test]
-fn legacy_damaged_or_invalid_history_never_publishes_a_snapshot() {
+fn an_active_reader_still_blocks_exclusive_reopen() -> Result<()> {
     let net = network();
-    let source = Directory::new();
-    let c = source.open(&net);
-    for truncated in [true, false] {
-        let d = Directory::new();
-        let mut block = mine(&c, &"a".repeat(64), vec![], START);
-        if !truncated {
-            block.difficulty += 1;
-        }
-        let mut log = Journal::open(&d.0, &net.id(), |_| Ok(())).unwrap();
-        log.append(&serde_json::to_vec(&Event::Block(block)).unwrap())
-            .unwrap();
-        drop(log);
-        if truncated {
-            let events = d.0.join("events");
-            let size = events.metadata().unwrap().len();
-            fs::OpenOptions::new()
-                .write(true)
-                .open(events)
-                .unwrap()
-                .set_len(size - 1)
-                .unwrap();
-        }
-        assert!(Chain::open_fast(&d.0, net.clone(), NOW).is_err());
-        assert!(!d.0.join("ledger.redb").exists());
-    }
+    let dir = Directory::new();
+    drop(dir.open(&net));
+    let reader = redb::ReadOnlyDatabase::open(dir.0.join("ledger.redb"))?;
+    assert!(Chain::open_fast(&dir.0, net.clone(), NOW).is_err());
+    drop(reader);
+    assert_eq!(dir.open(&net).tip(), &net.genesis());
+    Ok(())
 }
 
 #[test]

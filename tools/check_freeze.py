@@ -1,7 +1,8 @@
 """Guard the core protocol sources independently of local storage and service code.
 
-The baseline is e78f2b08. In chain.rs only the new archive migration statistic
-was added before pinning. Review any drift explicitly before updating a pin.
+The consensus baseline is e78f2b08. The chain.rs pin also covers storage
+declarations, updated after removing the journal reader and migration counters.
+Review any drift explicitly before updating a pin.
 Do not execute a client, contact a network, or select a launch date.
 """
 from hashlib import sha256
@@ -17,7 +18,7 @@ SOURCES = {
     "payment/accounts.rs": "cd5a6a1710fae5594eeda8731b7f4196c25d00e37e27b3dd323beb7364a13e04",
     "payment/accounts/merkle.rs": "d364c51d7267af51824699708f7314de63465b0d94d95c803b7557126f3666bb",
     "signature.rs": "2b62a7bc3258594284b1b0f93f86d9882e9c06eefee4f290b061f1d162253303",
-    "chain.rs": "7f737e1fc9a4371c1cc4b223e24e84587c867b6d5c030d8a445d2b1f61d32bcf",
+    "chain.rs": "777d8b8a7637aa676163d31968a9a9f6386d7f586e89a14ec9c55fe854ea8087",
     "chain/compact.rs": "d0ef71d1e91654b009e127dd121905ad7ff4d44301100583d127039ef40e857d",
     "branch.rs": "70a42b28dfb69164f7942046d21850434a92576f2f2b2d0211515361315a9cef",
 }

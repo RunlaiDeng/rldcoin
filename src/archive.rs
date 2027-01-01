@@ -77,7 +77,7 @@ fn scratch(dir: &Path) -> Result<File> {
 }
 
 /// Replay every block from genesis in a fresh account map. Invalid input leaves
-/// both the chain and its journal untouched. A storage interruption during the
+/// the local ledger untouched. A storage interruption during the
 /// later insertion of verified blocks may be resumed by importing the file again.
 pub fn import(chain: &mut Chain, path: &Path, expected_tip: &str, now: u64) -> Result<()> {
     let source = BufReader::new(File::open(path)?);

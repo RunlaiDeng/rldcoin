@@ -8,14 +8,11 @@ transactions, peer lists and unreceived data are outside this format.
 
 ## Deployment
 
-Stop the process. Keep a separate copy before upgrading. Old JSON bodies,
-standalone protected bodies and local key references can coexist. Every
-new body is protected immediately. Run `repack` on a stopped unpruned
-ledger to convert eligible rows and persist any local corrections. First it
-verifies the complete fork tree. It scans at most 256 blocks and their
-fork records per transaction, ending a batch when the combined input
-reaches 4 MiB. Re-run after
-interruption. Do not downgrade a migrated database. Redb can reserve
+Stop the process and keep a separate copy. Each stored block has a protected
+compact body, with local key references where applicable. Run `repack` on
+an unpruned ledger to verify every branch before persisting repairs. Repeat
+after interruption. The node refuses unsupported formats. Keep the original
+directory intact and use a new destination for recovery. Redb may reserve
 sparse space beyond actual page allocation.
 
 ```sh
@@ -36,32 +33,19 @@ Backup and recovery publish a new file using a same-directory hard link.
 Use a filesystem supporting hard links, a new destination and an existing
 parent directory. Reserve space for a second database during recovery.
 A crash may leave a hidden partial file. Never activate it. Repeat with a
-fresh path. The JSON report counts all blocks read, legacy JSON bodies and
-blocks that needed correction as `archive.blocks`, `legacy` and `corrected`.
-A corrected shared key can cause multiple blocks read before repair to
-count as corrected. Conversion of intact protected rows changes neither
-the legacy nor the correction count.
-The `packed_forks` count includes JSON and RLDFK001 records converted to
-RLDFK002. The `packed_accounts` count measures JSON account snapshots
-converted to compact binary in resumable batches of up to 1,024 rows.
-These derived rows retain all reversible account changes and use a
-row-specific checksum. See the [record layout](../docs/HISTORY.zh-CN.md).
-New records can coexist with the original JSON rows. Downgrading requires
-a pre-upgrade copy, or a portable backup on a compatible network.
-The first transaction writing references moves the unchanged network ID
-from `meta-1/network` to `meta-1/network-ref-1`. Older binaries require
-the former key and reject the migrated database with `missing network`
-even if the latest block has no references. Opening redb for writing can
-update its internal allocation metadata on close. Compare portable backup
-bytes and audited state when checking for history changes. For rollback,
-export a portable backup with the current binary and restore it with the
-older binary in a fresh directory.
+fresh path. The JSON report counts all blocks read in `archive.blocks` and
+those needing repairs in `archive.corrected`. A damaged shared key can
+affect several blocks. A valid fork row uses `RLDFK002`. Each account row
+starts with byte `02`. See the [record layout](../docs/HISTORY.zh-CN.md).
+The network ID is stored in `meta-1/network-ref-1`. Opening redb for writing
+can update its internal allocation metadata on close. Compare the portable
+backup and audited state to check the history.
 
 Recovery from the database requires a cleanly readable redb catalog,
 metadata, complete body table and all referenced key rows in the same
 `ledger.redb`. The count in `meta-1/archive_body_count_v1`
-is updated in the same transaction as each unpruned block. Old stores use
-the fork count minus genesis until upgraded. Recovery rebuilds account
+is updated in the same transaction as each unpruned block. Recovery rebuilds
+account
 state, best heights and fork transitions by full validation. It clears any
 payments detached during replay. If the database cannot open, use a portable
 backup stored on separate media. Refresh it after new data arrives. Losing
@@ -178,8 +162,8 @@ Run a full audit or repack periodically to check all history.
 The 80-byte header contains magic, network, selected tip ID and block count
 (u64, excludes genesis). Each record is a u32 byte length followed by a
 protected standalone compact frame (`RLDCP001` or `RLDCP002`). Export
-resolves all local key references, so a compatible older node can still
-restore the file. Sort strictly by ascending (height, block ID) across all
+resolves all local key references so that recovery requires no external
+key table. Sort strictly by ascending (height, block ID) across all
 branches. Append SHA-256 of the header followed by all raw block IDs in
 that order. The footer tolerates correction of damaged payload bytes.
 Reject truncation, extra data, missing parents, invalid work, signatures or
@@ -188,5 +172,5 @@ do not authenticate the source. The expected tip binds the selected branch.
 It does not commit to the set of other branches.
 
 Fixed vectors are in `src/chain/compact.rs` and `src/chain/ecc.rs`.
-Run `cargo test --release --locked --test archive_storage` for migration,
-fork preservation, damage, replay and non-overwrite tests.
+Run `cargo test --release --locked --test archive_storage` for fork
+preservation, damage, replay and non-overwrite tests.

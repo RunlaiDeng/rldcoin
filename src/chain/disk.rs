@@ -15,58 +15,55 @@ const ACTIVE: TableDefinition<u64, &str> = TableDefinition::new("best");
 const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts");
 const PENDING: TableDefinition<u64, &[u8]> = TableDefinition::new("pool");
 const FILE: &str = "ledger.redb";
+const NETWORK: &str = "network-ref-1";
 const COUNT: &str = "archive_body_count_v1";
 
 fn protected_body(block: &Block) -> Result<Vec<u8>> {
     ecc::protect(&compact::encode(block)?)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Format {
-    Json,
-    Protected,
-    Shared,
-    Corrected,
+fn body_count(meta: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<u64> {
+    let count = meta.get(COUNT)?.context("missing archive body count")?;
+    Ok(u64::from_be_bytes(count.value().try_into()?))
 }
 
-// Mixed stores are valid during an upgrade. A new record must never fall
-// back to JSON after a checksum/version error.
+fn check_metadata(
+    meta: &impl ReadableTable<&'static str, &'static [u8]>,
+    expected: &str,
+) -> Result<u64> {
+    let network = meta.get(NETWORK)?.context("unsupported ledger format")?;
+    ensure!(meta.get("network")?.is_none(), "ambiguous ledger format");
+    ensure!(
+        network.value() == expected.as_bytes(),
+        "wrong ledger network"
+    );
+    body_count(meta)
+}
+
+// Every stored body is protected, including bodies that reference shared keys.
 fn read_body(
     tx: &redb::ReadTransaction,
     bytes: &[u8],
     height: u64,
     id: &str,
-) -> Result<(Block, Format)> {
-    let (block, format) = if bytes.first() == Some(&b'{') {
-        ensure!(bytes.len() <= 819200, "legacy body exceeds block limit");
-        (serde_json::from_slice(bytes)?, Format::Json)
+) -> Result<(Block, bool)> {
+    let (body, repaired) = ecc::recover(bytes)?;
+    let (block, key_repaired) = if body.starts_with(shared::MAGIC) {
+        shared::expand(&body, height, &tx.open_table(shared::KEYS)?)?
     } else {
-        let (body, repaired) = ecc::recover(bytes)?;
-        let (block, format, key_repaired) = if body.starts_with(shared::MAGIC) {
-            let (block, corrected) = shared::expand(&body, height, &tx.open_table(shared::KEYS)?)?;
-            (block, Format::Shared, corrected)
-        } else {
-            (compact::decode(&body)?, Format::Protected, false)
-        };
-        (
-            block,
-            if repaired || key_repaired {
-                Format::Corrected
-            } else {
-                format
-            },
-        )
+        (compact::decode(&body)?, false)
     };
     ensure!(
         block.height == height && block.id() == id,
         "body mismatch at {height}"
     );
-    Ok((block, format))
+    Ok((block, repaired || key_repaired))
 }
 
 pub(super) struct Disk {
     db: Database,
     path: PathBuf,
+    genesis_id: String,
     pub(super) pruned: u64,
 }
 
@@ -93,28 +90,39 @@ impl Disk {
         fs::create_dir_all(dir)?;
         let path = dir.join(FILE);
         ensure!(!path.is_symlink(), "unexpected ledger symlink");
-        let head = dir.join("HEAD");
-        let legacy = head.try_exists()?;
         if !path.try_exists()? {
-            if legacy || dir.join("events").try_exists()? {
-                Self::migrate(dir, &net, now)?;
-            } else {
-                return Self::initialize(&path, net);
-            }
+            ensure!(
+                fs::read_dir(dir)?.next().is_none(),
+                "select an empty directory for a new ledger"
+            );
+            return Self::initialize(&path, net);
         }
-        let db = builder().open(&path).context("open local ledger")?;
+        // Reject a clean but unsupported database without even touching its
+        // allocator. After a crash only a writable redb open can repair it.
+        match builder().open_read_only(&path) {
+            Ok(db) => {
+                let read = db.begin_read()?;
+                check_metadata(&read.open_table(META)?, &net.id())?;
+            }
+            Err(redb::DatabaseError::RepairAborted) => {}
+            Err(err) => return Err(err).context("inspect local ledger"),
+        }
+        // A concurrent fork can inherit the read-only lock until exec. Give
+        // that descriptor a short, bounded window to close. Each attempt
+        // still requires redb's exclusive lock and rechecks the live metadata.
+        let mut attempts = 0;
+        let db = loop {
+            match builder().open(&path) {
+                Err(redb::DatabaseError::DatabaseAlreadyOpen) if attempts < 5 => {
+                    std::thread::sleep(std::time::Duration::from_millis(1 << attempts));
+                    attempts += 1;
+                }
+                result => break result.context("open local ledger")?,
+            }
+        };
         let r = db.begin_read()?;
         let meta = r.open_table(META)?;
-        shared::check_network(&meta, &net.id())?;
-        if legacy {
-            let previous = meta.get("legacy")?.context("unexpected legacy HEAD")?;
-            ensure!(
-                !head.is_symlink()
-                    && head.metadata()?.len() == 40
-                    && fs::read(&head)? == previous.value(),
-                "legacy ledger changed after migration, keep the two versions separate"
-            );
-        }
+        check_metadata(&meta, &net.id())?;
         let tip: Tip = serde_json::from_slice(meta.get("tip")?.context("missing tip")?.value())?;
         let pruned = u64::from_be_bytes(
             meta.get("pruned")?
@@ -122,7 +130,12 @@ impl Disk {
                 .value()
                 .try_into()?,
         );
-        let disk = Self { db, path, pruned };
+        let disk = Self {
+            db,
+            path,
+            genesis_id: net.id(),
+            pruned,
+        };
         let genesis = net.genesis();
         ensure!(
             disk.at(0)? == genesis.id && disk.entry(&genesis.id)?.tip == genesis,
@@ -218,7 +231,8 @@ impl Disk {
         let write = db.begin_write()?;
         {
             let mut meta = write.open_table(META)?;
-            meta.insert("network", net.id().as_bytes())?;
+            meta.insert(NETWORK, net.id().as_bytes())?;
+            meta.insert(COUNT, 0_u64.to_be_bytes().as_slice())?;
             meta.insert("tip", encode(&tip)?.as_slice())?;
             meta.insert("pruned", 0_u64.to_be_bytes().as_slice())?;
             write
@@ -238,46 +252,13 @@ impl Disk {
             disk: Self {
                 db,
                 path: path.to_owned(),
+                genesis_id: genesis.tip.id,
                 pruned: 0,
             },
             balances: Accounts::new(),
             pool: Pool::default(),
             side: None,
         })
-    }
-
-    // Parse and verify every old journal event into a private file first.
-    // Publish only after the original log digest and network binding match.
-    fn migrate(dir: &Path, net: &Network, now: u64) -> Result<()> {
-        let tmp = dir.join(format!("migrating-{:032x}.redb", rand::random::<u128>()));
-        let mut dest = Self::initialize(&tmp, net.clone())?;
-        let migrate = || -> Result<()> {
-            let _guard = Journal::open(dir, &net.id(), |bytes| {
-                match serde_json::from_slice(bytes)? {
-                    Event::Block(b) => {
-                        ensure!(!dest.disk.has(&b.id())?, "duplicate journal block");
-                        dest.insert(b, now)?;
-                    }
-                    Event::Payment(tx) => ensure!(dest.submit(tx)?, "duplicate journal payment"),
-                }
-                Ok(())
-            })?;
-            let write = dest.disk.db.begin_write()?;
-            write
-                .open_table(META)?
-                .insert("legacy", fs::read(dir.join("HEAD"))?.as_slice())?;
-            write.commit()?;
-            drop(dest);
-            // hard_link provides atomic no-replace publication even if another
-            // process finished importing this journal before we got the lock.
-            fs::hard_link(&tmp, dir.join(FILE))?;
-            #[cfg(unix)]
-            fs::File::open(dir)?.sync_all()?;
-            Ok(())
-        };
-        let result = migrate();
-        let _ = fs::remove_file(tmp);
-        result.context("migrate research journal")
     }
 
     pub(super) fn size(&self) -> u64 {
@@ -298,6 +279,18 @@ impl Disk {
             .open_table(ENTRIES)?
             .get(id)?
             .context("unknown block")?;
+        // Only genesis has no parent and includes the network's genesis fields.
+        if id == self.genesis_id {
+            let entry: Entry = serde_json::from_slice(data.value())?;
+            ensure!(
+                entry.tip.id == id
+                    && entry.tip.height == 0
+                    && entry.parent.is_empty()
+                    && entry.changes.is_empty(),
+                "invalid genesis record"
+            );
+            return Ok(entry);
+        }
         record::unpack(id, data.value())
     }
     pub(super) fn parent(&self, entry: &Entry) -> Result<Entry> {
@@ -398,19 +391,10 @@ impl Disk {
             if self.pruned == 0 {
                 let count = bodies.len()?;
                 let mut meta = write.open_table(META)?;
-                if let Some(previous) = meta.get(COUNT)? {
-                    ensure!(
-                        u64::from_be_bytes(previous.value().try_into()?)
-                            .checked_add(entries.len() as u64)
-                            == Some(count),
-                        "archive body count mismatch"
-                    );
-                } else {
-                    ensure!(
-                        count.checked_add(1) == Some(forks.len()?),
-                        "incomplete legacy archive"
-                    );
-                }
+                ensure!(
+                    body_count(&meta)?.checked_add(entries.len() as u64) == Some(count),
+                    "archive body count mismatch"
+                );
                 meta.insert(COUNT, count.to_be_bytes().as_slice())?;
             }
         }
@@ -520,12 +504,10 @@ impl Chain {
             bodies.len()?.checked_add(1) == Some(entries.len()?),
             "body count mismatch"
         );
-        if let Some(count) = read.open_table(META)?.get(COUNT)? {
-            ensure!(
-                u64::from_be_bytes(count.value().try_into()?) == bodies.len()?,
-                "archive count mismatch"
-            );
-        }
+        ensure!(
+            body_count(&read.open_table(META)?)? == bodies.len()?,
+            "archive count mismatch"
+        );
         let mut tip = self.network.genesis();
         let mut accounts = Accounts::new();
         for h in 1..=self.tip.height {

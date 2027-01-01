@@ -92,7 +92,7 @@ def observe_loopback(t, net, end, recipient):
         raise RuntimeError("loopback accepted as public evidence")
 
     other = profile(CANDIDATE, start - 1, 64)
-    check(soak.probe(binary, peers[0]) is None, "legacy testnet observer accepted a rehearsal peer")
+    check(soak.probe(binary, peers[0]) is None, "public testnet observer accepted a rehearsal peer")
     check(soak.probe(binary, peers[0], other["start"], other["network"]) is None,
           "observer accepted a different rehearsal")
     rows = [soak.probe(binary, peer, start, network) for peer in peers]
@@ -189,6 +189,16 @@ def exercise(t):
     for report in (db, backup, cold, replay):
         for key in ("tip", "state_root", "issued", "total_work", "network", "height"):
             check(report[key] == end[key], f"restored {key}")
+    # The sole archive also holds the displaced fork. A clean repair pass
+    # must preserve it, and restoring either source must reproduce all bytes.
+    repacked = t.run("repack", "--data", "b")
+    check(repacked["archive"]["blocks"] > end["height"] and
+          repacked["archive"]["corrected"] == 0, "archive repair lost a fork")
+    for name in ("b", "single", "restored"):
+        dest = name + ".backup"
+        t.run("backup", "--data", name, "--out", dest)
+        check((t.root / dest).read_bytes() == (t.root / "history.backup").read_bytes(),
+              f"archive changed after replay: {name}")
     paid = compare_history(t.root / "ledger.jsonl", net, end)
     reject = subprocess.run([t.cmd[0], "--testnet", "verify-branch", "--input", "ledger.jsonl",
                              "--expected-tip", end["tip"]], cwd=t.root, capture_output=True, timeout=30)
@@ -200,54 +210,16 @@ def exercise(t):
                 roots_recomputed=end["height"], single_archive=True, backup=True)
 
 
-def upgrade(previous, binary):
-    # The previous client has already produced a signed branch, a side fork,
-    # a full database, an independent backup and a canonical branch export.
-    current = Trial(binary, previous.root, True)
-    current.cmd.extend(previous.cmd[1:])
-    original = previous.run("audit", "--data", "b")
-
-    def compare(row):
-        for key in ("tip", "state_root", "issued", "total_work", "network", "height", "accounts"):
-            check(row[key] == original[key], f"migration changed {key}")
-
-    compare(current.run("audit", "--data", "b"))
-    packed = current.run("repack", "--data", "b")
-    compare(packed)
-    stats = packed["archive"]
-    check(stats["packed_accounts"] == original["accounts"] and
-          stats["packed_forks"] == stats["blocks"] > original["height"], "incomplete migration")
-    again = current.run("repack", "--data", "b")["archive"]
-    check(again["packed_accounts"] == again["packed_forks"] == 0, "migration repeated")
-    compare(current.run("audit", "--data", "b"))
-    current.run("backup", "--data", "b", "--out", "after.backup")
-    current.run("export", "--data", "b", "--out", "after.jsonl")
-    for old, new in [("history.backup", "after.backup"), ("ledger.jsonl", "after.jsonl")]:
-        check((current.root / old).read_bytes() == (current.root / new).read_bytes(),
-              f"portable data changed: {old}")
-    compare(previous.run("recover", "--source", "after.backup", "--expected-tip", original["tip"],
-                         "--data", "old-from-backup"))
-    compare(current.run("recover", "--source", "history.backup", "--expected-tip", original["tip"],
-                        "--data", "new-from-backup"))
-    return dict(**stats, second_pass_conversions=0, identical_backup=True, identical_export=True,
-                bidirectional_portable_recovery=True)
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default="target/release/rld" + (".exe" if os.name == "nt" else ""))
-    choice = parser.add_mutually_exclusive_group()
-    choice.add_argument("--signer", type=Path)
-    choice.add_argument("--previous", type=Path,
-                        help="create the initial rehearsal ledger with the e78f2b08 wallet-enabled client")
+    parser.add_argument("--signer", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        trial = Trial((args.previous or args.binary).resolve(), Path(folder), True,
+        trial = Trial(args.binary.resolve(), Path(folder), True,
                       args.signer.resolve() if args.signer else None)
         try:
             result = exercise(trial)
-            if args.previous:
-                result["migration"] = upgrade(trial, args.binary.resolve())
             print(json.dumps(result, indent=2))
         finally:
             for label in list(trial.nodes):

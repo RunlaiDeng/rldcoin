@@ -154,9 +154,40 @@ fn recover_signed_history_and_losing_fork_without_derived_state() -> Result<()> 
 }
 
 #[test]
-fn repack_mixed_history_and_reject_pruned_source() -> Result<()> {
+fn reject_untagged_or_incomplete_stores_without_modifying_them() -> Result<()> {
     let tmp = Scratch::new()?;
-    let src = tmp.0.join("mixed");
+    let net = Network::dev("quiet", 100)?;
+    for marker in ["network-ref-1", "archive_body_count_v1"] {
+        let src = tmp.0.join(marker);
+        let mut c = Chain::open(&src, net.clone(), NOW)?;
+        let first = mine(&c, &"a".repeat(64), vec![])?;
+        c.insert(first.clone(), NOW)?;
+        drop(c);
+
+        let file = src.join("ledger.redb");
+        let db = Database::open(&file)?;
+        let tx = db.begin_write()?;
+        {
+            let mut meta = tx.open_table(META)?;
+            assert!(meta.remove(marker)?.is_some());
+            if marker == "network-ref-1" {
+                meta.insert("network", net.id().as_bytes())?;
+            }
+        }
+        tx.commit()?;
+        drop(db);
+        let before = fs::read(&file)?;
+        assert!(Chain::open_fast(&src, net.clone(), NOW).is_err());
+        recover("quiet", &src, &tmp.0.join("invalid"), &first.id(), false)?;
+        assert_eq!(fs::read(file)?, before);
+    }
+    Ok(())
+}
+
+#[test]
+fn reject_unprotected_body_and_pruned_source() -> Result<()> {
+    let tmp = Scratch::new()?;
+    let src = tmp.0.join("ledger");
     let net = Network::dev("quiet", 100)?;
     let mut c = Chain::open(&src, net.clone(), NOW)?;
     let miner = "a".repeat(64);
@@ -166,6 +197,8 @@ fn repack_mixed_history_and_reject_pruned_source() -> Result<()> {
         c.insert(mine(&c, &miner, vec![])?, NOW)?;
     }
     let tip = c.tip().clone();
+    let backup = tmp.0.join("history.rlda");
+    c.backup(&backup, NOW)?;
     drop(c);
     let id = first.id();
     let key = (first.height, id.as_str());
@@ -176,30 +209,16 @@ fn repack_mixed_history_and_reject_pruned_source() -> Result<()> {
         .insert(key, serde_json::to_vec(&first)?.as_slice())?;
     write.commit()?;
     drop(db);
-    assert_eq!(Chain::open(&src, net.clone(), NOW)?.tip(), &tip);
-    let result = cli("quiet", "repack", &src).output()?;
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let db = Database::open(src.join("ledger.redb"))?;
-    let check = db.begin_write()?;
-    assert!(
-        check
-            .open_table(BODIES)?
-            .get(key)?
-            .context("repacked body")?
-            .value()
-            .starts_with(b"RLD")
-    );
-    check.abort()?;
-    drop(db);
-    let mut upgraded = Chain::open(&src, net, NOW)?;
-    assert_eq!(upgraded.tip(), &tip);
-    assert_eq!(upgraded.prune(32)?, 1);
-    drop(upgraded);
-    recover("quiet", &src, &tmp.0.join("partial"), &tip.id, false)
+    assert!(Chain::open(&src, net.clone(), NOW).is_err());
+    assert!(!cli("quiet", "repack", &src).output()?.status.success());
+    recover("quiet", &src, &tmp.0.join("invalid"), &tip.id, false)?;
+
+    let restored = tmp.0.join("restored");
+    let (mut current, _) = Chain::recover(&backup, &restored, net, Some(&tip.id), NOW)?;
+    assert_eq!(current.tip(), &tip);
+    assert_eq!(current.prune(32)?, 1);
+    drop(current);
+    recover("quiet", &restored, &tmp.0.join("partial"), &tip.id, false)
 }
 
 #[test]
@@ -349,7 +368,7 @@ fn heal_in_place_and_do_not_publish_partial_recoveries() -> Result<()> {
     edit(&blocks[0], &[12])?;
     edit(&blocks[2], &[12, 28])?;
     assert!(!cli("quiet", "repack", &src).output()?.status.success());
-    // Full verification precedes the first migration commit.
+    // Full verification precedes the first repair commit.
     assert_ne!(edit(&blocks[0], &[])?, original);
     let failed = tmp.0.join("failed");
     recover("quiet", &src, &failed, &tip.id, false)?;
@@ -358,12 +377,12 @@ fn heal_in_place_and_do_not_publish_partial_recoveries() -> Result<()> {
 }
 
 #[test]
-fn repack_old_protected_rows_preserves_portable_bytes_and_repairs_keys() -> Result<()> {
+fn key_repair_preserves_portable_bytes() -> Result<()> {
     let tmp = Scratch::new()?;
     let net = Network::dev("quiet", 100)?;
     let payer = Wallet::generate();
     let miner = payer.address();
-    let src = tmp.0.join("old");
+    let src = tmp.0.join("shared");
     let file = src.join("ledger.redb");
     let portable = tmp.0.join("history.rlda");
     let mut c = Chain::open(&src, net.clone(), NOW)?;
@@ -381,70 +400,39 @@ fn repack_old_protected_rows_preserves_portable_bytes_and_repairs_keys() -> Resu
     c.backup(&portable, NOW)?;
     drop(c);
 
-    // Standalone backup frames are exactly what a pre-upgrade redb stored.
+    // The portable copy contains full keys. The database retains a
+    // separately protected copy shared across later spends by this sender.
     let backup = fs::read(&portable)?;
     let mut input = &backup[80..];
     let db = Database::open(&file)?;
     let write = db.begin_write()?;
-    let mut old_size = 0;
     {
-        let mut bodies = write.open_table(BODIES)?;
+        let bodies = write.open_table(BODIES)?;
+        let mut standalone_size = 0;
         for (height, id) in &ids {
             let len = u32::from_be_bytes(input[..4].try_into()?) as usize;
             let frame = &input[4..4 + len];
             assert_eq!(&frame[12..20], b"RLDCP001");
-            let stored = bodies
-                .insert((*height, id.as_str()), frame)?
-                .context("stored body")?;
+            let stored = bodies.get((*height, id.as_str()))?.context("stored body")?;
             if *height <= 2 {
                 assert_eq!(stored.value(), frame);
             } else {
                 assert_eq!(&stored.value()[12..20], b"RLDREF01");
             }
-            old_size += len;
+            standalone_size += len;
             input = &input[4 + len..];
         }
-    }
-    assert_eq!(input.len(), 32);
-    {
-        let mut meta = write.open_table(META)?;
-        assert!(meta.get("network")?.is_none());
-        let id = meta
-            .remove("network-ref-1")?
-            .context("versioned network")?
-            .value()
-            .to_vec();
-        meta.insert("network", id.as_slice())?;
-    }
-    write.delete_table(KEYS)?;
-    write.commit()?;
-    drop(db);
-
-    let mut c = Chain::open(&src, net.clone(), NOW)?;
-    assert_eq!(c.repack(NOW)?.blocks, ids.len() as u64);
-    drop(c);
-    let db = Database::open(&file)?;
-    let write = db.begin_write()?;
-    {
-        let meta = write.open_table(META)?;
-        assert!(meta.get("network")?.is_none());
-        assert_eq!(
-            meta.get("network-ref-1")?
-                .context("versioned network")?
-                .value(),
-            net.id().as_bytes()
-        );
-        let bodies = write.open_table(BODIES)?;
+        assert_eq!(input.len(), 32);
         let mut keys = write.open_table(KEYS)?;
         assert_eq!(keys.len()?, 1);
         let address = hex::decode(&miner)?;
         let key = (0, address.as_slice());
-        let mut frame = keys.get(key)?.context("repacked key")?.value().to_vec();
+        let mut frame = keys.get(key)?.context("shared key")?.value().to_vec();
         let mut new_size = 8 + 32 + frame.len();
         for row in bodies.iter()? {
             new_size += row?.1.value().len();
         }
-        assert!(new_size < old_size);
+        assert!(new_size < standalone_size);
         frame[12 + 4] ^= 1;
         keys.insert(key, frame.as_slice())?;
     }

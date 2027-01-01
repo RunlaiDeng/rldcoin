@@ -7,24 +7,8 @@ use crate::Suite;
 pub(super) const KEYS: TableDefinition<(u64, &[u8]), &[u8]> =
     TableDefinition::new("segment-keys-v1");
 pub(super) const MAGIC: &[u8; 8] = b"RLDREF01";
-const NETWORK: &str = "network-ref-1";
 const HEIGHTS: u64 = 1024;
 const REF_BYTES: usize = 4 + 32;
-
-pub(super) fn check_network(
-    meta: &impl ReadableTable<&'static str, &'static [u8]>,
-    expected: &str,
-) -> Result<()> {
-    let network = match (meta.get("network")?, meta.get(NETWORK)?) {
-        (Some(value), None) | (None, Some(value)) => value,
-        _ => anyhow::bail!("missing or ambiguous archive network"),
-    };
-    ensure!(
-        network.value() == expected.as_bytes(),
-        "wrong ledger network"
-    );
-    Ok(())
-}
 
 fn segment(height: u64) -> Result<u64> {
     Ok(height.checked_sub(1).context("genesis has no body")? / HEIGHTS)
@@ -79,10 +63,6 @@ fn slots(block: &Block) -> Result<Vec<Slot>> {
     Ok(refs)
 }
 
-pub(super) fn eligible(block: &Block) -> Result<bool> {
-    Ok(!slots(block)?.is_empty())
-}
-
 pub(super) fn store(tx: &redb::WriteTransaction, block: &Block, check: bool) -> Result<Vec<u8>> {
     let original = compact::encode(block)?;
     let refs = slots(block)?;
@@ -96,18 +76,6 @@ pub(super) fn store(tx: &redb::WriteTransaction, block: &Block, check: bool) -> 
         return ecc::protect(&original);
     }
     let mut keys = tx.open_table(KEYS)?;
-    if keys.is_empty()? {
-        // Old binaries check only the tip on fast restart. Move the mandatory
-        // metadata key in the first referencing commit, even on a losing fork.
-        let mut meta = tx.open_table(META)?;
-        let original = meta.remove("network")?.map(|id| id.value().to_vec());
-        if let Some(network) = original {
-            ensure!(
-                meta.insert(NETWORK, network.as_slice())?.is_none(),
-                "duplicate archive network"
-            );
-        }
-    }
     let segment = segment(block.height)?;
     let mut payload = Vec::with_capacity(original.len());
     payload.extend_from_slice(MAGIC);
@@ -221,7 +189,6 @@ fn tagged_key_boundaries_and_invalid_references() -> Result<()> {
     let first = Wallet::generate();
     let second = Wallet::generate_with_suite(Suite::MlDsa87)?;
     let net = Network::rotation().id();
-    write.open_table(META)?.insert("network", net.as_bytes())?;
     let mut block = Block {
         network: net.clone(),
         height: HEIGHTS,

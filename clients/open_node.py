@@ -16,6 +16,7 @@ DEFAULT_DATA = Path.home() / ".rldcoin" / "open-pow"
 TESTNET_DATA = DEFAULT_DATA.parent / "open-testnet-1"
 TESTNET = "17de0fa7768f711175ee0476ba89dd90f68ea5176bb972bcf79666f62a50abc0"
 RESEARCH = "85faf483a864762b553692f2d6ab8f08dcbddbb9eb6f23d882552945d0f3e0eb"
+ALPN = "rld-pow/3"
 KEEP = 86_400
 
 
@@ -106,7 +107,8 @@ def mainnet_profile(exe, network):
     try:
         expected = json.loads(exe.with_name("mainnet.json").read_bytes())
         actual = run_json([str(exe), "--mainnet", "network"])
-        if (actual.get("network") == network and actual.get("domain") == "open-mainnet-2"
+        if (actual.get("alpn") == ALPN and actual.get("network") == network
+                and actual.get("domain") == "open-mainnet-2"
                 and actual.get("monetary") is True and actual.get("plan_only") is False
                 and type(actual.get("start")) is int and actual["start"] > 0 and actual == expected):
             return actual
@@ -201,6 +203,10 @@ class Console:
                        candidate_profile(self.exe, self.candidate, args.network))
             self.pinned_id = profile["network"]
             default_data = DEFAULT_DATA.parent / f"{profile['domain']}-{profile['start']}"
+        else:
+            profile = run_json([str(self.exe), *network_flags(self.testnet.get()), "network"])
+            if profile.get("alpn") != ALPN or profile.get("network") != self.expected_network():
+                raise ValueError("请使用同一发行包中的节点与控制台，并检查所选网络。")
         self.prune = tk.BooleanVar(value=False)
         self.seed_files = list(getattr(args, "seed_file", []))
         self.banner = tk.StringVar()
@@ -265,7 +271,7 @@ class Console:
         modes = ttk.Frame(body)
         modes.grid(row=6, columnspan=3, sticky="ew", pady=(0, 8))
         for text, var, command in [
-            ("V1 公开测试网", self.testnet, self.switch_network),
+            ("公开测试网", self.testnet, self.switch_network),
             ("节省空间，仅保留最近 86,400 个高度的区块正文", self.prune, self.confirm_prune),
         ]:
             if self.pinned_id and var is self.testnet:
@@ -310,7 +316,7 @@ class Console:
         if self.candidate is not None:
             self.banner.set(f"预演网   ·   {self.pinned_id[:12]}…   ·   无真实币值")
             return
-        name = "V1 公开测试网" if self.testnet.get() else "研究网"
+        name = "公开测试网" if self.testnet.get() else "研究网"
         self.banner.set(f"{name}   ·   无真实币值")
 
     def update_lists(self):
@@ -541,7 +547,7 @@ class Console:
             else:
                 if child is not None:
                     return
-                if not data or not any((Path(data).expanduser() / f).is_file() for f in ("HEAD", "ledger.redb")):
+                if not data or not (Path(data).expanduser() / "ledger.redb").is_file():
                     raise ValueError("请先启动新节点，或选择已有账本后离线查询。")
                 cmd += ["inspect", "--data", str(Path(data).expanduser().resolve())]
             if account:
@@ -587,7 +593,7 @@ def main():
     parser.add_argument("--rld", type=Path, default=binary())
     parser.add_argument("--data", type=Path)
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--testnet", action="store_true", help="legacy V1 public testnet")
+    group.add_argument("--testnet", action="store_true", help="public testnet")
     group.add_argument("--mainnet-candidate", type=int, metavar="START",
                        help="non-monetary rehearsal Unix start, requires --network ID")
     group.add_argument("--mainnet", action="store_true", help="requires a separately verified mainnet kit")

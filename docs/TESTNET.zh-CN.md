@@ -33,7 +33,7 @@ python3 -IB tools/soak.py candidate --start "${START:?}"
 "${BIN:?}" --mainnet-candidate "$START" network
 ```
 
-比较两份 JSON，确认 `domain=mainnet-rehearsal-2`、`monetary=false`、`candidate=true`、`development=false`、`testnet=false`、创世铭文、起始时间和发行上限一致。这里的 `testnet` 字段只识别旧 V1 测试网。将各方核对过的 64 位十六进制 `network` 值设为 `REHEARSAL_ID`。下列检查会复算完整参数并逐项比较客户端输出，核对调难窗口 8、初始难度 4、延迟阈值 60 秒、增量状态根和高度 3 可用的第二种签名等。服务安装器和观测器的两个固定参数必须一起放在子命令前。
+比较两份 JSON，确认 `domain=mainnet-rehearsal-2`、`monetary=false`、`candidate=true`、`development=false`、`testnet=false`、创世铭文、起始时间和发行上限一致。这里的 `testnet` 字段只识别`open-testnet-1` 公开测试网。将各方核对过的 64 位十六进制 `network` 值设为 `REHEARSAL_ID`。下列检查会复算完整参数并逐项比较客户端输出，核对调难窗口 8、初始难度 4、延迟阈值 60 秒、增量状态根和高度 3 可用的第二种签名等。服务安装器和观测器的两个固定参数必须一起放在子命令前。
 
 ```sh
 PINS=(--mainnet-candidate "${START:?}" --network "${REHEARSAL_ID:?}")
@@ -46,7 +46,7 @@ python3 -IB deploy/install_testnet.py "${PINS[@]}" --binary "${BIN:?}" --show-un
 
 挖矿仅需要公开收款地址。在个人设备上运行 `"$BIN" --mainnet-candidate "$START" wallet --wallet rehearsal-test.wallet`，独立备份钱包和口令。不要把钱包、口令或私钥传给节点或监控器。
 
-旧 V1 的服务、数据和命令保留。省略两个参数时工具仅接受旧 V1 网络 `open-testnet-1`，客户端对应 `--testnet`。旧测试网的观测时间不计入预演网的 30 天观测期。不得让两个节点同时占用同一主机的 TCP 9736 端口。请使用独立主机或先停用旧服务并保留数据。
+省略两个参数时工具仅接受公开测试网络 `open-testnet-1`，客户端对应 `--testnet`。公开测试网的观测时间不计入预演网的 30 天观测期。不得让两个节点同时占用同一主机的 TCP 9736 端口。请使用独立主机或先停用旧服务并保留数据。
 
 ## 在独立主机上建立网络
 
@@ -72,7 +72,7 @@ sudo python3 -IB deploy/install_testnet.py --mainnet-candidate "${START:?}" --ne
 
 普通参与者可额外指定 `--prune-keep 8640`，保留至少 8,640 个近期高度的区块正文，按目标出块间隔约为一天。此参数会删除旧正文，启用前请备份或确认有可达的全量节点。裁剪后的节点不能为新节点提供从创世开始的完整同步，也不能直接执行全历史复核和导出。去掉该选项不会找回原正文。重新完整验证需要另建空目录，从完整节点或独立保留的完整档案重新同步。
 
-服务以独立的系统动态用户运行。每次启动节点前会在该用户下运行 `check-network`，核对通过才启动。程序位于 `/usr/local/lib/rld-v2-${START}-node/`，账本位于 `/var/lib/rld-v2-${START}-node/ledger/`。安装器默认拒绝覆盖既有服务。核对替换内容后，可在角色名前传入 `--replace` 更新程序与服务并重启，账本目录保留。A 在收到其他节点的连接后可以同样显式配置 B、C 为引导点。建议记录每台机器的构建来源、所有者、地区和运行参数，检查系统时钟及可用空间。
+服务以独立的系统动态用户运行。每次启动节点前会在该用户下运行 `check-network`，核对通过才启动。程序位于 `/usr/local/lib/rld-v2-${START}-node/`，账本位于 `/var/lib/rld-v2-${START}-node/ledger/`。安装器默认拒绝覆盖既有服务。核对替换内容后，可在角色名前传入 `--replace` 更新程序与服务并重启，账本目录保留。此选项要求数据库格式一致，不能用于账本迁移。切换至 `rld-pow/3` 时，先停机并另存原目录，再使用空目录或完整独立备份恢复，同步更新所有节点与监测程序。A 在收到其他节点的连接后可以同样显式配置 B、C 为引导点。建议记录每台机器的构建来源、所有者、地区和运行参数，检查系统时钟及可用空间。
 
 ```sh
 systemctl status rld-v2-${START}-node
@@ -98,7 +98,7 @@ done
 
 在源码目录运行 `python3 -B tools/mainnet_trial.py`，使用四个本机节点检查预演网的两种签名、分支重组、引导节点退出、冷同步和单份归档恢复。这些临时账本和本机样本不计入公网观测。
 
-以下 V1 演练仍用于回归验证节点缓存和联系人发现。
+以下公开测试网演练仍用于回归验证节点缓存和联系人发现。
 
 在源码目录执行 `python3 -B tools/autonomy_trial.py`。程序使用本机回环地址、临时目录和完整测试网工作量参数，结束后清理测试数据。分离签名时，加上 `--binary 无钱包节点路径 --signer 标准客户端路径`。
 

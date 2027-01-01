@@ -63,7 +63,7 @@ def add_pins(parser):
 
 def validate_pins(start, network):
     if start is None and network is None:
-        return None  # Legacy V1.
+        return None  # Public testnet.
     expected = verify_release.profile(verify_release.CANDIDATE, start, 64)
     if network != expected["network"]:
         raise ValueError("expected the rehearsal ID for this start")
@@ -83,7 +83,8 @@ def check_network(binary, start=None, network=None):
     if expected is not None:
         if encode(actual) != encode(expected):
             raise ValueError("client differs from the independent rehearsal profile")
-    elif (actual.get("domain") != "open-testnet-1" or actual.get("network") != NETWORK
+    elif (actual.get("alpn") != verify_release.ALPN
+          or actual.get("domain") != "open-testnet-1" or actual.get("network") != NETWORK
           or actual.get("testnet") is not True or actual.get("development") is not False
           or actual.get("monetary") is not False
           or actual.get("issuance_cap_atoms") != str(CAP)):

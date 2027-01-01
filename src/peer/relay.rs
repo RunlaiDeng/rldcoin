@@ -1,11 +1,9 @@
-//! Optional TLS application protocol. State belongs only to this connection.
+//! TLS relay protocol. State belongs only to this connection.
 //! Every new connection starts with a full inventory. An incomplete exchange
 //! drops both baselines; the next query describes the pool as it is then.
 use super::{
-    BLOCKS, CATCHUP_BLOCKS, CONTROL, Command, HINTS, HISTORY, Identity, MAX_LOCATOR, MAX_POOL,
-    MAX_TX, Page, Query, Request, Shared, compact, read, read_bytes, send,
-    tls::{RELAY, Socket},
-    wire,
+    CATCHUP_BLOCKS, CONTROL, Command, HINTS, HISTORY, Identity, MAX_LOCATOR, MAX_POOL, MAX_TX,
+    Page, Query, Request, Shared, compact, read, read_bytes, send, tls::Socket, wire,
 };
 use crate::{payment::Payment, valid_id};
 use anyhow::{Context, Result, ensure};
@@ -95,7 +93,7 @@ impl Inventory {
             bytes.extend_from_slice(&hex::decode(id)?);
             Ok(())
         };
-        put(q.tip.as_ref().context("missing active tip")?)?;
+        put(&q.tip)?;
         for id in locator {
             put(id)?;
         }
@@ -159,7 +157,7 @@ impl Inventory {
         self.received = known;
         self.received_locator.clone_from(&locator);
         Ok(Query {
-            tip: Some(tip),
+            tip,
             locator,
             known: self.received.iter().cloned().collect(),
             offset,
@@ -170,7 +168,7 @@ impl Inventory {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Header {
-    tip: Option<String>,
+    tip: String,
     hints: Vec<SocketAddr>,
     offset: usize,
     blocks: u8,
@@ -208,12 +206,8 @@ impl Shared {
         let header: Header = read(input, CONTROL)?;
         let count = usize::from(header.blocks);
         ensure!(
-            count
-                <= if self.extended {
-                    CATCHUP_BLOCKS
-                } else {
-                    BLOCKS
-                }
+            count <= CATCHUP_BLOCKS
+                && valid_id(&header.tip)
                 && header.hints.len() <= HINTS
                 && header.offset <= MAX_POOL,
             "bad relay page"
@@ -294,7 +288,7 @@ impl Shared {
         link.state.write(&mut link.stream, &query)?;
         let other = link.state.read(&mut link.stream)?;
         let page = self.relay_page(addr, &other, &link.stream.conn)?;
-        let more = page.blocks.len() >= self.page_chunk() || page.payments.len() == MAX_TX;
+        let more = page.may_have_more();
         write_page(&mut link.stream, &self.network, &other, page, false)?;
         let (reply, keep) = self.read_relay_page(&mut link.stream, &query)?;
         let received = self.receive(addr, query, reply)?;
@@ -354,54 +348,31 @@ impl Shared {
 }
 
 pub(super) fn push_many(addr: SocketAddr, network: &str, txs: &[Payment]) -> Result<()> {
-    let identity = Identity::new()?;
-    let mut stream = identity.connect(addr)?;
-    if stream.conn.alpn_protocol() == Some(RELAY) {
-        send(
-            &mut stream,
-            &Request {
-                network: network.to_owned(),
-                command: Command::Submit {
-                    count: txs.len() as u8,
-                },
+    let mut stream = Identity::new()?.connect(addr)?;
+    send(
+        &mut stream,
+        &Request {
+            network: network.to_owned(),
+            command: Command::Submit {
+                count: txs.len() as u8,
             },
-            CONTROL,
-        )?;
-        for chunk in txs.chunks(MAX_TX) {
-            frame(&mut stream, &wire::encode_payments(network, chunk)?)?;
-        }
-        stream.flush()?;
-        if txs.len() > 1 {
-            stream.sock.expect_batch_reply();
-        }
-        let accepted: usize = read(&mut stream, CONTROL)?;
-        ensure!(accepted <= txs.len(), "invalid acceptance count");
-        ensure!(
-            accepted == txs.len(),
-            "peer rejected payment {} after {accepted} acknowledgments",
-            accepted + 1
-        );
-    } else {
-        for (i, tx) in txs.iter().enumerate() {
-            if i > 0 {
-                stream = identity.connect(addr)?;
-            }
-            send(
-                &mut stream,
-                &Request {
-                    network: network.to_owned(),
-                    command: Command::Push(tx.clone()),
-                },
-                CONTROL,
-            )?;
-            let accepted: bool = read(&mut stream, CONTROL)?;
-            ensure!(
-                accepted,
-                "peer rejected payment {} after {i} acknowledgments",
-                i + 1
-            );
-        }
+        },
+        CONTROL,
+    )?;
+    for chunk in txs.chunks(MAX_TX) {
+        frame(&mut stream, &wire::encode_payments(network, chunk)?)?;
     }
+    stream.flush()?;
+    if txs.len() > 1 {
+        stream.sock.expect_batch_reply();
+    }
+    let accepted: usize = read(&mut stream, CONTROL)?;
+    ensure!(accepted <= txs.len(), "invalid acceptance count");
+    ensure!(
+        accepted == txs.len(),
+        "peer rejected payment {} after {accepted} acknowledgments",
+        accepted + 1
+    );
     Ok(())
 }
 
@@ -411,7 +382,7 @@ mod tests {
 
     fn query(range: std::ops::Range<usize>) -> Query {
         Query {
-            tip: Some("af".repeat(32)),
+            tip: "af".repeat(32),
             locator: vec!["cd".repeat(32), "ef".repeat(32)],
             known: range.map(|i| format!("{:064x}", i + 1)).collect(),
             offset: 3,

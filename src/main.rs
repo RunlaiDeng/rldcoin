@@ -137,7 +137,7 @@ enum Command {
         #[arg(long, value_parser=clap::value_parser!(u64).range(32..))]
         keep: u64,
     },
-    /// Verify and rewrite legacy or correctable bodies in a stopped, unpruned database.
+    /// Verify all branches and persist correctable repairs in a stopped, unpruned database.
     Repack {
         #[command(flatten)]
         store: Store,
@@ -217,11 +217,11 @@ impl Store {
 
     fn open(self, net: Network, mode: Access) -> Result<Chain> {
         let path = &self.directory(&net);
-        let existing = path.join("HEAD").is_file() || path.join("ledger.redb").is_file();
+        let existing = path.join("ledger.redb").is_file();
         if !matches!(mode, Access::Create) {
             ensure!(existing, "no existing open PoW database");
         }
-        if path.exists() && !existing && !path.join("LOCK").exists() {
+        if path.exists() && !existing {
             ensure!(
                 std::fs::read_dir(path)?.next().is_none(),
                 "select an empty directory for a new PoW ledger"
@@ -304,7 +304,8 @@ fn network_report(net: &Network, plan: bool) -> Result<()> {
         "atoms_per_rld":ATOMS.to_string(), "issuance_cap_atoms":CAP.to_string(),
         "mining":"Argon2id", "initial_difficulty":genesis.next_difficulty,
         "target_seconds":rld::pow::INTERVAL, "window":net.window(),
-        "spending":"ML-DSA-65", "transport":"TLS1.3/X25519MLKEM768/ML-DSA-65"
+        "spending":"ML-DSA-65", "transport":"TLS1.3/X25519MLKEM768/ML-DSA-65",
+        "alpn":peer::ALPN
     });
     if net.is_rotation() {
         info["additional_spending"] =

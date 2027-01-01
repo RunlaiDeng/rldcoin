@@ -1,4 +1,4 @@
-//! Generate one fully signed, mined candidate branch for both benchmark binaries.
+//! Generate one fully signed, mined candidate branch for the relay and storage trials.
 //! Usage: relay_history OUTPUT.jsonl PAID_BLOCKS PAYMENTS_PER_BLOCK SLH_PER_BLOCK
 //! This writes public blocks only. All signing keys are ephemeral.
 

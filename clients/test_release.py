@@ -31,6 +31,13 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(start=start, network=network), self.assertRaises(ValueError):
                 CHECK["pinned"](start, network)
 
+    def test_network_report_requires_the_same_transport_as_the_client(self):
+        profile = CHECK["profile"]("open-research", 1798588800, 32)
+        self.assertEqual(profile["alpn"], app.ALPN)
+        for changed in [dict(profile, alpn="rld-pow/2"), {k: v for k, v in profile.items() if k != "alpn"}]:
+            with self.assertRaises(ValueError):
+                CHECK["check_profile"](json.dumps(changed), profile)
+
     def test_offline_inventory_has_separate_kit_and_independent_digest(self):
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
@@ -65,7 +72,7 @@ class ReleaseTests(unittest.TestCase):
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     verify(folder, START, NETWORK)
 
-    def test_research_distribution_and_legacy_inventory(self):
+    def test_research_distribution_requires_the_complete_inventory(self):
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
             for rel in CHECK["RESEARCH"] | {"rld.exe"}:
@@ -91,7 +98,8 @@ class ReleaseTests(unittest.TestCase):
             for rel in CHECK["V2_DOCS"]:
                 (folder / rel).unlink(missing_ok=True)
             sums.write_bytes(CHECK["inventory"](folder))
-            self.assertFalse(verify(folder)["monetary"])
+            with self.assertRaises(ValueError):
+                verify(folder)
 
     def test_desktop_checks_network_manifest_and_build(self):
         with tempfile.TemporaryDirectory() as name:

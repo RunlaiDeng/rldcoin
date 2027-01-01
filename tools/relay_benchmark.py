@@ -1,8 +1,8 @@
-"""Compare released nodes on the same signed V2 branch from examples/relay_history.rs."""
+"""Measure relay traffic or archive recovery for a signed branch from relay_history."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import select
 import shutil
@@ -79,7 +79,8 @@ class Meter(socketserver.ThreadingTCPServer):
 
 
 class History:
-    def __init__(self, path):
+    def __init__(self, path, binary):
+        self.binary = binary
         self.path = path.resolve()
         with path.open("rb") as source:
             self.header = json.loads(next(source))
@@ -100,8 +101,8 @@ class History:
                     funding_payments=len(self.blocks[1]["transactions"]),
                     jsonl_bytes=self.path.stat().st_size)
 
-    def trial(self, binary, root):
-        t = Trial(binary, root, True)
+    def trial(self, root):
+        t = Trial(self.binary, root, True)
         t.cmd += ["--mainnet-candidate", str(self.start)]
         return t
 
@@ -120,24 +121,22 @@ class History:
               "publisher prefix mismatch")
         return tip
 
-    def prepare(self, root, binaries):
-        # Offline, separate stopped stores per version and height. No peer hints.
+    def prepare(self, root):
+        # Import each prefix offline. No live peers or contact hints in the snapshots.
         self.templates = {}
-        for version, binary in binaries.items():
-            base = root / version
-            base.mkdir()
-            trial = self.trial(binary, base)
-            for h in range(2, self.height + 1):
-                tip = self.load(trial, str(h), h)
-                self.templates[binary, h] = (base / str(h), tip)
+        t = self.trial(root)
+        for h in range(2, self.height + 1):
+            tip = self.load(t, str(h), h)
+            self.templates[h] = (root / str(h), tip)
 
-    def provision(self, binary, height, destination):
-        source, tip = self.templates[binary, height]
+    def provision(self, height, destination):
+        source, tip = self.templates[height]
         shutil.copytree(source, destination)
         return tip
 
     def validate(self, report):
-        check(report["height"] == self.height and report["tip"] == self.tip
+        check(report["network"] == self.header["network"]
+              and report["height"] == self.height and report["tip"] == self.tip
               and report["state_root"] == self.root and report["pruned_through"] == 0
               and report["pending"] == 0, "incomplete or divergent history")
 
@@ -146,24 +145,21 @@ def total(snapshot):
     return sum(v["to_node"] + v["from_node"] for v in snapshot.values())
 
 
-def run_network(root, history, publisher, receiver, client, batch, idle, peers=2):
-    """No wallet in either node. A missing client selects a fresh cold sync."""
-    a = history.trial(publisher, root)
-    b = history.trial(receiver, root)
+def run_network(root, history, mode, idle, peers):
+    """Run a metered mesh with no wallets. Cold sync starts with one complete node."""
+    t = history.trial(root)
     labels = "bcd"[:peers - 1]
-    hot = client is not None
+    hot = mode != "cold"
     initial = 2 if hot else history.height
-    expected = history.provision(publisher, initial, root / "a")
+    expected = history.provision(initial, root / "a")
     steps = []
     if hot:
-        submit = history.trial(client, root)
         for label in labels:
-            history.provision(receiver, initial, root / label)
-        # Stage each identical successor before measuring. Swap publisher processes
-        # at the same port. Each receiver stays up with its own pending transactions.
+            history.provision(initial, root / label)
+        # Stage each successor before measuring. Only the publisher restarts.
         for h, block in enumerate(history.blocks[2:], 3):
             name = f"a-{h}"
-            tip = history.provision(publisher, h, root / name)
+            tip = history.provision(h, root / name)
             args = []
             for i, payment in enumerate(block["transactions"]):
                 path = root / f"tx-{h}-{i}.json"
@@ -182,8 +178,8 @@ def run_network(root, history, publisher, receiver, client, batch, idle, peers=2
         return {name: m.snapshot() for name, m in meters.items()}
 
     def synced():
-        reports = [(incoming, a.status(active))]
-        reports.extend((meter, b.status(label)) for label, meter in receivers.items())
+        reports = [(incoming, t.status(active))]
+        reports.extend((meter, t.status(label)) for label, meter in receivers.items())
         for meter, report in reports:
             expected_peers = addresses - {meter.address}
             actual = set(report["peers"])
@@ -196,14 +192,14 @@ def run_network(root, history, publisher, receiver, client, batch, idle, peers=2
     try:
         active = "a"
         started = time.monotonic()
-        a.start(active, "--advertise", incoming.address)
-        incoming.connect_to(a.contacts[active])
+        t.start(active, "--advertise", incoming.address)
+        incoming.connect_to(t.contacts[active])
         if hot:
-            meters["client"].connect_to(a.contacts[active])
+            meters["client"].connect_to(t.contacts[active])
         for label, meter in receivers.items():
-            b.start(label, "--advertise", meter.address, "--seed", incoming.address)
-            meter.connect_to(b.contacts[label])
-        b.wait("initial sync and reverse discovery", synced, timeout=120)
+            t.start(label, "--advertise", meter.address, "--seed", incoming.address)
+            meter.connect_to(t.contacts[label])
+        t.wait("initial sync and reverse discovery", synced, timeout=120)
         idle_bytes = 0
         if hot:
             before = total(snapshot())
@@ -212,25 +208,25 @@ def run_network(root, history, publisher, receiver, client, batch, idle, peers=2
         per_round = []
         for name, tip, files in steps:
             before = total(snapshot())
-            groups = [files] if batch else [[path] for path in files]
+            groups = [files] if mode == "batch" else [[path] for path in files]
             for group in groups:
                 inputs = [arg for path in group for arg in ("--input", path)]
-                result = submit.run("submit", "--peer", meters["client"].address, *inputs)
+                result = t.run("submit", "--peer", meters["client"].address, *inputs)
                 if len(group) > 1:
                     check(result["submitted"] == len(group), "partial batch")
-            b.wait("every signed transaction on all receivers",
-                   lambda: all(b.status(label)["pending"] == len(files) for label in labels),
+            t.wait("every signed transaction on all receivers",
+                   lambda: all(t.status(label)["pending"] == len(files) for label in labels),
                    timeout=120)
             # Keep the funded pool live across a normal inventory refresh.
             time.sleep(1.1)
-            a.stop(active)
-            a.contacts[name] = a.contacts[active]
+            t.stop(active)
+            t.contacts[name] = t.contacts[active]
             active, expected = name, tip
-            a.start(active, "--advertise", incoming.address, "--seed", receivers["b"].address)
-            b.wait("verified block and empty pool", synced, timeout=120)
+            t.start(active, "--advertise", incoming.address, "--seed", receivers["b"].address)
+            t.wait("verified block and empty pool", synced, timeout=120)
             per_round.append(total(snapshot()) - before)
-        for label in labels:
-            history.validate(b.status(label))
+        for label in (active, *labels):
+            history.validate(t.status(label))
         end = snapshot()
         check(all(x["to_node"] and x["from_node"] for x in end.values()), "unused proxy")
         p2p = total({k: v for k, v in end.items() if k != "client"})
@@ -238,9 +234,8 @@ def run_network(root, history, publisher, receiver, client, batch, idle, peers=2
                     idle_bytes=idle_bytes, round_bytes=per_round,
                     seconds=round(time.monotonic() - started, 3), links=end)
     finally:
-        for t in (a, b):
-            for name in list(t.nodes):
-                t.stop(name)
+        for name in list(t.nodes):
+            t.stop(name)
         for meter in meters.values():
             meter.close()
 
@@ -252,120 +247,89 @@ def sizes(root, name):
                 directory_bytes=sum(p.stat().st_size for p in (root / name).rglob("*") if p.is_file()))
 
 
-def storage(root, history, binaries):
-    def build(name):
-        binary = binaries[name]
-        t = history.trial(binary, root)
-        history.load(t, name, history.height)
-        before = sizes(root, name)
-        # Compact using the existing CLI path without deleting a single body.
-        kept = t.run("prune", "--data", name, "--keep", str(max(history.height + 1, 32)))
-        check(kept["removed_bodies"] == 0, "unexpected pruning")
-        history.validate(kept)
-        after = sizes(root, name)
-        history.validate(t.run("audit", "--data", name))
-        backup = root / f"{name}.bin"
-        report = t.run("backup", "--data", name, "--out", str(backup))
-        history.validate(report)
-        check(report["archive"]["blocks"] == history.height, "incomplete backup")
-        return dict(before_compact=before, after_compact=after, backup_bytes=backup.stat().st_size,
-                    backup_sha256=hashlib.sha256(backup.read_bytes()).hexdigest())
+def storage(root, history):
+    t = history.trial(root)
+    history.load(t, "node", history.height)
+    before = sizes(root, "node")
+    # Trigger database compaction with the entire history inside the retention window.
+    kept = t.run("prune", "--data", "node", "--keep", str(max(history.height + 1, 32)))
+    check(kept["removed_bodies"] == 0, "unexpected pruning")
+    history.validate(kept)
+    after = sizes(root, "node")
+    history.validate(t.run("audit", "--data", "node"))
 
-    def validate(name):
-        t = history.trial(binaries[name], root)
-        sources = [name] + [f"{other}.bin" for other in binaries]
-        for i, source in enumerate(sources):
-            destination = f"recovered-{name}-{i}"
-            restored = t.run("recover", "--source", source, "--data", destination,
-                             "--expected-tip", history.tip)
-            history.validate(restored)
-            check(restored["archive"]["blocks"] == history.height, "partial replay")
-            history.validate(t.run("audit", "--data", destination))
-        return sources
+    def replay(source, destination):
+        restored = t.run("recover", "--source", source, "--data", destination,
+                         "--expected-tip", history.tip)
+        history.validate(restored)
+        check(restored["archive"]["blocks"] == history.height, "partial replay")
+        history.validate(t.run("audit", "--data", destination))
+        return restored["archive"]["blocks"]
 
-    with ThreadPoolExecutor(max_workers=len(binaries)) as pool:
-        results = dict(zip(binaries, pool.map(build, binaries)))
-        check(len({item["backup_sha256"] for item in results.values()}) == 1,
-              "portable backup changed for identical input")
-        for name, sources in zip(binaries, pool.map(validate, binaries)):
-            results[name]["replayed_and_audited"] = sources
-    return results
+    # Test the surviving node before creating a portable backup.
+    from_node = replay("node", "from-node")
+    backup = root / "archive.bin"
+    report = t.run("backup", "--data", "node", "--out", str(backup))
+    history.validate(report)
+    check(report["archive"]["blocks"] == history.height, "incomplete backup")
+    from_backup = replay(backup.name, "from-backup")
+    return dict(before_compact=before, after_compact=after, backup_bytes=backup.stat().st_size,
+                backup_sha256=hashlib.sha256(backup.read_bytes()).hexdigest(),
+                replayed_and_audited_blocks=dict(node=from_node, backup=from_backup))
 
 
-def network(history, binaries, runs, idle, peers=2):
-    old = binaries["old"]
-    cases = [("old", old, old, old, False)]
-    mixed = []
-    if "new" in binaries:
-        new = binaries["new"]
-        cases.extend([("new_single", new, new, new, False), ("new_batch", new, new, new, True)])
-        # Exercise both older clients and new clients with old servers.
-        mixed = [("old_to_new", old, new, new, True), ("new_to_old", new, old, old, False)]
-    results = {}
+def network(history, runs, idle, peers):
+    results = []
     with tempfile.TemporaryDirectory() as templates:
-        history.prepare(Path(templates), binaries)
-        for run in range(runs):
-            # Rotate the order, including all samples. Mixed versions are smoke tests.
-            offset = run % len(cases)
-            ordered = cases[offset:] + cases[:offset] + (mixed if run == 0 else [])
-            for name, a, b, client, batch in ordered:
-                record = results.setdefault(name, dict(hot=[], cold=[]))
+        history.prepare(Path(templates))
+        for i in range(runs):
+            # Alternate the hot trials. Both use the same cold sync sample for this run.
+            order = ("batch", "single") if i % 2 else ("single", "batch")
+            sample = {}
+            for mode in (*order, "cold"):
                 with tempfile.TemporaryDirectory() as folder:
-                    hot = run_network(Path(folder), history, a, b, client, batch, idle, peers)
-                    record["hot"].append(hot)
-                # Cold sync has no submitting client. Run it once per version pair.
-                if name != "new_single":
-                    with tempfile.TemporaryDirectory() as folder:
-                        cold = run_network(Path(folder), history, a, b, None, False, 0, peers)
-                        record["cold"].append(cold)
-                print(f"run {run + 1}/{runs} {name} hot={hot['bytes']} B", file=sys.stderr)
+                    sample[mode] = run_network(Path(folder), history, mode, idle, peers)
+                print(f"run {i + 1}/{runs} {mode}={sample[mode]['bytes']} B", file=sys.stderr)
+            results.append(sample)
     return results
 
 
-def summarize(results):
-    def stats(values, baseline):
-        data = dict(total=sum(values), minimum=min(values), maximum=max(values))
-        data["saved_percent"] = round(100 * (1 - sum(values) / sum(baseline)), 3)
-        return data
+def summarize(runs):
+    def stats(values):
+        return dict(total=sum(values), minimum=min(values), maximum=max(values))
 
-    def samples(name):
-        hot = results[name]["hot"]
-        cold = results["new_batch" if name == "new_single" else name]["cold"]
-        return dict(hot=[h["bytes"] for h in hot], p2p=[h["p2p_bytes"] for h in hot],
-                    submit=[h["client_bytes"] for h in hot], cold=[c["bytes"] for c in cold],
-                    hot_plus_cold=[h["bytes"] + c["bytes"] for h, c in zip(hot, cold)])
-
-    baseline = samples("old")
-    return {name: {key: stats(values, baseline[key]) for key, values in samples(name).items()}
-            for name in results if name in ("old", "new_single", "new_batch")}
+    cold = [run["cold"]["bytes"] for run in runs]
+    summary = {"cold": stats(cold)}
+    for mode in ("single", "batch"):
+        hot = [run[mode] for run in runs]
+        summary[mode] = dict(
+            hot=stats([h["bytes"] for h in hot]),
+            p2p=stats([h["p2p_bytes"] for h in hot]),
+            submit=stats([h["client_bytes"] for h in hot]),
+            hot_plus_cold=stats([h["bytes"] + c for h, c in zip(hot, cold)]))
+    return summary
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--old", type=Path, required=True)
-    parser.add_argument("--new", type=Path, help="omit to measure the baseline only")
+    parser.add_argument("--binary", type=Path,
+                        default="target/release/rld" + (".exe" if os.name == "nt" else ""))
     parser.add_argument("--history", type=Path, required=True)
-    parser.add_argument("--idle", type=float, default=3, help="seconds of idle time in the hot trial")
-    parser.add_argument("--storage-only", action="store_true")
+    parser.add_argument("--idle", type=float, default=3, help="seconds of idle time in each hot trial")
+    parser.add_argument("--storage-only", action="store_true", help="measure disk use and audit recovery")
     parser.add_argument("--peers", type=int, choices=(2, 3, 4), default=2, help="full mesh size")
-    parser.add_argument("--runs", type=int, default=1, help="homogeneous network trials per case")
+    parser.add_argument("--runs", type=int, default=1, help="rounds of single, batch and cold sync")
     args = parser.parse_args()
     check(args.runs > 0 and args.idle >= 0, "expected positive runs and nonnegative idle")
-    h = History(args.history)
-    old = args.old.resolve()
-    new = args.new.resolve() if args.new else None
-    bins = {"old": old}
-    if new:
-        bins["new"] = new
-    result = {"history": h.describe(), "binary_sha256": {
-        name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in bins.items()}}
+    h = History(args.history, args.binary.resolve())
+    result = {"history": h.describe(), "binary_sha256": hashlib.sha256(h.binary.read_bytes()).hexdigest()}
     if args.storage_only:
         with tempfile.TemporaryDirectory() as folder:
-            result["storage"] = storage(Path(folder), h, bins)
+            result["storage"] = storage(Path(folder), h)
     else:
         result["idle_seconds"] = args.idle
         result["peers"] = args.peers
-        result["runs"] = network(h, bins, args.runs, args.idle, args.peers)
+        result["runs"] = network(h, args.runs, args.idle, args.peers)
         result["summary"] = summarize(result["runs"])
     print(json.dumps(result, indent=2))
 
