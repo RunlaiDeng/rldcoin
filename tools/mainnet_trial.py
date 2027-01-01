@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 
+import check_v2_freeze
 import soak
 from network_trial import ATOMS, Trial, check
 from verify_release import CANDIDATE, MAINNET, profile
@@ -111,6 +112,7 @@ def observe_loopback(t, net, end, recipient):
 
 
 def exercise(t):
+    check_v2_freeze.verify()
     # Enough elapsed slots for a short fork, even on a very fast machine.
     start = int(time.time()) - 16
     plan = t.run("mainnet-plan", "--start", str(start))
@@ -198,16 +200,55 @@ def exercise(t):
                 roots_recomputed=end["height"], single_archive=True, backup=True)
 
 
+def upgrade(previous, binary):
+    # The previous client has already produced a signed branch, a side fork,
+    # a full database, an independent backup and a canonical branch export.
+    current = Trial(binary, previous.root, True)
+    current.cmd.extend(previous.cmd[1:])
+    original = previous.run("audit", "--data", "b")
+
+    def compare(row):
+        for key in ("tip", "state_root", "issued", "total_work", "network", "height", "accounts"):
+            check(row[key] == original[key], f"migration changed {key}")
+
+    compare(current.run("audit", "--data", "b"))
+    packed = current.run("repack", "--data", "b")
+    compare(packed)
+    stats = packed["archive"]
+    check(stats["packed_accounts"] == original["accounts"] and
+          stats["packed_forks"] == stats["blocks"] > original["height"], "incomplete migration")
+    again = current.run("repack", "--data", "b")["archive"]
+    check(again["packed_accounts"] == again["packed_forks"] == 0, "migration repeated")
+    compare(current.run("audit", "--data", "b"))
+    current.run("backup", "--data", "b", "--out", "after.backup")
+    current.run("export", "--data", "b", "--out", "after.jsonl")
+    for old, new in [("history.backup", "after.backup"), ("ledger.jsonl", "after.jsonl")]:
+        check((current.root / old).read_bytes() == (current.root / new).read_bytes(),
+              f"portable data changed: {old}")
+    compare(previous.run("recover", "--source", "after.backup", "--expected-tip", original["tip"],
+                         "--data", "old-from-backup"))
+    compare(current.run("recover", "--source", "history.backup", "--expected-tip", original["tip"],
+                        "--data", "new-from-backup"))
+    return dict(**stats, second_pass_conversions=0, identical_backup=True, identical_export=True,
+                bidirectional_portable_recovery=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default="target/release/rld" + (".exe" if os.name == "nt" else ""))
-    parser.add_argument("--signer", type=Path)
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--signer", type=Path)
+    choice.add_argument("--previous", type=Path,
+                        help="create the initial V2 ledger with the e78f2b08 wallet-enabled client")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        trial = Trial(args.binary.resolve(), Path(folder), True,
+        trial = Trial((args.previous or args.binary).resolve(), Path(folder), True,
                       args.signer.resolve() if args.signer else None)
         try:
-            print(json.dumps(exercise(trial), indent=2))
+            result = exercise(trial)
+            if args.previous:
+                result["migration"] = upgrade(trial, args.binary.resolve())
+            print(json.dumps(result, indent=2))
         finally:
             for label in list(trial.nodes):
                 trial.stop(label)

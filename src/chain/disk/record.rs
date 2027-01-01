@@ -229,7 +229,7 @@ mod tests {
         let entry = chain.disk.entry(&id)?;
         let original = encode(&entry)?;
         let mut packed = pack(&entry)?;
-        assert!(packed.len() < 200); // fixed-width RLDFK001 used 250 bytes
+        assert_eq!(packed.len(), 186); // fixed-width RLDFK001 used 250 bytes
         assert!(packed.len() < original.len() / 2);
         assert!(unpack(&id, &packed)? == entry);
         assert!(unpack(&net.id(), &packed).is_err());
@@ -244,6 +244,8 @@ mod tests {
         tx.open_table(ENTRIES)?
             .insert(parent.tip.id.as_str(), fixed.as_slice())?;
         let old_account = encode(&chain.accounts()[&miner])?;
+        assert_eq!(old_account.len(), 49);
+        assert_eq!(snapshot(&chain.accounts()[&miner]).len(), 14);
         tx.open_table(ACCOUNTS)?
             .insert(miner.as_str(), old_account.as_slice())?;
         tx.open_table(ENTRIES)?

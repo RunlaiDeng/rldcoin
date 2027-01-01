@@ -37,7 +37,9 @@ parent directory. Reserve space for a second database during recovery.
 A crash may leave a hidden partial file. Never activate it. Repeat with a
 fresh path. The JSON report counts all blocks read, legacy JSON bodies and
 frames that needed correction as `archive.blocks`, `legacy` and `corrected`.
-The `packed_forks` count measures JSON fork records converted by `repack`.
+The `packed_forks` count includes JSON and RLDFK001 records converted to
+RLDFK002. The `packed_accounts` count measures JSON account snapshots
+converted to compact binary in resumable batches of up to 1,024 rows.
 These derived rows retain all reversible account changes and use a
 row-specific checksum. See the [record layout](../docs/HISTORY.zh-CN.md).
 New records can coexist with the original JSON rows. Downgrading requires

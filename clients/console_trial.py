@@ -19,9 +19,10 @@ def wait(console, ready):
         time.sleep(0.02)
 
 
-def trial(root, folder, testnet, exe, wallet, network):
+def trial(root, folder, testnet, exe, wallet, network, candidate=None):
     console = Console(root, SimpleNamespace(rld=exe, seed=[], data=folder, testnet=testnet,
-                                            mainnet=bool(network), network=network))
+                                            mainnet=bool(network) and candidate is None,
+                                            mainnet_candidate=candidate, network=network))
     try:
         assert len(console.wallet_buttons) == (2 if wallet else 0)
         with socket.socket() as s:
@@ -31,7 +32,10 @@ def trial(root, folder, testnet, exe, wallet, network):
         console.start_button.invoke()
         wait(console, lambda: console.balance.get() == "0 RLD")
         assert console.state.get() == "仅验证"
-        if network:
+        if candidate is not None:
+            assert console.network == network and "V2 预演网" in console.banner.get()
+            assert "无真实币值" in console.banner.get() and not console.mining.get()
+        elif network:
             assert console.network == network and console.banner.get().startswith("主网")
         assert console.start_button.instate(["disabled"])
         console.stop_button.invoke()
@@ -54,11 +58,15 @@ if __name__ == "__main__":
     if bool(args.kit) != bool(args.network) or (args.kit and args.node_only):
         parser.error("use --kit and --network together without --node-only")
     exe = args.kit / binary().name if args.kit else args.node_only or binary()
-    for use_testnet in ([False] if args.kit else [False, True]):
+    profiles = [(False, args.network, None)]
+    if not args.kit:
+        profiles += [(True, None, None),
+                     (False, "8984d105d7a6bed58a6f9b3afb406865d0c430b2450369bdb36600bf40a554e6", 1_900_000_000)]
+    for use_testnet, network, candidate in profiles:
         window = tk.Tk()
         try:
             with tempfile.TemporaryDirectory() as folder:
-                trial(window, Path(folder), use_testnet, exe, args.node_only is None, args.network)
+                trial(window, Path(folder), use_testnet, exe, args.node_only is None, network, candidate)
         finally:
             for handle in window.tk.splitlist(window.tk.call("after", "info")):
                 window.after_cancel(handle)

@@ -2,6 +2,8 @@
 from pathlib import Path
 import json
 import queue
+import runpy
+import sys
 import threading
 import subprocess
 import tempfile
@@ -15,6 +17,8 @@ else:
 
 
 ACCOUNT = "ab" * 32
+START = 1_900_000_000
+CANDIDATE = "8984d105d7a6bed58a6f9b3afb406865d0c430b2450369bdb36600bf40a554e6"
 
 
 class ConsoleTests(unittest.TestCase):
@@ -62,6 +66,43 @@ class ConsoleTests(unittest.TestCase):
                                          "--prune-keep", str(app.KEEP)])
             self.assertNotIn("--mine-to", args)
             self.assertNotEqual(app.TESTNET_DATA, app.DEFAULT_DATA)
+
+    def test_rehearsal_requires_the_nonmonetary_profile_and_matching_start(self):
+        verifier = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/verify_release.py"))
+        expected = verifier["profile"](verifier["CANDIDATE"], START, 64)
+        with patch.object(app, "run_json", return_value=expected) as call:
+            self.assertEqual(app.candidate_profile("rld", START, CANDIDATE), expected)
+            call.assert_called_once_with(["rld", "--mainnet-candidate", str(START), "network"])
+            for change in [dict(candidate=1), dict(monetary=True), dict(testnet=True),
+                           dict(domain="open-mainnet-2"), dict(start=START + 1),
+                           dict(genesis_message=""), dict(window=32)]:
+                call.return_value = expected | change
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    app.candidate_profile("rld", START, CANDIDATE)
+            call.reset_mock()
+            for start, network in [(START, app.TESTNET), (0, CANDIDATE), (START + 1, CANDIDATE),
+                                   (START, verifier["profile"](verifier["MAINNET"], START, 64)["network"])]:
+                with self.assertRaises(ValueError):
+                    app.candidate_profile("rld", start, network)
+            call.assert_not_called()
+
+    def test_rehearsal_is_exclusive_and_carries_through_to_wallet_and_mining(self):
+        pins = ["--mainnet-candidate", str(START)]
+        for wrong in [pins, ["--network", CANDIDATE], [*pins, "--mainnet", "--network", CANDIDATE],
+                      [*pins, "--testnet", "--network", CANDIDATE]]:
+            result = subprocess.run([sys.executable, "-IB", app.__file__, *wrong], capture_output=True)
+            self.assertEqual(result.returncode, 2)
+        for kwargs in (dict(testnet=True), dict(mainnet=True)):
+            with self.assertRaises(ValueError):
+                app.network_flags(candidate=START, **kwargs)
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = app.node_args("rld", tmp, "127.0.0.1:9736", "", ACCOUNT, candidate=START)
+            self.assertEqual(cmd[1:4], [*pins, "node"])
+            self.assertEqual(cmd[-2:], ["--mine-to", ACCOUNT])
+            with patch.object(app, "run_json", return_value={"address": ACCOUNT}) as run:
+                for create in (True, False):
+                    app.wallet_address("rld", Path(tmp) / "key", "secret", create, candidate=START)
+                    self.assertEqual(run.call_args.args[0][1:4], [*pins, "wallet" if create else "address"])
 
     def test_invalid_arguments(self):
         for addr in ("", "-help", "a" * 63, "G" * 64, "0" * 64, None):
@@ -151,6 +192,7 @@ class NativeTests(unittest.TestCase):
         self.assertEqual(public["network"], app.TESTNET)
         self.assertEqual(research["network"], app.RESEARCH)
         self.assertTrue(candidate["candidate"])
+        self.assertEqual(app.candidate_profile(exe, START, CANDIDATE), candidate)
         self.assertEqual(len({r["network"] for r in [public, research, candidate]}), 3)
         for net in (research, public, candidate):
             self.assertFalse(net["monetary"])

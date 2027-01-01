@@ -21,18 +21,23 @@ registration service or trusted source of consensus updates.
 [节点手册](docs/OPERATIONS.zh-CN.md) · [部署与观测](docs/TESTNET.zh-CN.md) ·
 [测试与内部复核](docs/READINESS.zh-CN.md) · [Protocol](spec/OPEN_POW.md)
 
-## Mainnet preparation
+## Frozen V2 rules and public rehearsal
 
 [Candidate rules](spec/V2.md) · [主网发布工具](docs/RELEASE.zh-CN.md) ·
 [同步与存储](docs/HISTORY.zh-CN.md) · [Spending keys](spec/SPENDING.md)
 
-The isolated V2 rehearsal uses the proposed mainnet rules with a separate
+The V2 rule set is frozen at the consensus behavior of `e78f2b08`. Run
+`python3 -B tools/check_v2_freeze.py` in the source tree to check the core
+source digests and both genesis fixtures. The normal CI rehearsal runs the
+same check. No start time or live network ID has been chosen.
+
+The V2 rehearsal uses the proposed mainnet rules with a separate
 network ID. It starts at difficulty 4, adjusts every eight blocks and
 adapts to gaps in production. It uses incremental account commitments,
 compact history pages and both ML-DSA-65 and SLH-DSA-SHA2-192s spending keys
 from height 3. ML-DSA-65 alone authorizes spending at the first two heights.
 Existing test and research networks keep their rules. Back up data before
-updating. Older binaries cannot read new fork index rows directly.
+updating. Older binaries cannot read newly written account and fork rows directly.
 
 The normal download stays non-monetary. A separate, explicitly pinned
 release can be built once a start time and independently checked network ID
@@ -87,11 +92,24 @@ use `rld::branch::verify` or the CLI's `verify-branch` command.
   ML-DSA-87 at height 3. Never use its new addresses on another network.
   Existing profiles continue to use ML-DSA-65 exclusively.
 - [百万账户实测](docs/RESOURCES.zh-CN.md) · [万年发行与矿工收入情景](docs/ECONOMY.zh-CN.md)
-  · [初始节点退出演练](docs/TESTNET.zh-CN.md#初始节点退出演练).
+  · [初始节点退出演练](docs/TESTNET.zh-CN.md#本地预演与初始节点退出).
   The trials run on one machine. They do not establish public uptime,
   real-world mining profitability or interstellar settlement.
 
-## Join or run locally
+## V2 public rehearsal
+
+For a shared non-monetary V2 trial, agree on a common Unix start and verify the
+rehearsal ID independently. The [deployment guide](docs/TESTNET.zh-CN.md)
+covers the node, monitor, desktop and offline evidence checks. The original
+`--testnet` flag still selects V1. Its observations never count toward V2.
+
+```sh
+python3 -IB tools/soak.py candidate --start "${START:?agreed rehearsal start}"
+python3 -IB tools/soak.py --mainnet-candidate "$START" --network "${V2_ID:?agreed rehearsal ID}" check-network --binary target/release/rld
+python3 clients/open_node.py --mainnet-candidate "$START" --network "$V2_ID"
+```
+
+## Join V1 or run locally
 
 Use Rust 1.98.0, a native C/C++ toolchain and CMake. From the repository root:
 
@@ -159,6 +177,7 @@ cargo clippy --locked --release --all-targets --no-deps -- -D warnings
 cargo test --locked --release --all-targets
 cargo test --locked --release --no-default-features --all-targets
 cargo build --locked --release --bin rld
+python3 -B tools/check_v2_freeze.py
 python3 -B tools/base_trial.py
 python3 -B -m unittest discover -s clients
 python3 -B tools/soak_test.py
