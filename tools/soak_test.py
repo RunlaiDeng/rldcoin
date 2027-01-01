@@ -155,5 +155,102 @@ class ObservationTests(unittest.TestCase):
                 soak.endpoints([*PEERS[:2], bad])
 
 
+class CandidateTests(unittest.TestCase):
+    START = 1_900_000_000
+    NET = "8984d105d7a6bed58a6f9b3afb406865d0c430b2450369bdb36600bf40a554e6"
+    PINS = ["--mainnet-candidate", str(START), "--network", NET]
+    INFO = soak.verify_release.profile(soak.verify_release.CANDIDATE, START, 64)
+    FIRST = dict(BLOCK, network=NET, height=1, total_work="1", issued=str(soak.ATOMS))
+
+    def test_pinned_nonmonetary_profile(self):
+        self.assertEqual(self.INFO["network"], self.NET)
+        with patch.object(soak, "call", return_value=self.INFO) as call:
+            cfg = soak.profile(Path(__file__), PEERS, self.START, self.NET)
+            call.assert_called_once_with(Path(__file__), "network", start=self.START)
+        self.assertEqual((cfg["start"], cfg["network"]), (self.START, self.NET))
+        self.assertIn("verifier_sha256", cfg)
+        for wrong in [dict(monetary=True), dict(candidate=1), dict(testnet=True), dict(window=32),
+                      dict(domain="open-mainnet-2"), dict(network=soak.NETWORK), dict(slow_seconds=61),
+                      dict(start=self.START + 1), dict(genesis_message=""), dict(issuance_cap_atoms="0"),
+                      dict(additional_spending=None), dict(state_commitment="invalid")]:
+            with self.subTest(wrong=wrong), patch.object(soak, "call", return_value=dict(self.INFO, **wrong)):
+                with self.assertRaises(ValueError):
+                    soak.profile(Path(__file__), PEERS, self.START, self.NET)
+
+    def test_candidate_bounds_and_probe(self):
+        # Delay can lower work on the very first block. No fixed V1 prefix here.
+        for height, upper in [(1, 4), (8, 32), (9, 40), (16, 96), (17, 112),
+                              (369, 32 * (2**46 - 1) + 2**48)]:
+            for work in (height, 2 * height, upper):
+                row = dict(self.FIRST, height=height, total_work=str(work))
+                self.assertEqual(soak.check(row, self.NET), row)
+            for work in (height - 1, upper + 1):
+                with self.assertRaises(ValueError):
+                    soak.check(dict(row, total_work=str(work)), self.NET)
+        with self.assertRaises(ValueError):
+            soak.check(dict(self.FIRST, total_work="3"), self.NET)
+        with patch.object(subprocess, "run") as run:
+            run.return_value.stdout = json.dumps(self.FIRST)
+            self.assertEqual(soak.probe("client", PEERS[0], self.START, self.NET), self.FIRST)
+            self.assertEqual(run.call_args[0][0], ["client", "--mainnet-candidate", str(self.START),
+                                                   "status", "--peer", PEERS[0]])
+            run.return_value.stdout = json.dumps(BLOCK)
+            self.assertIsNone(soak.probe("client", PEERS[0], self.START, self.NET))
+        self.assertTrue(soak.within_schedule(self.FIRST, self.START, self.START * 1000))
+        self.assertFalse(soak.within_schedule(self.FIRST, self.START, self.START * 1000 - 1))
+        self.assertFalse(soak.within_schedule(BLOCK, self.START, self.START * 1000))
+
+    def test_observations_are_scoped_to_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "v2.db"
+            db = sqlite3.connect(file)
+            try:
+                with patch.object(soak, "call", return_value=self.INFO):
+                    cfg = soak.profile(Path(__file__), PEERS, self.START, self.NET)
+                soak.prepare(db, cfg)
+                with self.assertRaises(ValueError):
+                    soak.prepare(db, CFG)
+                with self.assertRaises(ValueError):
+                    soak.prepare(db, dict(cfg, start=self.START + 1))
+                soak.record(db, ("boot", self.START * 1000 + 180_000, 1), [self.FIRST] * 3)
+                cmd = [sys.executable, "-IB", soak.__file__, "--db", str(file)]
+                wrong = subprocess.run([*cmd, "report"], capture_output=True)
+                self.assertNotEqual(wrong.returncode, 0)
+                report = json.loads(subprocess.check_output([*cmd, *self.PINS, "report"]))
+                self.assertEqual(report["last_sample"]["agreed"], self.FIRST)
+                self.assertFalse(report["last_sample"]["completed_30_days"])
+                verify = [*cmd, *self.PINS, "verify", "--binary", __file__]
+                self.assertIn(b"30-day", subprocess.run(verify, capture_output=True).stderr)
+                with db:
+                    db.execute("UPDATE config SET value=?", (soak.encode(dict(cfg, verifier_sha256="0"*64)),))
+                self.assertIn(b"fingerprints", subprocess.run(verify, capture_output=True).stderr)
+                soak.record(db, ("boot", self.START * 1000 + 240_000, 60_001), [BLOCK] * 3)
+                with self.assertRaises(ValueError):
+                    soak.replay(db, 3)
+            finally:
+                db.close()
+
+    def test_pins_and_service_isolation(self):
+        def render(*args):
+            return subprocess.run([sys.executable, "-IB", str(ROOT / "deploy/install_testnet.py"),
+                                   "--show-unit", *args], capture_output=True, text=True)
+        candidate = [sys.executable, "-IB", soak.__file__, "candidate", "--start", str(self.START)]
+        self.assertEqual(json.loads(subprocess.check_output(candidate)), self.INFO)
+        node = render(*self.PINS, "node", "--seed", PEERS[0], "--mine-to", "d"*64).stdout
+        self.assertIn(f"StateDirectory=rld-v2-{self.START}-node", node)
+        self.assertIn(f" --mainnet-candidate {self.START} node ", node)
+        self.assertIn(f"--network {self.NET} check-network", node)
+        monitor = render(*self.PINS, "monitor", *(v for ip in PEERS for v in ("--peer", ip))).stdout
+        self.assertIn(f"--network {self.NET} --db /var/lib/rld-v2-{self.START}-monitor/", monitor)
+        self.assertNotIn("--mainnet ", node + monitor)
+        self.assertNotIn("--testnet", node + monitor)
+        monetary = soak.verify_release.profile(soak.verify_release.MAINNET, self.START, 64)
+        for pins in (self.PINS[:2], self.PINS[2:], [*self.PINS[:-1], monetary["network"]],
+                     [*self.PINS[:-1], soak.NETWORK], ["--mainnet", str(self.START), *self.PINS[2:]],
+                     ["--mainnet-candidate", "0", *self.PINS[2:]]):
+            with self.subTest(pins=pins):
+                self.assertNotEqual(render(*pins, "node", "--bootstrap").returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,7 @@ pub struct ArchiveStats {
     pub legacy: u64,
     pub corrected: u64,
     pub packed_forks: u64,
+    pub packed_accounts: u64,
 }
 
 pub struct Chain {

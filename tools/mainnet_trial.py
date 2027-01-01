@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 
+import soak
 from network_trial import ATOMS, Trial, check
 from verify_release import CANDIDATE, MAINNET, profile
 
@@ -76,6 +77,39 @@ def compare_history(path, net, tip):
     return count
 
 
+def observe_loopback(t, net, end, recipient):
+    # Use the production probe path, but never create a public observation DB.
+    binary = Path(t.cmd[0])
+    start, network = net["start"], net["network"]
+    check(soak.check_network(binary, start, network) == net, "observer profile mismatch")
+    peers = [t.contacts[name] for name in "bcd"]
+    try:
+        soak.profile(binary, peers, start, network)
+    except ValueError:
+        pass
+    else:
+        raise RuntimeError("loopback accepted as public evidence")
+
+    other = profile(CANDIDATE, start - 1, 64)
+    check(soak.probe(binary, peers[0]) is None, "V1 observer accepted V2")
+    check(soak.probe(binary, peers[0], other["start"], other["network"]) is None,
+          "observer accepted a different rehearsal")
+    rows = [soak.probe(binary, peer, start, network) for peer in peers]
+    agreed = soak.common(rows, network)
+    expected = {k: end[k] for k in ("network", "height", "tip", "state_root", "issued", "total_work")}
+    check(agreed == expected and rows == [expected] * len(peers), "V2 probe disagreement")
+    utc = time.time_ns() // 10**6
+    streak = soak.Streak().observe("loopback", utc, time.monotonic_ns() // 10**6, agreed, rows)
+    sample = soak.summary(streak, utc, rows, agreed)
+    check(sample["matching"] == 3 and sample["streak_samples"] == 1
+          and not sample["completed_30_days"], "invalid local observation")
+    for name in "bcd":
+        status = t.status(name, recipient)
+        check(all(status[k] == end[k] for k in ("tip", "accounts", "balance", "nonce")),
+              f"rehearsal account mismatch on {name}")
+    return sample
+
+
 def exercise(t):
     # Enough elapsed slots for a short fork, even on a very fast machine.
     start = int(time.time()) - 16
@@ -137,7 +171,11 @@ def exercise(t):
     t.wait("independent extension", lambda: t.status("c")["height"] == 9, timeout=180)
     end = t.status("c", bob)
     check(int(end["balance"]) == ATOMS // 4 - 17 + 152 and end["nonce"] == 1, "final balance")
-    for name in ("b", "c"):
+    # Rejoin the owner of the competing branch after the initial peer is gone.
+    t.start("d", "--seed", t.contacts["c"])
+    t.wait("rejoin for observation", lambda: t.status("d")["tip"] == end["tip"], timeout=120)
+    sample = observe_loopback(t, net, end, bob)
+    for name in "bcd":
         t.stop(name)
     t.run("backup", "--data", "b", "--out", "history.backup")
     db = t.run("recover", "--source", "b", "--use-stored-tip", "--data", "single")
@@ -155,6 +193,7 @@ def exercise(t):
     check(reject.returncode != 0 and b"archive network mismatch" in reject.stderr, "cross-domain import")
     return dict(scope="loopback", monetary=False, domain=net["domain"], height=end["height"],
                 peers=4, tip=end["tip"], issued=end["issued"], transfers=paid,
+                loopback_observation=sample,
                 slh_spend=True, fork_reconfirmed_once=True, bootstrap_retired=True,
                 roots_recomputed=end["height"], single_archive=True, backup=True)
 

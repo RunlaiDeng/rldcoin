@@ -10,15 +10,25 @@ import time
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from soak import DIGEST, endpoints
+from soak import DIGEST, add_pins, endpoints, validate_pins
 
 
 def service(args):
-    name = "rld-testnet-" + args.role
+    start = args.mainnet_candidate
+    validate_pins(start, args.network)
+    prefix = "rld-testnet" if start is None else f"rld-v2-{start}"
+    flags = "--testnet" if start is None else f"--mainnet-candidate {start}"
+    pins = "" if start is None else f" {flags} --network {args.network}"
+    name = f"{prefix}-{args.role}"
     base = Path("/usr/local/lib") / name
     state = Path("/var/lib") / name
+    observer = f"/usr/bin/python3 -IB {base}/soak.py{pins}"
+    preflight = ""
     if args.role == "node":
-        cmd = f"{base}/rld --testnet node --data {state}/ledger --listen 0.0.0.0:9736"
+        if start is not None:
+            # Run the candidate binary under DynamicUser, never as the installer.
+            preflight = f"ExecStartPre={observer} check-network --binary {base}/rld\n"
+        cmd = f"{base}/rld {flags} node --data {state}/ledger --listen 0.0.0.0:9736"
         cmd += "".join(f" --seed {ip}" for ip in endpoints(args.seed, minimum=1 if args.seed else 0))
         if args.prune_keep is not None:
             if not 32 <= args.prune_keep < 2**64:
@@ -29,7 +39,7 @@ def service(args):
                 raise ValueError("expected the public payout address")
             cmd += f" --mine-to {args.mine_to}"
     else:
-        cmd = f"/usr/bin/python3 -IB {base}/soak.py --db {state}/samples.db run --binary {base}/rld"
+        cmd = f"{observer} --db {state}/samples.db run --binary {base}/rld"
         cmd += "".join(f" --peer {ip}" for ip in endpoints(args.peer))
     unit = f"""[Unit]
 Description=Rldcoin public testnet {args.role}
@@ -44,7 +54,7 @@ StateDirectory={name}
 StateDirectoryMode=0700
 WorkingDirectory={state}
 UMask=0077
-ExecStart={cmd}
+{preflight}ExecStart={cmd}
 Restart=on-failure
 RestartSec=15
 ProtectSystem=strict
@@ -83,7 +93,8 @@ def install_file(src, path, mode):
 
 def main():
     import io
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    add_pins(parser)
     parser.add_argument("--binary", type=Path, default=Path("target/release/rld"))
     parser.add_argument("--show-unit", action="store_true", help="print only, no installation")
     parser.add_argument("--replace", action="store_true", help="replace previous service files, keep data")
@@ -97,7 +108,10 @@ def main():
     monitor = roles.add_parser("monitor")
     monitor.add_argument("--peer", action="append", required=True, help="public IPv4:port, repeat 3–8 times")
     args = parser.parse_args()
-    name, base, unit = service(args)
+    try:
+        name, base, unit = service(args)
+    except ValueError as error:
+        parser.error(str(error))
     if args.show_unit:
         print(unit, end="")
         return
@@ -111,9 +125,10 @@ def main():
     base.mkdir(parents=True, mode=0o755, exist_ok=True)
     with args.binary.open("rb") as src:
         install_file(src, base / "rld", 0o755)
-    if args.role == "monitor":
-        with (TOOLS / "soak.py").open("rb") as src:
-            install_file(src, base / "soak.py", 0o644)
+    if args.role == "monitor" or args.mainnet_candidate is not None:
+        for script in ("soak.py", "verify_release.py"):
+            with (TOOLS / script).open("rb") as src:
+                install_file(src, base / script, 0o644)
     install_file(io.BytesIO(unit.encode("ascii")), path, 0o644)
     for command in (["daemon-reload"], ["enable", name], ["restart", name]):
         subprocess.run(["systemctl", *command], check=True)

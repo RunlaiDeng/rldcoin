@@ -137,7 +137,7 @@ impl Disk {
             ensure!(valid_id(addr.value()), "invalid account in local state");
             balances.insert(
                 addr.value().to_owned(),
-                serde_json::from_slice(bytes.value())?,
+                record::read_snapshot(bytes.value())?,
             );
         }
         ensure!(
@@ -411,7 +411,7 @@ impl Disk {
             let mut rows = write.open_table(ACCOUNTS)?;
             for key in w.touched {
                 if let Some(value) = w.accounts.get(&key) {
-                    rows.insert(key.as_str(), encode(value)?.as_slice())?;
+                    rows.insert(key.as_str(), record::snapshot(value).as_slice())?;
                 } else {
                     rows.remove(key.as_str())?;
                 }

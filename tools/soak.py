@@ -18,6 +18,13 @@ import subprocess
 import sys
 import time
 
+# The service runs with -I. Use only its installed sibling for the independent
+# genesis calculation, never a module in the data directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_release
+
+VERIFIER = Path(verify_release.__file__)
+
 NETWORK = "17de0fa7768f711175ee0476ba89dd90f68ea5176bb972bcf79666f62a50abc0"
 ATOMS = 10**24
 CAP = 4_096_000_000 * ATOMS
@@ -48,53 +55,103 @@ def encode(obj):
     return json.dumps(obj, sort_keys=True, separators=(",", ":"))
 
 
-def call(binary, *args):
-    p = subprocess.run([str(binary), "--testnet", *args], stdin=subprocess.DEVNULL,
+def add_pins(parser):
+    parser.add_argument("--mainnet-candidate", type=int, metavar="START",
+                        help="non-monetary V2 rehearsal Unix start, requires --network")
+    parser.add_argument("--network", help="independently agreed V2 rehearsal ID")
+
+
+def validate_pins(start, network):
+    if start is None and network is None:
+        return None  # Legacy V1.
+    expected = verify_release.profile(verify_release.CANDIDATE, start, 64)
+    if network != expected["network"]:
+        raise ValueError("expected the V2 rehearsal ID for this start")
+    return expected
+
+
+def call(binary, *args, start=None):
+    flags = ["--testnet"] if start is None else ["--mainnet-candidate", str(start)]
+    p = subprocess.run([str(binary), *flags, *args], stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=12, check=True)
     return json.loads(p.stdout)
 
 
-def profile(binary, peers):
-    network = call(binary, "network")
-    if (network.get("domain") != "open-testnet-1" or network.get("network") != NETWORK
-            or network.get("testnet") is not True or network.get("development") is not False
-            or network.get("monetary") is not False
-            or network.get("issuance_cap_atoms") != str(CAP)):
+def check_network(binary, start=None, network=None):
+    expected = validate_pins(start, network)
+    actual = call(binary, "network", start=start)
+    if expected is not None:
+        if encode(actual) != encode(expected):
+            raise ValueError("V2 client differs from the independent rehearsal profile")
+    elif (actual.get("domain") != "open-testnet-1" or actual.get("network") != NETWORK
+          or actual.get("testnet") is not True or actual.get("development") is not False
+          or actual.get("monetary") is not False
+          or actual.get("issuance_cap_atoms") != str(CAP)):
         raise ValueError("wrong binary, network, monetary flag or supply cap")
-    return {"network": NETWORK, "peers": endpoints(peers),
-            "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-            "monitor_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+    return actual
 
 
-def check(row):
-    if row["network"] != NETWORK or type(row["height"]) is not int or not 0 < row["height"] < 2**64:
+def profile(binary, peers, start=None, network=None):
+    actual = check_network(binary, start, network)
+    cfg = {"network": actual["network"], "peers": endpoints(peers),
+           "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+           "monitor_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+    if start is not None:
+        cfg.update(domain=verify_release.CANDIDATE, start=start,
+                   verifier_sha256=hashlib.sha256(VERIFIER.read_bytes()).hexdigest())
+    return cfg
+
+
+def work_bounds(height, network):
+    if network == NETWORK:
+        initial = min(height, 32)
+        later = height - initial
+        return initial * 64 + later, initial * 64 + later * 2**48
+    # V2 can drop to 1 on the very first block. At most one doubling per
+    # eight blocks, starting at 4 and saturating after 46 doublings.
+    full = min(height // 8, 46)
+    upper = 32 * (2**full - 1) + (height - 8 * full) * (4 << full)
+    return height, upper
+
+
+def check(row, network=NETWORK):
+    if row["network"] != network or type(row["height"]) is not int or not 0 < row["height"] < 2**64:
         raise ValueError("wrong network or no mined block")
     for field in ("tip", "state_root"):
-        if not DIGEST.fullmatch(row[field]) or row[field] in ("0" * 64, NETWORK):
+        if not DIGEST.fullmatch(row[field]) or row[field] in ("0" * 64, network):
             raise ValueError("unexpected digest")
     for field, limit in (("issued", CAP), ("total_work", 2**128 - 1)):
         if not re.fullmatch("[1-9][0-9]{0,38}", row[field]) or int(row[field]) > limit:
             raise ValueError("out-of-range chain summary")
     # Necessary conditions only. A remote summary never replaces full replay.
     height, issued, work = row["height"], int(row["issued"]), int(row["total_work"])
-    initial = min(height, 32)
-    later = height - initial
-    if (issued % ATOMS or issued > height * ATOMS
-            or not initial * 64 + later <= work <= initial * 64 + later * 2**48):
+    low, high = work_bounds(height, network)
+    if (issued % ATOMS or issued > height * ATOMS or not low <= work <= high
+            or (network != NETWORK and height == 1 and work not in (1, 2, 4))):
         raise ValueError("impossible issuance or work for this height")
     return {k: row[k] for k in ("network", "height", "tip", "state_root", "issued", "total_work")}
 
 
-def probe(binary, peer):
+def within_schedule(row, start, utc_ms):
+    # No credit before the agreed start. Include the 30 s header time tolerance
+    # when bounding released slots. This remains a necessary check, not replay.
+    if start is None:
+        return True
+    seconds = utc_ms // 1000 - start
+    return seconds >= 0 and int(row["issued"]) <= (seconds + 31) * ATOMS
+
+
+def probe(binary, peer, start=None, network=None):
     try:
-        return check(call(binary, "status", "--peer", peer))
+        validate_pins(start, network)
+        return check(call(binary, "status", "--peer", peer, start=start), network or NETWORK)
     except (ValueError, TypeError, KeyError, subprocess.SubprocessError, OSError, RecursionError):
         return None
 
 
-def common(rows):
+def common(rows, network=NETWORK):
     # Includes missing respondents in the denominator, never just responders.
-    counts = Counter(encode(check(r)) for r in rows if r is not None)
+    counts = Counter(encode(check(r, network)) for r in rows if r is not None)
     return next((json.loads(k) for k, v in counts.items() if 2 * v > len(rows)), None)
 
 
@@ -160,7 +217,14 @@ def prepare(db, config):
 
 def read_config(db):
     cfg = json.loads(db.execute("SELECT value FROM config WHERE id=1").fetchone()[0])
-    if (cfg["network"] != NETWORK or endpoints(cfg["peers"]) != cfg["peers"]
+    if cfg["network"] != NETWORK:
+        if (cfg.get("domain") != verify_release.CANDIDATE
+                or not DIGEST.fullmatch(cfg.get("verifier_sha256", ""))):
+            raise ValueError("missing V2 observation pins")
+        validate_pins(cfg["start"], cfg["network"])
+    elif any(key in cfg for key in ("domain", "start", "verifier_sha256")):
+        raise ValueError("mixed V1 and V2 observation configuration")
+    if (endpoints(cfg["peers"]) != cfg["peers"]
             or not all(DIGEST.fullmatch(cfg.get(k, "")) for k in ("binary_sha256", "monitor_sha256"))):
         raise ValueError("invalid observer configuration")
     return cfg
@@ -175,16 +239,20 @@ def record(db, stamp, rows):
 
 def replay(db, count, metrics=None):
     streak, last, seen, previous = Streak(), None, 0, None
+    cfg = read_config(db)
+    if count != len(cfg["peers"]):
+        raise ValueError("wrong observation endpoint count")
     if metrics is not None:
-        digest = hashlib.sha256((encode(read_config(db)) + "\n").encode())
+        digest = hashlib.sha256((encode(cfg) + "\n").encode())
     for seq, boot, utc, mono, data in db.execute("SELECT * FROM samples ORDER BY seq"):
         rows = json.loads(data)
         if (not isinstance(boot, str) or not boot or type(utc) is not int or type(mono) is not int
                 or utc < 0 or mono < 0 or (previous is not None and previous + 1 != seq)
                 or not isinstance(rows, list) or len(rows) != count
-                or any(row is not None and check(row) != row for row in rows)):
+                or any(row is not None and (check(row, cfg["network"]) != row
+                        or not within_schedule(row, cfg.get("start"), utc)) for row in rows)):
             raise ValueError("incomplete observation log")
-        agreed = common(rows)
+        agreed = common(rows, cfg["network"])
         streak = streak.observe(boot, utc, mono, agreed, rows)
         if metrics is not None:
             digest.update((encode([seq, boot, utc, mono, rows]) + "\n").encode())
@@ -226,9 +294,9 @@ def identity(path):
 def observe(args):
     import fcntl
     binary = args.binary.resolve(strict=True)
-    tools = (binary, Path(__file__))
+    tools = (binary, Path(__file__), VERIFIER)
     original = tuple(map(identity, tools))
-    cfg = profile(binary, args.peer)
+    cfg = profile(binary, args.peer, args.mainnet_candidate, args.network)
     peers = cfg["peers"]
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     with open(str(args.db) + ".lock", "a") as lock:
@@ -238,12 +306,15 @@ def observe(args):
         streak, _, _ = replay(db, len(peers))
         with ThreadPoolExecutor(max_workers=len(peers)) as pool:
             while not streak.complete:
-                rows = list(pool.map(lambda ip: probe(binary, ip), peers))
+                rows = list(pool.map(lambda ip: probe(binary, ip, args.mainnet_candidate,
+                                                     args.network), peers))
                 if tuple(map(identity, tools)) != original:
                     raise ValueError("observation tools changed during sampling")
                 stamp = boot, time.time_ns() // 10**6, time.monotonic_ns() // 10**6
+                rows = [r if r and within_schedule(r, cfg.get("start"), stamp[1]) else None
+                        for r in rows]
                 record(db, stamp, rows)
-                agreed = common(rows)
+                agreed = common(rows, cfg["network"])
                 streak = streak.observe(*stamp, agreed, rows)
                 print(encode(summary(streak, stamp[1], rows, agreed)), flush=True)
                 if not streak.complete:
@@ -252,9 +323,14 @@ def observe(args):
 
 def main():
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, required=True)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    add_pins(parser)
+    parser.add_argument("--db", type=Path)
     sub = parser.add_subparsers(dest="command", required=True)
+    plan = sub.add_parser("candidate", help="derive a non-monetary V2 rehearsal profile offline")
+    plan.add_argument("--start", required=True, type=int)
+    preflight = sub.add_parser("check-network", help="check the local binary before starting a service")
+    preflight.add_argument("--binary", type=Path, required=True)
     run = sub.add_parser("run", help="observe three to eight independent public IPv4 nodes")
     run.add_argument("--binary", type=Path, required=True)
     run.add_argument("--peer", action="append", required=True)
@@ -262,12 +338,29 @@ def main():
     verify = sub.add_parser("verify", help="require complete samples and matching observation tools")
     verify.add_argument("--binary", type=Path, required=True, help="original client (hashed, never executed)")
     args = parser.parse_args()
+    try:
+        validate_pins(args.mainnet_candidate, args.network)
+        if args.command == "candidate":
+            if args.network is not None:
+                parser.error("candidate needs only --start")
+            print(encode(verify_release.profile(verify_release.CANDIDATE, args.start, 64)))
+            return
+        if args.command == "check-network":
+            print(encode(check_network(args.binary.resolve(strict=True),
+                                       args.mainnet_candidate, args.network)))
+            return
+    except ValueError as error:
+        parser.error(str(error))
+    if args.db is None:
+        parser.error("--db required")
     if args.command == "run":
         observe(args)
     else:
         db = sqlite3.connect(args.db.resolve(strict=True).as_uri() + "?mode=ro", uri=True)
         db.execute("BEGIN")  # One read-only snapshot for the config and all samples.
         cfg = read_config(db)
+        if cfg["network"] != (args.network or NETWORK):
+            parser.error("database does not match requested network; provide both V2 pins for V2 data")
         metrics = {}
         streak, last, n = replay(db, len(cfg["peers"]), metrics)
         db.close()
@@ -275,7 +368,9 @@ def main():
             metrics["peers"] = dict(zip(cfg["peers"], metrics["peers"]))
         if args.command == "verify":
             if (hashlib.sha256(args.binary.read_bytes()).hexdigest() != cfg["binary_sha256"]
-                    or hashlib.sha256(Path(__file__).read_bytes()).hexdigest() != cfg["monitor_sha256"]):
+                    or hashlib.sha256(Path(__file__).read_bytes()).hexdigest() != cfg["monitor_sha256"]
+                    or (args.network is not None and
+                        hashlib.sha256(VERIFIER.read_bytes()).hexdigest() != cfg["verifier_sha256"])):
                 sys.exit("observation tools do not match the recorded fingerprints")
             if not streak.complete or streak.utc > time.time_ns() // 10**6:
                 sys.exit("a completed 30-day interval ending by the current time is required")

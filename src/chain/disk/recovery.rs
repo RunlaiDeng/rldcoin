@@ -91,7 +91,7 @@ impl Chain {
                         changes.push((height, id.to_owned(), fresh));
                     }
                     let old = entries.get(id)?.context("missing fork record")?;
-                    if old.value().first() == Some(&b'{') {
+                    if record::outdated(old.value()) {
                         let entry = record::unpack(id, old.value())?;
                         let packed = record::pack(&entry)?;
                         ensure!(
@@ -146,7 +146,43 @@ impl Chain {
             }
             tx.commit()?;
         }
-        if stats.legacy != 0 || stats.corrected != 0 || stats.packed_forks != 0 {
+        // The account view was checked against a full replay above. Preserve
+        // crash consistency even when old and new snapshot rows coexist.
+        let mut accounts = self.balances.iter().peekable();
+        while accounts.peek().is_some() {
+            let mut batch = Vec::new();
+            {
+                let tx = self.disk.db.begin_read()?;
+                let rows = tx.open_table(ACCOUNTS)?;
+                for (key, account) in accounts.by_ref().take(1024) {
+                    let old = rows.get(key.as_str())?.context("missing account")?;
+                    if old.value().first() == Some(&b'{') {
+                        let packed = record::snapshot(account);
+                        ensure!(
+                            record::read_snapshot(&packed)? == *account,
+                            "lossy account conversion"
+                        );
+                        batch.push((key.as_str(), packed));
+                    }
+                }
+            }
+            if !batch.is_empty() {
+                let tx = self.disk.db.begin_write()?;
+                {
+                    let mut rows = tx.open_table(ACCOUNTS)?;
+                    for (key, packed) in batch {
+                        rows.insert(key, packed.as_slice())?;
+                        stats.packed_accounts += 1;
+                    }
+                }
+                tx.commit()?;
+            }
+        }
+        if stats.legacy != 0
+            || stats.corrected != 0
+            || stats.packed_forks != 0
+            || stats.packed_accounts != 0
+        {
             self.disk.compact()?;
             self.audit(now)?;
         }
