@@ -160,6 +160,7 @@ use std::{
 pub(super) struct Socket {
     tcp: TcpStream,
     deadline: Instant,
+    batch_reply: bool,
 }
 
 impl Socket {
@@ -173,12 +174,19 @@ impl Socket {
         Ok(Self {
             tcp,
             deadline: Instant::now() + Duration::from_secs(12),
+            batch_reply: false,
         })
     }
     // Reuse a fully authenticated connection only within its original
     // lifetime. Always leave room for one more bounded exchange.
     pub(super) fn reusable(&self) -> bool {
         Instant::now() + Duration::from_secs(4) < self.deadline
+    }
+
+    // Only the submitting client opts in after flushing its complete request.
+    // The peer may perform up to 64 durable commits before the one reply.
+    pub(super) fn expect_batch_reply(&mut self) {
+        self.batch_reply = true;
     }
 
     fn check(&self) -> io::Result<()> {
@@ -191,6 +199,15 @@ impl Socket {
 impl Read for Socket {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         self.check()?;
+        if self.batch_reply {
+            // Recompute on every TLS read. Partial records cannot restart
+            // the time budget or extend this socket beyond its deadline.
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.tcp.set_read_timeout(Some(left))?;
+        }
         self.tcp.read(bytes)
     }
 }
@@ -244,6 +261,33 @@ impl Identity {
 mod tests {
     use super::*;
     use std::{net::TcpListener, thread};
+
+    #[test]
+    fn batch_reply_can_outlast_idle_timeout_but_not_connection_budget() -> anyhow::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let mut socket = Socket::new(TcpStream::connect(listener.local_addr()?)?)?;
+        let (mut peer, _) = listener.accept()?;
+        socket
+            .tcp
+            .set_read_timeout(Some(Duration::from_millis(20)))?;
+        let original = socket.deadline;
+        socket.expect_batch_reply();
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(120));
+            peer.write_all(b"ok")
+        });
+        let mut reply = [0; 2];
+        socket.read_exact(&mut reply)?;
+        assert_eq!(&reply, b"ok");
+        assert_eq!(socket.deadline, original);
+        socket.deadline = Instant::now() - Duration::from_millis(1);
+        assert_eq!(
+            socket.read(&mut reply).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        writer.join().unwrap()?;
+        Ok(())
+    }
 
     #[test]
     fn accepted_nonblocking_socket_waits_for_delayed_data() -> anyhow::Result<()> {

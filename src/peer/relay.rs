@@ -371,6 +371,9 @@ pub(super) fn push_many(addr: SocketAddr, network: &str, txs: &[Payment]) -> Res
             frame(&mut stream, &wire::encode_payments(network, chunk)?)?;
         }
         stream.flush()?;
+        if txs.len() > 1 {
+            stream.sock.expect_batch_reply();
+        }
         let accepted: usize = read(&mut stream, CONTROL)?;
         ensure!(accepted <= txs.len(), "invalid acceptance count");
         ensure!(

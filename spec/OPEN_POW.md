@@ -163,7 +163,10 @@ Run the original work, signature and state checks on the reconstructed data.
 order, filling each with 32 payments before starting the next. Decode the
 entire request, then apply the ordinary submission checks one payment at a
 time. Stop on the first error. Return a framed JSON count of acknowledgments,
-including valid repeats. A later failure does not roll back prior submissions.
+including valid repeats. After flushing a multi-payment submission, the
+client can wait through the remaining portion of the original 12-second
+connection budget for the single reply. Incoming workers and single-payment
+requests keep the standard three-second idle timeout. A later failure does not roll back prior submissions.
 A legacy peer receives a separate Push request per payment. No acknowledgment
 provides block confirmation.
 
