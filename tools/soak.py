@@ -57,8 +57,8 @@ def encode(obj):
 
 def add_pins(parser):
     parser.add_argument("--mainnet-candidate", type=int, metavar="START",
-                        help="non-monetary V2 rehearsal Unix start, requires --network")
-    parser.add_argument("--network", help="independently agreed V2 rehearsal ID")
+                        help="non-monetary rehearsal Unix start, requires --network")
+    parser.add_argument("--network", help="independently agreed rehearsal ID")
 
 
 def validate_pins(start, network):
@@ -66,7 +66,7 @@ def validate_pins(start, network):
         return None  # Legacy V1.
     expected = verify_release.profile(verify_release.CANDIDATE, start, 64)
     if network != expected["network"]:
-        raise ValueError("expected the V2 rehearsal ID for this start")
+        raise ValueError("expected the rehearsal ID for this start")
     return expected
 
 
@@ -82,7 +82,7 @@ def check_network(binary, start=None, network=None):
     actual = call(binary, "network", start=start)
     if expected is not None:
         if encode(actual) != encode(expected):
-            raise ValueError("V2 client differs from the independent rehearsal profile")
+            raise ValueError("client differs from the independent rehearsal profile")
     elif (actual.get("domain") != "open-testnet-1" or actual.get("network") != NETWORK
           or actual.get("testnet") is not True or actual.get("development") is not False
           or actual.get("monetary") is not False
@@ -107,7 +107,7 @@ def work_bounds(height, network):
         initial = min(height, 32)
         later = height - initial
         return initial * 64 + later, initial * 64 + later * 2**48
-    # V2 can drop to 1 on the very first block. At most one doubling per
+    # Rehearsal difficulty can drop to 1 on the very first block. At most one doubling per
     # eight blocks, starting at 4 and saturating after 46 doublings.
     full = min(height // 8, 46)
     upper = 32 * (2**full - 1) + (height - 8 * full) * (4 << full)
@@ -220,10 +220,10 @@ def read_config(db):
     if cfg["network"] != NETWORK:
         if (cfg.get("domain") != verify_release.CANDIDATE
                 or not DIGEST.fullmatch(cfg.get("verifier_sha256", ""))):
-            raise ValueError("missing V2 observation pins")
+            raise ValueError("missing rehearsal observation pins")
         validate_pins(cfg["start"], cfg["network"])
     elif any(key in cfg for key in ("domain", "start", "verifier_sha256")):
-        raise ValueError("mixed V1 and V2 observation configuration")
+        raise ValueError("mixed testnet and rehearsal observation settings")
     if (endpoints(cfg["peers"]) != cfg["peers"]
             or not all(DIGEST.fullmatch(cfg.get(k, "")) for k in ("binary_sha256", "monitor_sha256"))):
         raise ValueError("invalid observer configuration")
@@ -327,7 +327,7 @@ def main():
     add_pins(parser)
     parser.add_argument("--db", type=Path)
     sub = parser.add_subparsers(dest="command", required=True)
-    plan = sub.add_parser("candidate", help="derive a non-monetary V2 rehearsal profile offline")
+    plan = sub.add_parser("candidate", help="derive a non-monetary rehearsal profile offline")
     plan.add_argument("--start", required=True, type=int)
     preflight = sub.add_parser("check-network", help="check the local binary before starting a service")
     preflight.add_argument("--binary", type=Path, required=True)
@@ -360,7 +360,7 @@ def main():
         db.execute("BEGIN")  # One read-only snapshot for the config and all samples.
         cfg = read_config(db)
         if cfg["network"] != (args.network or NETWORK):
-            parser.error("database does not match requested network; provide both V2 pins for V2 data")
+            parser.error("network mismatch. For rehearsal data, provide --mainnet-candidate and --network")
         metrics = {}
         streak, last, n = replay(db, len(cfg["peers"]), metrics)
         db.close()

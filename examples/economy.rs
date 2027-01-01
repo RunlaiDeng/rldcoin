@@ -92,9 +92,9 @@ fn budget(count: u128, fee: u128, cost: u128) -> (u128, Option<u128>) {
     (count * fee, (count > 0).then(|| cost.div_ceil(count)))
 }
 
-// Independent of host time. The timestamp selects a disposable V2 domain only.
+// Independent of host time. The timestamp selects a disposable rehearsal domain only.
 fn rehearsal() -> Network {
-    Network::candidate(1_900_000_000).expect("V2 rehearsal")
+    Network::candidate(1_900_000_000).expect("isolated rehearsal")
 }
 
 fn stress_issuance() {

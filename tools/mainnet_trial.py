@@ -1,4 +1,4 @@
-"""Exercise V2 end to end on disposable loopback peers. No monetary ledger."""
+"""Exercise the proposed rules end to end on disposable loopback peers. No monetary ledger."""
 import argparse
 from collections import defaultdict
 from hashlib import sha256
@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 
-import check_v2_freeze
+import check_freeze
 import soak
 from network_trial import ATOMS, Trial, check
 from verify_release import CANDIDATE, MAINNET, profile
@@ -92,13 +92,13 @@ def observe_loopback(t, net, end, recipient):
         raise RuntimeError("loopback accepted as public evidence")
 
     other = profile(CANDIDATE, start - 1, 64)
-    check(soak.probe(binary, peers[0]) is None, "V1 observer accepted V2")
+    check(soak.probe(binary, peers[0]) is None, "legacy testnet observer accepted a rehearsal peer")
     check(soak.probe(binary, peers[0], other["start"], other["network"]) is None,
           "observer accepted a different rehearsal")
     rows = [soak.probe(binary, peer, start, network) for peer in peers]
     agreed = soak.common(rows, network)
     expected = {k: end[k] for k in ("network", "height", "tip", "state_root", "issued", "total_work")}
-    check(agreed == expected and rows == [expected] * len(peers), "V2 probe disagreement")
+    check(agreed == expected and rows == [expected] * len(peers), "rehearsal probe disagreement")
     utc = time.time_ns() // 10**6
     streak = soak.Streak().observe("loopback", utc, time.monotonic_ns() // 10**6, agreed, rows)
     sample = soak.summary(streak, utc, rows, agreed)
@@ -112,7 +112,7 @@ def observe_loopback(t, net, end, recipient):
 
 
 def exercise(t):
-    check_v2_freeze.verify()
+    check_freeze.verify()
     # Enough elapsed slots for a short fork, even on a very fast machine.
     start = int(time.time()) - 16
     plan = t.run("mainnet-plan", "--start", str(start))
@@ -239,7 +239,7 @@ if __name__ == "__main__":
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--signer", type=Path)
     choice.add_argument("--previous", type=Path,
-                        help="create the initial V2 ledger with the e78f2b08 wallet-enabled client")
+                        help="create the initial rehearsal ledger with the e78f2b08 wallet-enabled client")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         trial = Trial((args.previous or args.binary).resolve(), Path(folder), True,

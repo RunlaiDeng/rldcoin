@@ -23,7 +23,7 @@ pub(super) struct Key {
 
 #[derive(Subcommand)]
 pub(super) enum Command {
-    /// Create a fresh spending key. SLH-DSA requires V2, ML-DSA-87 requires --rotation.
+    /// Create a spending key. Use SLH-DSA on the rehearsal or mainnet and ML-DSA-87 with --rotation.
     Wallet {
         #[command(flatten)]
         key: Key,

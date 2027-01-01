@@ -73,4 +73,4 @@ python3 open_node.py --mainnet --network "${NETWORK:?}" --seed "${PEER:?}"
 ./rld --mainnet audit --data "$FRESH"
 ```
 
-在恢复前后核对链头、状态根和发行量。若只剩一个完整数据库，可将备份路径改为已停机的数据库目录。没有另存的链头时可用 `--use-stored-tip` 代替 `--expected-tip "$TIP"`，此时只能核对本机收到的历史。见[归档与纠错](../spec/ARCHIVE.md)和[V2 共识](../spec/V2.md)。
+在恢复前后核对链头、状态根和发行量。若只剩一个完整数据库，可将备份路径改为已停机的数据库目录。没有另存的链头时可用 `--use-stored-tip` 代替 `--expected-tip "$TIP"`，此时只能核对本机收到的历史。见[归档与纠错](../spec/ARCHIVE.md)和[拟议主网共识规则](../spec/V2.md)。

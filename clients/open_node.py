@@ -76,7 +76,7 @@ def network_flags(testnet=False, mainnet=False, candidate=None):
         raise ValueError("每次只能选择一个网络。")
     if candidate is not None:
         if type(candidate) is not int or not 0 < candidate <= 2**64 - 4_096_000_000:
-            raise ValueError("请核对 V2 预演起始秒数。")
+            raise ValueError("请核对预演起始秒数。")
         return ["--mainnet-candidate", str(candidate)]
     return ["--mainnet"] if mainnet else ["--testnet"] if testnet else []
 
@@ -96,7 +96,7 @@ def candidate_profile(exe, start, network):
         check["check_profile"](json.dumps(actual), expected)
         return expected
     except (OSError, ValueError, KeyError) as error:
-        raise ValueError("请核对 V2 预演程序、起始秒数和独立取得的预演网络 ID。") from error
+        raise ValueError("请核对预演程序、起始秒数和独立取得的预演网络 ID。") from error
 
 
 def mainnet_profile(exe, network):
@@ -308,7 +308,7 @@ class Console:
             self.banner.set(f"主网   ·   {self.pinned_id[:12]}…   ·   测试余额不转入")
             return
         if self.candidate is not None:
-            self.banner.set(f"V2 预演网   ·   {self.pinned_id[:12]}…   ·   无真实币值")
+            self.banner.set(f"预演网   ·   {self.pinned_id[:12]}…   ·   无真实币值")
             return
         name = "V1 公开测试网" if self.testnet.get() else "研究网"
         self.banner.set(f"{name}   ·   无真实币值")
@@ -589,7 +589,7 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--testnet", action="store_true", help="legacy V1 public testnet")
     group.add_argument("--mainnet-candidate", type=int, metavar="START",
-                       help="non-monetary V2 rehearsal Unix start, requires --network ID")
+                       help="non-monetary rehearsal Unix start, requires --network ID")
     group.add_argument("--mainnet", action="store_true", help="requires a separately verified mainnet kit")
     parser.add_argument("--network", help="independently agreed rehearsal or mainnet ID")
     parser.add_argument("--seed-file", type=Path, action="append", default=[])

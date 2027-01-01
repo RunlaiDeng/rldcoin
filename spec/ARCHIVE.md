@@ -88,7 +88,7 @@ At most 64 payments fit this codec. Per-network limits still apply.
 
 Use this layout for any block with a tagged key, including ML-DSA-87 in
 the [upgrade rehearsal](OPEN_POW.md#spending-key-upgrade-rehearsal) or
-[SLH-DSA-SHA2-192s](SPENDING.md) in V2. RLDCP001 remains canonical for
+[SLH-DSA-SHA2-192s](SPENDING.md) under the proposed rules. RLDCP001 remains canonical for
 empty blocks and blocks with only ML-DSA-65 payments.
 The header layout is identical except for the magic. For each *new*
 dictionary index a single byte precedes the raw key. Value 1 selects the

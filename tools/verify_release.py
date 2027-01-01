@@ -27,7 +27,7 @@ def profile(domain, start, limit, *, plan=False):
     rotation = domain == "open-rotation-1"
     v2 = domain in (MAINNET, CANDIDATE)
     if v2 and (type(start) is not int or not 0 < start <= 2**64 - 4_096_000_000 or limit != 64):
-        raise ValueError("invalid V2 start or limit")
+        raise ValueError("invalid start time or transaction limit for the proposed rules")
     size = 409_600 if rotation else limit * 12_800
     suite = b"/ADD-MLDSA87-TAG02" + struct.pack(">Q", 3) if rotation else b""
     window, difficulty = 32, 64
@@ -109,7 +109,7 @@ def verify(folder, start=None, network=None, manifest_sha256=None):
     checksums = folder / "SHA256SUMS"
     required = PRODUCTION if monetary else RESEARCH
     files = {f.relative_to(folder).as_posix() for f in folder.rglob("*") if f.is_file() and f != checksums}
-    # The previous research distribution (830abb6d) predates the V2 documents.
+    # The previous research distribution (830abb6d) predates the rehearsal documents.
     if not monetary and files.isdisjoint(V2_DOCS):
         required = RESEARCH - V2_DOCS
     if files != required | {"rld"} and files != required | {"rld.exe"}:

@@ -1,4 +1,4 @@
-"""Derive a proposal or build a separate, pinned V2 kit. Never starts a node."""
+"""Derive a proposal or build a separate, pinned release kit. Never starts a node."""
 import argparse
 import json
 import os

@@ -21,17 +21,17 @@ registration service or trusted source of consensus updates.
 [节点手册](docs/OPERATIONS.zh-CN.md) · [部署与观测](docs/TESTNET.zh-CN.md) ·
 [测试与内部复核](docs/READINESS.zh-CN.md) · [Protocol](spec/OPEN_POW.md)
 
-## Frozen V2 rules and public rehearsal
+## Frozen protocol rules
 
 [Candidate rules](spec/V2.md) · [主网发布工具](docs/RELEASE.zh-CN.md) ·
 [同步与存储](docs/HISTORY.zh-CN.md) · [Spending keys](spec/SPENDING.md)
 
-The V2 rule set is frozen at the consensus behavior of `e78f2b08`. Run
-`python3 -B tools/check_v2_freeze.py` in the source tree to check the core
+The core protocol is frozen at the consensus behavior of `e78f2b08`. Run
+`python3 -B tools/check_freeze.py` in the source tree to check the core
 source digests and both genesis fixtures. The normal CI rehearsal runs the
 same check. No start time or live network ID has been chosen.
 
-The V2 rehearsal uses the proposed mainnet rules with a separate
+The rehearsal uses the proposed mainnet rules with a separate
 network ID. It starts at difficulty 4, adjusts every eight blocks and
 adapts to gaps in production. It uses incremental account commitments,
 compact history pages and both ML-DSA-65 and SLH-DSA-SHA2-192s spending keys
@@ -96,17 +96,18 @@ use `rld::branch::verify` or the CLI's `verify-branch` command.
   The trials run on one machine. They do not establish public uptime,
   real-world mining profitability or interstellar settlement.
 
-## V2 public rehearsal
+## Public rehearsal
 
-For a shared non-monetary V2 trial, agree on a common Unix start and verify the
+For a shared non-monetary trial, agree on a common Unix start and verify the
 rehearsal ID independently. The [deployment guide](docs/TESTNET.zh-CN.md)
-covers the node, monitor, desktop and offline evidence checks. The original
-`--testnet` flag still selects V1. Its observations never count toward V2.
+covers the node, monitor, desktop and offline evidence checks. The
+`--testnet` flag still selects the original testnet. Its observations do not
+count toward the public rehearsal.
 
 ```sh
 python3 -IB tools/soak.py candidate --start "${START:?agreed rehearsal start}"
-python3 -IB tools/soak.py --mainnet-candidate "$START" --network "${V2_ID:?agreed rehearsal ID}" check-network --binary target/release/rld
-python3 clients/open_node.py --mainnet-candidate "$START" --network "$V2_ID"
+python3 -IB tools/soak.py --mainnet-candidate "$START" --network "${REHEARSAL_ID:?agreed rehearsal ID}" check-network --binary target/release/rld
+python3 clients/open_node.py --mainnet-candidate "$START" --network "$REHEARSAL_ID"
 ```
 
 ## Join V1 or run locally
@@ -177,7 +178,7 @@ cargo clippy --locked --release --all-targets --no-deps -- -D warnings
 cargo test --locked --release --all-targets
 cargo test --locked --release --no-default-features --all-targets
 cargo build --locked --release --bin rld
-python3 -B tools/check_v2_freeze.py
+python3 -B tools/check_freeze.py
 python3 -B tools/base_trial.py
 python3 -B -m unittest discover -s clients
 python3 -B tools/soak_test.py

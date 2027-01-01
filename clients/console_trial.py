@@ -33,7 +33,7 @@ def trial(root, folder, testnet, exe, wallet, network, candidate=None):
         wait(console, lambda: console.balance.get() == "0 RLD")
         assert console.state.get() == "仅验证"
         if candidate is not None:
-            assert console.network == network and "V2 预演网" in console.banner.get()
+            assert console.network == network and console.banner.get().startswith("预演网   ·")
             assert "无真实币值" in console.banner.get() and not console.mining.get()
         elif network:
             assert console.network == network and console.banner.get().startswith("主网")

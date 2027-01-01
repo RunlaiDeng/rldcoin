@@ -1,6 +1,6 @@
-# V2 spending keys and migration
+# Spending keys and migration
 
-A V2 ledger accepts ML-DSA-65 payments from the first block. At height 3 it
+A ledger under the proposed rules accepts ML-DSA-65 payments from the first block. At height 3 it
 also accepts [SLH-DSA-SHA2-192s](https://csrc.nist.gov/pubs/fips/205/final),
 a stateless hash-based signature implemented by the pinned `fips205` crate.
 The existing research, test, development and ML-DSA-87 rehearsal networks

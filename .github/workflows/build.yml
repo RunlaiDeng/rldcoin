@@ -65,7 +65,7 @@ jobs:
           python -B tools/autonomy_trial.py --binary target/rld-node --signer target/release/rld
           cargo run --locked --offline --release --example accounts_trial -- 1000000
           cargo run --locked --offline --release --example economy
-      - name: Rehearse V2 on an isolated local chain
+      - name: Rehearse the proposed rules on an isolated local chain
         run: python -B tools/mainnet_trial.py
       - name: Check mixed signing families at the block byte limit
         if: runner.os == 'Linux'
