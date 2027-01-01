@@ -173,13 +173,14 @@ and last spend nonce. Issuance, balances and cumulative work are decimal strings
 Errors produce no successful report. Treat reports as local observations.
 
 An independently verified branch can be out of date or lose to another
-branch. Applications must handle reorganizations. No current message proves
-that value is locked, burned or redeemable in a second network. A future
-cross-domain protocol needs explicit finality assumptions, a verifiable
-source debit, unique consumption and rules for unresolved transfers. Any
-change to monetary validity requires a separately reviewed ruleset, new
-compatibility vectors and voluntary adoption. This boundary permits future
-transport and application work without reserving an administrator key.
+branch. Applications must handle reorganizations. A relay can carry
+ordinary signed transactions and blocks over a delayed link. Its delivery
+receipt proves neither inclusion in the selected history nor finality.
+Nodes apply the same verification and fork rules regardless of how the
+records arrive. Any change to monetary validity requires a separately
+reviewed ruleset, new compatibility vectors and voluntary adoption. This
+boundary permits future transport and application work without reserving
+an administrator key.
 
 ## Spending key upgrade rehearsal
 

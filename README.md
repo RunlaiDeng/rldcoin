@@ -4,12 +4,16 @@
 
 **面向星际支付的点对点货币。**
 
-Rldcoin aims to let people on distant worlds send RLD directly to one another
-and verify each payment for themselves. Today, anyone can run a node, mine
-test RLD and verify transfers within a single network.
+**One currency, one ledger.** Rldcoin defines the rules for issuing,
+transferring and verifying RLD. Human communications networks carry its
+messages. If links reach other stars, a sender could use an ordinary RLD
+address and a recipient could verify the same payment on the same ledger.
+Today, anyone can run a node, mine test RLD and verify transfers within one network.
 
-Rldcoin 的愿景是让身处不同星球的人直接收付 RLD，并能独立验证每笔转账。
-目前任何人都可以运行节点、挖矿和验证同一网络内的转账。星际支付仍是长期目标。
+**一种货币，一本账本。** Rldcoin 负责发行、转账和验证，通信网络负责传递消息。
+随着人类文明走向星际，我们希望身处不同星球的人也能用普通 RLD 地址收付款，
+在同一本账本上独立核验交易。目前任何人都可以运行节点、挖矿和验证同一网络内的转账。
+星际支付仍是长期目标。
 主网尚未上线，测试余额没有货币价值，也不能兑换为主网资产。
 
 **Testing only.** No monetary mainnet or test balance conversion. The public
@@ -69,9 +73,11 @@ mint key. Fees move existing units to the miner.
 
 The base also defines fork selection and supports ledger recovery.
 For a given network all builds use the same rules, addresses and genesis identifier.
-The included wallet is an optional local signer. Retail payments, offline
-cash, interstellar settlement and automated agents belong in separate
-applications. No application may credit an account by submitting a receipt.
+The included wallet is an optional local signer. Wallets and relays can
+adapt to new communications links outside the frozen core. A delivery receipt
+cannot change a balance. A distant node can verify the history it has received
+but may still be missing a branch with more work. Payments seen during an
+interruption can disappear from the selected history when contact resumes.
 
 | Build | Command | Scope |
 | --- | --- | --- |
@@ -167,8 +173,8 @@ The mining service never needs the spending key. Confirmations are probabilistic
   restart. Use `inspect` for stopped-node state and `audit` for independent
   full replay on an unpruned store. Old open-PoW journals migrate on first
   open. Back up the directory first and never alternate client versions.
-- Same-network archives support delayed delivery. Cross-domain settlement,
-  automatic monetary launch and balances migrating across networks are disabled.
+- Same-network archives support delayed delivery. A node rejects archives
+  from other networks. No monetary mainnet starts automatically.
 
 ## Reproduce
 
