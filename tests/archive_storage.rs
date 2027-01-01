@@ -1,6 +1,6 @@
 //! Only stopped, disposable development databases are altered by these tests.
 use anyhow::{Context, Result};
-use redb::{Database, ReadableTable, TableDefinition};
+use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
 use rld::{
     chain::Chain,
     payment::Payment,
@@ -16,6 +16,8 @@ use std::{
 const BODIES: TableDefinition<(u64, &str), &[u8]> = TableDefinition::new("bodies");
 const ACCOUNTS: TableDefinition<&str, &[u8]> = TableDefinition::new("accounts");
 const BEST: TableDefinition<u64, &str> = TableDefinition::new("best");
+const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta-1");
+const KEYS: TableDefinition<(u64, &[u8]), &[u8]> = TableDefinition::new("segment-keys-v1");
 const NOW: u64 = 1_000;
 
 struct Scratch(PathBuf);
@@ -86,10 +88,13 @@ fn recover_signed_history_and_losing_fork_without_derived_state() -> Result<()> 
     let recipient = "b".repeat(64);
     let first = mine(&c, &miner, vec![])?;
     c.insert(first.clone(), NOW)?;
-    let fork = mine(&c, &recipient, vec![])?;
     let tx = payer.pay(&net.id(), &recipient, 123, 7, 1)?;
     let signed = mine(&c, &miner, vec![tx])?;
     c.insert(signed.clone(), NOW)?;
+    let second = payer.pay(&net.id(), &recipient, 321, 7, 2)?;
+    let fork = mine(&c, &recipient, vec![second.clone()])?;
+    let shared = mine(&c, &miner, vec![second])?;
+    c.insert(shared.clone(), NOW)?;
     c.insert(mine(&c, &miner, vec![])?, NOW)?;
     assert!(!c.insert(fork.clone(), NOW)?);
     let tip = c.tip().clone();
@@ -109,6 +114,16 @@ fn recover_signed_history_and_losing_fork_without_derived_state() -> Result<()> 
         frame[offset] ^= 1;
         table.insert(key, frame.as_slice())?;
     }
+    {
+        // Both branches must be recovered from the same damaged key row.
+        let mut keys = write.open_table(KEYS)?;
+        assert_eq!(keys.len()?, 1);
+        let sender = hex::decode(&miner)?;
+        let key = (0, sender.as_slice());
+        let mut frame = keys.get(key)?.context("public key")?.value().to_vec();
+        frame[12 + 5] ^= 1;
+        keys.insert(key, frame.as_slice())?;
+    }
     write.open_table(ACCOUNTS)?.remove(recipient.as_str())?;
     write.open_table(BEST)?.remove(first.height)?;
     write.commit()?;
@@ -126,11 +141,16 @@ fn recover_signed_history_and_losing_fork_without_derived_state() -> Result<()> 
     let restored = Chain::open(&dst, net.clone(), NOW)?;
     assert_eq!(restored.tip(), &tip);
     assert_eq!(restored.accounts(), &balances);
-    for block in [first, signed, fork] {
+    for block in [first, signed, shared, fork] {
         assert_eq!(restored.block(&block.id()), Some(block));
     }
     assert!(Chain::open_fast(&src, net, NOW).is_err());
-    Ok(())
+    let db = Database::open(src.join("ledger.redb"))?;
+    let write = db.begin_write()?;
+    write.delete_table(KEYS)?;
+    write.commit()?;
+    drop(db);
+    recover("quiet", &src, &tmp.0.join("missing-key"), &tip.id, false)
 }
 
 #[test]
@@ -195,7 +215,9 @@ fn portable_backup_survives_database_loss_and_one_bad_page() -> Result<()> {
     let first = mine(&c, &miner, vec![])?;
     let fork = mine(&c, &other, vec![])?;
     c.insert(first.clone(), NOW)?;
-    let tx = owner.pay(&net.id(), &other, 250, 1, 1)?;
+    let payment = owner.pay(&net.id(), &other, 250, 1, 1)?;
+    c.insert(mine(&c, &miner, vec![payment])?, NOW)?;
+    let tx = owner.pay(&net.id(), &other, 250, 1, 2)?;
     let signed = mine(&c, &miner, vec![tx])?;
     c.insert(signed.clone(), NOW)?;
     assert!(!c.insert(fork.clone(), NOW)?);
@@ -332,5 +354,107 @@ fn heal_in_place_and_do_not_publish_partial_recoveries() -> Result<()> {
     let failed = tmp.0.join("failed");
     recover("quiet", &src, &failed, &tip.id, false)?;
     assert!(!failed.exists());
+    Ok(())
+}
+
+#[test]
+fn repack_old_protected_rows_preserves_portable_bytes_and_repairs_keys() -> Result<()> {
+    let tmp = Scratch::new()?;
+    let net = Network::dev("quiet", 100)?;
+    let payer = Wallet::generate();
+    let miner = payer.address();
+    let src = tmp.0.join("old");
+    let file = src.join("ledger.redb");
+    let portable = tmp.0.join("history.rlda");
+    let mut c = Chain::open(&src, net.clone(), NOW)?;
+    let mut ids = vec![];
+    for nonce in 0..=8 {
+        let payments = if nonce == 0 {
+            vec![]
+        } else {
+            vec![payer.pay(&net.id(), &"b".repeat(64), 1, 1, nonce)?]
+        };
+        let block = mine(&c, &miner, payments)?;
+        ids.push((block.height, block.id()));
+        c.insert(block, NOW)?;
+    }
+    c.backup(&portable, NOW)?;
+    drop(c);
+
+    // Standalone backup frames are exactly what a pre-upgrade redb stored.
+    let backup = fs::read(&portable)?;
+    let mut input = &backup[80..];
+    let db = Database::open(&file)?;
+    let write = db.begin_write()?;
+    let mut old_size = 0;
+    {
+        let mut bodies = write.open_table(BODIES)?;
+        for (height, id) in &ids {
+            let len = u32::from_be_bytes(input[..4].try_into()?) as usize;
+            let frame = &input[4..4 + len];
+            assert_eq!(&frame[12..20], b"RLDCP001");
+            let stored = bodies
+                .insert((*height, id.as_str()), frame)?
+                .context("stored body")?;
+            if *height <= 2 {
+                assert_eq!(stored.value(), frame);
+            } else {
+                assert_eq!(&stored.value()[12..20], b"RLDREF01");
+            }
+            old_size += len;
+            input = &input[4 + len..];
+        }
+    }
+    assert_eq!(input.len(), 32);
+    {
+        let mut meta = write.open_table(META)?;
+        assert!(meta.get("network")?.is_none());
+        let id = meta
+            .remove("network-ref-1")?
+            .context("versioned network")?
+            .value()
+            .to_vec();
+        meta.insert("network", id.as_slice())?;
+    }
+    write.delete_table(KEYS)?;
+    write.commit()?;
+    drop(db);
+
+    let mut c = Chain::open(&src, net.clone(), NOW)?;
+    assert_eq!(c.repack(NOW)?.blocks, ids.len() as u64);
+    drop(c);
+    let db = Database::open(&file)?;
+    let write = db.begin_write()?;
+    {
+        let meta = write.open_table(META)?;
+        assert!(meta.get("network")?.is_none());
+        assert_eq!(
+            meta.get("network-ref-1")?
+                .context("versioned network")?
+                .value(),
+            net.id().as_bytes()
+        );
+        let bodies = write.open_table(BODIES)?;
+        let mut keys = write.open_table(KEYS)?;
+        assert_eq!(keys.len()?, 1);
+        let address = hex::decode(&miner)?;
+        let key = (0, address.as_slice());
+        let mut frame = keys.get(key)?.context("repacked key")?.value().to_vec();
+        let mut new_size = 8 + 32 + frame.len();
+        for row in bodies.iter()? {
+            new_size += row?.1.value().len();
+        }
+        assert!(new_size < old_size);
+        frame[12 + 4] ^= 1;
+        keys.insert(key, frame.as_slice())?;
+    }
+    write.commit()?;
+    drop(db);
+    let mut c = Chain::open(&src, net, NOW)?;
+    assert!(c.repack(NOW)?.corrected > 0);
+    assert_eq!(c.repack(NOW)?.corrected, 0);
+    let after = tmp.0.join("repacked.rlda");
+    c.backup(&after, NOW)?;
+    assert_eq!(fs::read(after)?, backup);
     Ok(())
 }

@@ -2,6 +2,7 @@
 //! affected account rows, pool and tip. No authoritative files outside the DB.
 mod record;
 mod recovery;
+mod shared;
 use super::*;
 use crate::valid_id;
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
@@ -24,23 +25,35 @@ fn protected_body(block: &Block) -> Result<Vec<u8>> {
 enum Format {
     Json,
     Protected,
+    Shared,
     Corrected,
 }
 
 // Mixed stores are valid during an upgrade. A new record must never fall
 // back to JSON after a checksum/version error.
-fn read_body(bytes: &[u8], height: u64, id: &str) -> Result<(Block, Format)> {
+fn read_body(
+    tx: &redb::ReadTransaction,
+    bytes: &[u8],
+    height: u64,
+    id: &str,
+) -> Result<(Block, Format)> {
     let (block, format) = if bytes.first() == Some(&b'{') {
         ensure!(bytes.len() <= 819200, "legacy body exceeds block limit");
         (serde_json::from_slice(bytes)?, Format::Json)
     } else {
         let (body, repaired) = ecc::recover(bytes)?;
+        let (block, format, key_repaired) = if body.starts_with(shared::MAGIC) {
+            let (block, corrected) = shared::expand(&body, height, &tx.open_table(shared::KEYS)?)?;
+            (block, Format::Shared, corrected)
+        } else {
+            (compact::decode(&body)?, Format::Protected, false)
+        };
         (
-            compact::decode(&body)?,
-            if repaired {
+            block,
+            if repaired || key_repaired {
                 Format::Corrected
             } else {
-                Format::Protected
+                format
             },
         )
     };
@@ -92,10 +105,7 @@ impl Disk {
         let db = builder().open(&path).context("open local ledger")?;
         let r = db.begin_read()?;
         let meta = r.open_table(META)?;
-        ensure!(
-            meta.get("network")?.context("missing network")?.value() == net.id().as_bytes(),
-            "wrong ledger network"
-        );
+        shared::check_network(&meta, &net.id())?;
         if legacy {
             let previous = meta.get("legacy")?.context("unexpected legacy HEAD")?;
             ensure!(
@@ -299,13 +309,12 @@ impl Disk {
         Ok(p)
     }
     pub(super) fn body(&self, tip: &Tip) -> Result<Block> {
-        let bytes = self
-            .db
-            .begin_read()?
+        let tx = self.db.begin_read()?;
+        let bytes = tx
             .open_table(BODIES)?
             .get((tip.height, tip.id.as_str()))?
             .context("block body unavailable")?;
-        Ok(read_body(bytes.value(), tip.height, &tip.id)
+        Ok(read_body(&tx, bytes.value(), tip.height, &tip.id)
             .with_context(|| format!("read block at height {}", tip.height))?
             .0)
     }
@@ -377,7 +386,10 @@ impl Disk {
                 if t.height > self.pruned {
                     ensure!(
                         bodies
-                            .insert((t.height, t.id.as_str()), protected_body(block)?.as_slice())?
+                            .insert(
+                                (t.height, t.id.as_str()),
+                                shared::store(&write, block, false)?.as_slice()
+                            )?
                             .is_none(),
                         "duplicate body"
                     );
@@ -453,6 +465,7 @@ impl Disk {
                 bodies.retain_in(..(end + 1, ""), |_, _| false)?;
                 removed += before - bodies.len()?;
             }
+            shared::prune(&write, self.pruned, end)?;
             write
                 .open_table(META)?
                 .insert("pruned", end.to_be_bytes().as_slice())?;
@@ -486,6 +499,9 @@ impl Chain {
         collect!(META);
         collect!(ENTRIES);
         collect!(BODIES);
+        if read.open_table(shared::KEYS).is_ok() {
+            collect!(shared::KEYS);
+        }
         collect!(ACTIVE);
         collect!(ACCOUNTS);
         collect!(PENDING);

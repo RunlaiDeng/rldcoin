@@ -23,6 +23,7 @@ use rustls::{
 };
 
 pub(super) const ALPN: &[u8] = b"rld-pow/1";
+pub(super) const RELAY: &[u8] = b"rld-pow/2";
 
 #[derive(Debug)]
 struct RawKey(WebPkiSupportedAlgorithms);
@@ -137,7 +138,7 @@ impl Identity {
             .with_protocol_versions(versions)?
             .with_client_cert_verifier(verifier)
             .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(cert)));
-        client.alpn_protocols = vec![ALPN.to_vec()];
+        client.alpn_protocols = vec![RELAY.to_vec(), ALPN.to_vec()];
         server.alpn_protocols = client.alpn_protocols.clone();
         client.resumption = Resumption::disabled();
         server.send_tls13_tickets = 0;
@@ -174,6 +175,12 @@ impl Socket {
             deadline: Instant::now() + Duration::from_secs(12),
         })
     }
+    // Reuse a fully authenticated connection only within its original
+    // lifetime. Always leave room for one more bounded exchange.
+    pub(super) fn reusable(&self) -> bool {
+        Instant::now() + Duration::from_secs(4) < self.deadline
+    }
+
     fn check(&self) -> io::Result<()> {
         if Instant::now() > self.deadline {
             return Err(io::ErrorKind::TimedOut.into());
@@ -200,7 +207,7 @@ impl Write for Socket {
 impl Identity {
     fn check(&self, connection: &rustls::CommonState) -> anyhow::Result<()> {
         anyhow::ensure!(
-            connection.alpn_protocol() == Some(ALPN)
+            matches!(connection.alpn_protocol(), Some(ALPN | RELAY))
                 && connection.protocol_version() == Some(rustls::ProtocolVersion::TLSv1_3)
                 && connection.negotiated_key_exchange_group().map(|g| g.name())
                     == Some(rustls::NamedGroup::X25519MLKEM768),
@@ -254,6 +261,36 @@ mod tests {
         socket.read_exact(&mut msg)?;
         assert_eq!(&msg, b"ok");
         writer.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn either_legacy_endpoint_negotiates_the_original_protocol() -> anyhow::Result<()> {
+        for (old_client, old_server) in [(true, false), (false, true), (false, false)] {
+            let mut server = Identity::new()?;
+            let mut client = Identity::new()?;
+            if old_client {
+                Arc::get_mut(&mut client.client).unwrap().alpn_protocols = vec![ALPN.to_vec()];
+            }
+            if old_server {
+                Arc::get_mut(&mut server.server).unwrap().alpn_protocols = vec![ALPN.to_vec()];
+            }
+            let expected = if old_client || old_server {
+                ALPN
+            } else {
+                RELAY
+            };
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            let worker = thread::spawn(move || -> anyhow::Result<()> {
+                let stream = server.accept(listener.accept()?.0)?;
+                assert_eq!(stream.conn.alpn_protocol(), Some(expected));
+                Ok(())
+            });
+            let stream = client.connect(addr)?;
+            assert_eq!(stream.conn.alpn_protocol(), Some(expected));
+            worker.join().unwrap()?;
+        }
         Ok(())
     }
 

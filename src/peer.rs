@@ -2,7 +2,9 @@
 //! self-generated keys. Block work, transaction signatures and the local
 //! state transition determine acceptance, never the identity or reported tip.
 mod book;
+mod relay;
 mod tls;
+mod wire;
 
 use crate::{
     chain::{Chain, MAX_LOCATOR, MAX_POOL, compact},
@@ -50,12 +52,18 @@ struct Request {
 enum Command {
     Sync { port: u16, query: Query },
     Push(Payment),
+    Relay { port: u16 },
+    Submit { count: u8 },
     Status(Option<String>),
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Query {
+    // The active tip can differ from a cursor following a competing fork.
+    // The legacy query has no such field and must keep its exact schema.
+    #[serde(skip)]
+    tip: Option<String>,
     locator: Vec<String>,
     known: Vec<String>,
     offset: usize,
@@ -153,6 +161,7 @@ struct Shared {
     book: Mutex<Book>,
     port: u16,
     stop: AtomicBool,
+    sessions: relay::Slots,
 }
 
 impl Shared {
@@ -177,11 +186,18 @@ impl Shared {
         let chain = self.chain()?;
         // Preserve progress even when the competing fork still has less
         // cumulative work than our own after several pages.
-        let locator = match cursor.block {
-            Some(id) if chain.contains(&id) => chain.locator_from(&id),
-            _ => chain.locator(),
-        };
+        // Mining or a concurrent exchange can advance the active chain
+        // after the saved cursor. Include the new tip to avoid downloading
+        // just-confirmed transactions again after they leave the pool.
+        let mut locator = chain.locator();
+        if let Some(id) = cursor.block
+            && !locator.contains(&id)
+            && chain.contains(&id)
+        {
+            locator = chain.locator_from(&id);
+        }
         Ok(Query {
+            tip: Some(chain.tip().id.clone()),
             locator,
             known: chain.pool_ids(),
             offset: cursor.offset,
@@ -192,7 +208,7 @@ impl Shared {
         if self.extended { BLOCKS / 2 } else { BLOCKS }
     }
 
-    fn page(&self, addr: SocketAddr, query: Query) -> Result<Page> {
+    fn page(&self, addr: SocketAddr, query: &Query) -> Result<Page> {
         ensure!(
             (1..=MAX_LOCATOR).contains(&query.locator.len())
                 && query.locator.last() == Some(&self.network)
@@ -206,7 +222,7 @@ impl Shared {
             "invalid inventory query"
         );
         let hints = self.book().hints(addr);
-        let known: HashSet<_> = query.known.into_iter().collect();
+        let known: HashSet<_> = query.known.iter().collect();
         let chain = self.chain()?;
         let chunk = self.page_chunk();
         let mut blocks = if self.packed {
@@ -232,12 +248,21 @@ impl Shared {
         }
         let mut payments = Vec::new();
         let mut offset = 0;
-        for (index, id) in chain.pool_ids().iter().enumerate().skip(query.offset) {
-            if !known.contains(id) {
-                payments.push(chain.payment(id).context("missing pending payment")?);
-                if payments.len() == MAX_TX {
-                    offset = index + 1;
-                    break;
+        // A peer on a new tip may already have mined the payments we are
+        // about to send back. Learn the block first and recheck next round.
+        // Never use this hint to choose a branch or skip block validation.
+        if query
+            .tip
+            .as_ref()
+            .is_none_or(|tip| tip == &chain.tip().id || chain.contains(tip))
+        {
+            for (index, id) in chain.pool_ids().iter().enumerate().skip(query.offset) {
+                if !known.contains(id) {
+                    payments.push(chain.payment(id).context("missing pending payment")?);
+                    if payments.len() == MAX_TX {
+                        offset = index + 1;
+                        break;
+                    }
                 }
             }
         }
@@ -304,7 +329,14 @@ impl Shared {
     }
 
     fn sync(&self, addr: SocketAddr) -> Result<bool> {
+        let link = self.book().take_link(addr);
+        if let Some(link) = link.filter(|link| link.reusable()) {
+            return self.exchange(addr, link);
+        }
         let mut stream = self.identity.connect(addr)?;
+        if stream.conn.alpn_protocol() == Some(tls::RELAY) {
+            return self.open_relay(addr, stream);
+        }
         let request = Request {
             network: self.network.clone(),
             command: Command::Sync {
@@ -317,7 +349,7 @@ impl Shared {
             unreachable!()
         };
         let other = read(&mut stream, CONTROL)?;
-        let page = self.page(addr, other)?;
+        let page = self.page(addr, &other)?;
         let more = page.blocks.len() >= self.page_chunk() || page.payments.len() == MAX_TX;
         send_page(&mut stream, page, self.packed)?;
         Ok(self.receive(addr, query, read_page(&mut stream, self.packed)?)? || more)
@@ -333,12 +365,28 @@ impl Shared {
                 // A direct contact can specify only a port on its observed IP.
                 let addr = SocketAddr::new(from.ip().to_canonical(), port);
                 let query = self.query(addr)?;
-                let reply = self.page(addr, other)?;
+                let reply = self.page(addr, &other)?;
                 send(&mut stream, &query, CONTROL)?;
                 let page = read_page(&mut stream, self.packed)?;
                 send_page(&mut stream, reply, self.packed)?;
                 self.receive(addr, query, page)?;
                 Ok(())
+            }
+            Command::Relay { port } => {
+                ensure!(
+                    stream.conn.alpn_protocol() == Some(tls::RELAY),
+                    "unnegotiated relay"
+                );
+                ensure!(port != 0, "missing listening port");
+                let addr = SocketAddr::new(from.ip().to_canonical(), port);
+                self.serve_relay(addr, stream)
+            }
+            Command::Submit { count } => {
+                ensure!(
+                    stream.conn.alpn_protocol() == Some(tls::RELAY),
+                    "unnegotiated submission"
+                );
+                self.serve_payments(&mut stream, count)
             }
             Command::Push(tx) => {
                 let accepted = self.chain()?.submit(tx).is_ok();
@@ -476,6 +524,7 @@ pub fn start(
         book: Mutex::new(book),
         port: advertise.port(),
         stop: AtomicBool::new(false),
+        sessions: relay::Slots::default(),
     });
     let node = shared.clone();
     let thread = thread::Builder::new().spawn(move || dispatch(listener, node))?;
@@ -502,10 +551,20 @@ fn request<T: DeserializeOwned>(addr: SocketAddr, network: &str, command: Comman
 
 /// Submit only an already signed payment. The reply is a pool acknowledgment.
 pub fn push(addr: SocketAddr, network: &str, tx: Payment) -> Result<()> {
-    tx.verify(network)?;
-    let ok: bool = request(addr, network, Command::Push(tx))?;
-    ensure!(ok, "peer rejected payment");
-    Ok(())
+    push_many(addr, network, &[tx])
+}
+
+/// Submit up to 64 already signed transactions in order. Each transaction
+/// is admitted separately. A later failure cannot undo an earlier relay.
+pub fn push_many(addr: SocketAddr, network: &str, txs: &[Payment]) -> Result<()> {
+    ensure!(
+        valid_id(network) && (1..=64).contains(&txs.len()),
+        "invalid payment batch"
+    );
+    for tx in txs {
+        tx.verify(network)?;
+    }
+    relay::push_many(addr, network, txs)
 }
 
 /// One node's untrusted view. Never use these claims to select a chain.

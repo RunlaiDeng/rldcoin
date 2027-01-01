@@ -108,12 +108,12 @@ enum Command {
         #[arg(long)]
         address: Option<String>,
     },
-    /// Relay a signed transfer to any reachable peer.
+    /// Relay signed transfers. Repeat --input up to 64 times. Admission is per payment.
     Submit {
         #[arg(long, default_value = "127.0.0.1:9736")]
         peer: SocketAddr,
-        #[arg(long)]
-        input: PathBuf,
+        #[arg(long, required = true)]
+        input: Vec<PathBuf>,
     },
     /// Replay a stopped database and report the independently selected chain.
     Audit {
@@ -356,17 +356,28 @@ fn main() -> Result<()> {
         #[cfg(feature = "wallet")]
         Command::Spending(cmd) => spending::run(cmd, &net),
         Command::Submit { peer: addr, input } => {
-            let mut data = Vec::new();
+            ensure!(
+                (1..=64).contains(&input.len()),
+                "expected 1 to 64 payment files"
+            );
             let limit = if net.is_v2() { 34 * 1024 } else { 16 * 1024 };
-            File::open(input)?
-                .take(limit as u64 + 1)
-                .read_to_end(&mut data)?;
-            ensure!(data.len() <= limit, "payment file too large");
-            let tx: Payment = serde_json::from_slice(&data)?;
-            net.verify_payment_at(&tx, u64::MAX)?;
-            let id = tx.id();
-            peer::push(addr, &net.id(), tx)?;
-            print_json(&json!({"relayed":id,"confirmed":false}))
+            let mut payments = Vec::with_capacity(input.len());
+            for file in input {
+                let mut data = Vec::new();
+                File::open(file)?
+                    .take(limit as u64 + 1)
+                    .read_to_end(&mut data)?;
+                ensure!(data.len() <= limit, "payment file too large");
+                let tx: Payment = serde_json::from_slice(&data)?;
+                net.verify_payment_at(&tx, u64::MAX)?;
+                payments.push(tx);
+            }
+            peer::push_many(addr, &net.id(), &payments)?;
+            if payments.len() == 1 {
+                print_json(&json!({"relayed":payments[0].id(),"confirmed":false}))
+            } else {
+                print_json(&json!({"submitted":payments.len(),"confirmed":false}))
+            }
         }
         Command::Audit { store, address } => {
             let c = store.open(net, Access::Audit)?;

@@ -88,7 +88,7 @@ fee income, archive funding or mining profitability.
 ## Peer protocol, durability and delayed delivery
 
 Peers exchange length-prefixed public messages over TLS 1.3 with ALPN
-`rld-pow/1`, X25519MLKEM768 key exchange and ephemeral ML-DSA-65 raw public
+`rld-pow/2` or `rld-pow/1`, X25519MLKEM768 key exchange and ephemeral ML-DSA-65 raw public
 keys on both ends. This proves possession of the session's keys, not a
 long-term identity or reputation. Network data is verified independently.
 A seed can introduce peers but cannot name a valid tip. Sync uses block
@@ -101,6 +101,73 @@ successful exchange with a known, locally verified tip when starting a miner
 with bootstrap contacts. A peer cannot authorize a new state. Up to four
 expanded non-empty blocks fit one page, with up to 64 blocks during empty
 catch-up. The previous eight-block research format remains interoperable.
+
+### Negotiated relay
+
+The preferred ALPN is `rld-pow/2`. If either endpoint offers only
+`rld-pow/1`, use the original Sync, Push and Status formats, including
+the original compact history on V2 networks. Never retry failed authentication
+as plaintext. The transport version is independent of network identity.
+Every command begins with a length-prefixed JSON request containing the
+network ID. Only the new ALPN enables Relay and Submit. All lengths below
+are four-byte big-endian payload lengths. All binary integers are unsigned
+and big-endian. Every ID uses its full 32 bytes.
+
+**Relay.** Supply the listening port. Each round exchanges the dialer's
+inventory, listener's inventory, dialer's page and listener's page, in order.
+The listener can request another round with `keep`. Each connection lasts
+at most 24 rounds within the original socket deadline. Up to four of eight
+incoming workers can reserve multi-round sessions. Two simultaneous dials
+may coalesce the same ordered pending batch for the same endpoint and TLS
+public key for 300 ms. No suppression affects historical blocks.
+
+| Inventory frame, in order | Size |
+| --- | ---: |
+| Mode, 1 for snapshot or 0 for difference | 1 |
+| Locator count | 1 |
+| Pending pagination offset and removal count | 2 each |
+| Active tip, separate from the fork cursor | 32 |
+| Ordered locator, up to 74 IDs | 32 per ID |
+| Removed IDs then added IDs, or all IDs in snapshot mode | 32 per ID |
+
+The first round requires a snapshot and a nonempty locator. A zero locator
+count reuses the previous locator on that connection in that direction.
+A snapshot has no removals. Reject unknown removals, duplicate entries and
+inventories over 1,024 IDs. On disconnect discard both baselines. Wait to
+send pending payments to a peer reporting an unknown tip until the local
+node knows that block. Never select a branch from that hint.
+
+A page starts with a framed JSON header (`tip`, `hints`, `offset`, `blocks`
+as a count, and `keep`), then one framed pending batch and one frame per
+block. A pending batch contains a single zero byte if empty. Otherwise,
+encode 1–32 original payments using the existing [compact codec](ARCHIVE.md)
+with the agreed network and all other header fields zero. This container
+is never inserted as a block. Reject any other header values.
+
+For a block, the low seven bits of its first byte give the number of
+references to advertised payments. Each entry contains a one-byte original
+position in increasing order and one full ID. Include all other transactions
+in a compact block with the original header. If the high bit is set, insert
+a nonzero one-byte key reference count after the payment references, then
+pairs of a four-byte offset in the reconstructed compact body and a two-byte
+key index. Omit those raw keys from the compact body that follows. The
+zero-based page dictionary contains distinct inline ML-DSA keys in order of
+first appearance in earlier blocks of this page. Never share keys between
+pages or derive this dictionary from pool entries. Check the reconstructed
+key locations and IDs. An evicted payment invalidates the page. The next
+connection advertises a fresh inventory so the sender can include missing
+payments in full. Enforce both encoded and expanded block and page limits.
+Run the original work, signature and state checks on the reconstructed data.
+
+**Submit.** Supply a count of 1–64 and transfer framed pending batches in
+order, filling each with 32 payments before starting the next. Decode the
+entire request, then apply the ordinary submission checks one payment at a
+time. Stop on the first error. Return a framed JSON count of acknowledgments,
+including valid repeats. A later failure does not roll back prior submissions.
+A legacy peer receives a separate Push request per payment. No acknowledgment
+provides block confirmation.
+
+### Local durability
 
 A local redb transaction updates the body, fork record, best-height index,
 account changes, pending pool and tip together. The persistent fork records

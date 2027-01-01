@@ -64,6 +64,7 @@ impl Chain {
     pub fn repack(&mut self, now: u64) -> Result<ArchiveStats> {
         self.audit(now)?;
         let mut stats = ArchiveStats::default();
+        let mut converted = false;
         let mut cursor: Option<(u64, String)> = None;
         loop {
             let mut changes = Vec::new();
@@ -80,15 +81,13 @@ impl Chain {
                 for row in rows.range((start, Unbounded))? {
                     let (key, value) = row?;
                     let (height, id) = key.value();
-                    let (block, format) = read_body(value.value(), height, id)?;
+                    let (block, format) = read_body(&tx, value.value(), height, id)?;
                     stats.record(format);
-                    if format != Format::Protected {
-                        let fresh = protected_body(&block)?;
-                        ensure!(
-                            read_body(&fresh, height, id)?.0 == block,
-                            "lossy archive conversion"
-                        );
-                        changes.push((height, id.to_owned(), fresh));
+                    if matches!(format, Format::Json | Format::Corrected)
+                        || (format == Format::Protected && shared::eligible(&block)?)
+                    {
+                        changes.push((height, id.to_owned(), block));
+                        converted = true;
                     }
                     let old = entries.get(id)?.context("missing fork record")?;
                     if record::outdated(old.value()) {
@@ -134,7 +133,8 @@ impl Chain {
                         "body disappeared"
                     );
                 }
-                for (height, id, bytes) in changes {
+                for (height, id, block) in changes {
+                    let bytes = shared::store(&tx, &block, true)?;
                     ensure!(
                         rows.insert((height, id.as_str()), bytes.as_slice())?
                             .is_none(),
@@ -178,11 +178,7 @@ impl Chain {
                 tx.commit()?;
             }
         }
-        if stats.legacy != 0
-            || stats.corrected != 0
-            || stats.packed_forks != 0
-            || stats.packed_accounts != 0
-        {
+        if converted || stats.packed_forks != 0 || stats.packed_accounts != 0 {
             self.disk.compact()?;
             self.audit(now)?;
         }
@@ -207,7 +203,7 @@ impl Chain {
         for row in bodies.iter()? {
             let (key, value) = row?;
             let (h, id) = key.value();
-            let (block, format) = read_body(value.value(), h, id)?;
+            let (block, format) = read_body(&tx, value.value(), h, id)?;
             stats.record(format);
             let bytes = protected_body(&block)?;
             out.write_all(&u32::try_from(bytes.len())?.to_be_bytes())?;
@@ -280,10 +276,7 @@ impl Chain {
         let db = builder().open_read_only(path)?;
         let tx = db.begin_read()?;
         let meta = tx.open_table(META)?;
-        ensure!(
-            meta.get("network")?.context("missing network")?.value() == self.net().id().as_bytes(),
-            "source network mismatch"
-        );
+        shared::check_network(&meta, &self.net().id())?;
         ensure!(
             meta.get("pruned")?.context("missing watermark")?.value() == 0_u64.to_be_bytes(),
             "source was pruned"
@@ -308,7 +301,7 @@ impl Chain {
         for row in bodies.iter()? {
             let (key, value) = row?;
             let (height, id) = key.value();
-            let (block, format) = read_body(value.value(), height, id)
+            let (block, format) = read_body(&tx, value.value(), height, id)
                 .with_context(|| format!("recover height {height}"))?;
             stats.record(format);
             self.insert(block, now)?;

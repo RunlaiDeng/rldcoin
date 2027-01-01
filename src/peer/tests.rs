@@ -171,6 +171,7 @@ fn one_way_contacts_can_push_competing_forks_across_pages() -> Result<()> {
         )?),
         port: p.local_addr().port(),
         stop: AtomicBool::new(false),
+        sessions: relay::Slots::default(),
     };
     // Advertise the receiver's own address so no reverse dial is eligible.
     assert!(remote.sync(p.local_addr())?);
@@ -226,25 +227,26 @@ fn extended_catchup_stays_bounded_and_does_not_trust_tip_claims() -> Result<()> 
                 book: Mutex::new(Book::new(addr, addr, vec![other])?),
                 port: addr.port(),
                 stop: AtomicBool::new(false),
+                sessions: relay::Slots::default(),
             })
         };
     let one = "127.0.0.1:9911".parse()?;
     let two = "127.0.0.1:9912".parse()?;
     let first = shared(a.clone(), one, two)?;
     let second = shared(b.clone(), two, one)?;
-    let page = first.page(two, second.query(one)?)?;
+    let page = first.page(two, &second.query(one)?)?;
     assert_eq!(page.blocks.len(), CATCHUP_BLOCKS);
     let query = second.query(one)?;
     assert!(second.receive(one, query, page)?);
     second.book().finish(one, Ok(true));
     assert!(!second.book().caught_up());
-    let mut page = first.page(two, second.query(one)?)?;
+    let mut page = first.page(two, &second.query(one)?)?;
     assert_eq!(page.blocks.len(), 6);
     page.tip = Some("11".repeat(32));
     second.receive(one, second.query(one)?, page)?;
     assert_eq!(*second.chain()?.tip(), *first.chain()?.tip());
     assert!(!second.book().caught_up());
-    let page = first.page(two, second.query(one)?)?;
+    let page = first.page(two, &second.query(one)?)?;
     second.receive(one, second.query(one)?, page)?;
     assert!(second.book().caught_up());
     Ok(())
@@ -276,13 +278,14 @@ fn compact_history_amortizes_pages_without_skipping_validation() -> Result<()> {
                 book: Mutex::new(Book::new(addr, addr, vec![other])?),
                 port: addr.port(),
                 stop: AtomicBool::new(false),
+                sessions: relay::Slots::default(),
             })
         };
     let one = "127.0.0.1:9921".parse()?;
     let two = "127.0.0.1:9922".parse()?;
     let first = shared(a, one, two)?;
     let second = shared(b, two, one)?;
-    let page = first.page(two, second.query(one)?)?;
+    let page = first.page(two, &second.query(one)?)?;
     assert_eq!(page.blocks.len(), CATCHUP_BLOCKS);
     let mut json = Vec::new();
     send(&mut json, &page, PAGE)?;
@@ -298,10 +301,107 @@ fn compact_history_amortizes_pages_without_skipping_validation() -> Result<()> {
     assert!(read_page(&mut &packed[..packed.len() - 1], true).is_err());
     let page = read_page(&mut &packed[..], true)?;
     assert!(second.receive(one, second.query(one)?, page)?);
-    let page = first.page(two, second.query(one)?)?;
+    let page = first.page(two, &second.query(one)?)?;
     assert_eq!(page.blocks.len(), 1);
     second.receive(one, second.query(one)?, page)?;
     assert_eq!(first.chain()?.tip(), second.chain()?.tip());
     assert_eq!(first.chain()?.accounts(), second.chain()?.accounts());
+    Ok(())
+}
+
+#[cfg(feature = "wallet")]
+#[test]
+fn batch_submission_preserves_order_and_individual_admission() -> Result<()> {
+    let lab = Lab::new()?;
+    let net = Network::dev("batch-relay", 10_000)?;
+    let funds = Wallet::generate();
+    let chain = lab.open("pool", &net)?;
+    mine(&chain, &funds.address(), 10_001)?;
+    let peer = start(chain.clone(), "127.0.0.1:0".parse()?, vec![], None)?;
+    let addr = peer.local_addr();
+    let txs = (1..=65)
+        .map(|nonce| funds.pay(&net.id(), &"ef".repeat(32), 1, 1, nonce))
+        .collect::<Result<Vec<_>>>()?;
+    assert!(push_many(addr, &net.id(), &[]).is_err());
+    assert!(push_many(addr, &net.id(), &txs).is_err());
+    let err = push_many(addr, &net.id(), &[txs[0].clone(), txs[2].clone()]).unwrap_err();
+    assert!(err.to_string().contains("after 1 acknowledgments"));
+    assert_eq!(chain.lock().unwrap().pool_ids(), [txs[0].id()]);
+    // Idempotent resubmission plus a batch spanning two binary frames.
+    push_many(addr, &net.id(), &txs[..64])?;
+    let ids: Vec<_> = txs[..64].iter().map(Payment::id).collect();
+    assert_eq!(chain.lock().unwrap().pool_ids(), ids);
+    Ok(())
+}
+
+#[cfg(feature = "wallet")]
+#[test]
+fn evicted_reference_retries_inline_and_unknown_tip_defers_pending() -> Result<()> {
+    let lab = Lab::new()?;
+    let net = Network::dev("relay-race", 10_000)?;
+    let funds = Wallet::generate();
+    let a = lab.open("a", &net)?;
+    let b = lab.open("b", &net)?;
+    let funded = mine(&a, &funds.address(), 10_001)?;
+    let block = a.lock().unwrap().block(&funded).unwrap();
+    b.lock().unwrap().insert(block, now())?;
+    let local = "127.0.0.1:0".parse()?;
+    let first = start(a.clone(), local, vec![], None)?;
+    let second = start(b.clone(), local, vec![], None)?;
+    let tx = funds.pay(&net.id(), &"ab".repeat(32), 1, 1, 1)?;
+    a.lock().unwrap().submit(tx.clone())?;
+    first.shared.book().learn(
+        second.local_addr(),
+        vec![],
+        Cursor {
+            block: Some(funded.clone()),
+            ..Cursor::default()
+        },
+    );
+    let height_two = mine(&a, &funds.address(), 10_002)?;
+    assert_eq!(
+        first.shared.query(second.local_addr())?.locator[0],
+        height_two
+    );
+    let q = second.shared.query(first.local_addr())?;
+    let mut stale = second.shared.query(first.local_addr())?;
+    stale.known.push(tx.id());
+    let mut refs = vec![];
+    relay::write_page(
+        &mut refs,
+        &net.id(),
+        &stale,
+        first.shared.page(second.local_addr(), &stale)?,
+        false,
+    )?;
+    assert!(
+        second
+            .shared
+            .read_relay_page(&mut &refs[..], &stale)
+            .is_err()
+    );
+    assert_eq!(b.lock().unwrap().tip().id, funded);
+    let mut full = vec![];
+    relay::write_page(
+        &mut full,
+        &net.id(),
+        &q,
+        first.shared.page(second.local_addr(), &q)?,
+        false,
+    )?;
+    assert!(full.len() > refs.len());
+    let (page, _) = second.shared.read_relay_page(&mut &full[..], &q)?;
+    b.lock().unwrap().submit(tx)?;
+    let remote = first.shared.query(second.local_addr())?;
+    assert!(
+        second
+            .shared
+            .page(first.local_addr(), &remote)?
+            .payments
+            .is_empty()
+    );
+    second.shared.receive(first.local_addr(), q, page)?;
+    assert_eq!(b.lock().unwrap().tip().id, height_two);
+    assert_eq!(b.lock().unwrap().pending_count(), 0);
     Ok(())
 }

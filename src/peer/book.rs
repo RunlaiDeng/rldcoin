@@ -18,12 +18,22 @@ pub(super) struct Cursor {
     pub caught_up: bool,
 }
 
+struct SentBatch {
+    at: Instant,
+    key: Vec<u8>,
+    ids: Vec<String>,
+}
+
 struct Entry {
     seed: bool,
     verified: bool,
     busy: bool,
     due: Instant,
     failures: u8,
+    // A connection owns its inventory baseline. Never reuse either after
+    // redial, address eviction, an incomplete exchange or a protocol error.
+    link: Option<super::relay::Link>,
+    last_batch: Option<SentBatch>,
 }
 
 pub(super) struct Book {
@@ -133,6 +143,8 @@ impl Book {
             verified: false,
             busy: false,
             failures: 0,
+            link: None,
+            last_batch: None,
             due: Instant::now(),
         });
     }
@@ -180,6 +192,41 @@ impl Book {
         }
     }
 
+    // The same two nodes can dial one another simultaneously. Coalesce only
+    // an identical ordered batch for the same authenticated endpoint. A lost
+    // copy can be sent again at the next regular poll, even after a reset.
+    pub(super) fn duplicate_batch(
+        &mut self,
+        addr: SocketAddr,
+        key: &[u8],
+        ids: Vec<String>,
+    ) -> bool {
+        let Some(entry) = self.entries.get_mut(&addr) else {
+            return false;
+        };
+        if entry.last_batch.as_ref().is_some_and(|last| {
+            last.at.elapsed() < Duration::from_millis(300) && last.key == key && last.ids == ids
+        }) {
+            return true;
+        }
+        entry.last_batch = Some(SentBatch {
+            at: Instant::now(),
+            key: key.to_vec(),
+            ids,
+        });
+        false
+    }
+
+    pub(super) fn take_link(&mut self, addr: SocketAddr) -> Option<super::relay::Link> {
+        self.entries.get_mut(&addr)?.link.take()
+    }
+
+    pub(super) fn park(&mut self, addr: SocketAddr, link: super::relay::Link) {
+        if let Some(entry) = self.entries.get_mut(&addr) {
+            entry.link = Some(link);
+        }
+    }
+
     pub fn next(&mut self) -> Option<SocketAddr> {
         let now = Instant::now();
         let (addr, entry) = self
@@ -219,6 +266,28 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_dials_coalesce_only_matching_batches_and_keys() -> Result<()> {
+        let addr = "127.0.0.1:9384".parse()?;
+        let local = "127.0.0.1:9385".parse()?;
+        let mut book = Book::new(local, local, vec![addr])?;
+        let ids = || vec!["a".repeat(64), "b".repeat(64)];
+        assert!(!book.duplicate_batch(addr, b"one", ids()));
+        assert!(book.duplicate_batch(addr, b"one", ids()));
+        assert!(!book.duplicate_batch(addr, b"two", ids()));
+        assert!(!book.duplicate_batch(addr, b"two", ids().into_iter().rev().collect()));
+        assert!(!book.duplicate_batch(addr, b"two", ids()));
+        book.entries
+            .get_mut(&addr)
+            .unwrap()
+            .last_batch
+            .as_mut()
+            .unwrap()
+            .at -= Duration::from_secs(1);
+        assert!(!book.duplicate_batch(addr, b"two", ids()));
+        Ok(())
+    }
 
     #[test]
     fn public_listener_rejects_internal_hints_and_only_shares_checked_peers() {

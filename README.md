@@ -41,7 +41,15 @@ adapts to gaps in production. It uses incremental account commitments,
 compact history pages and both ML-DSA-65 and SLH-DSA-SHA2-192s spending keys
 from height 3. ML-DSA-65 alone authorizes spending at the first two heights.
 Existing test and research networks keep their rules. Back up data before
-updating. Older binaries cannot read newly written account and fork rows directly.
+updating. Older binaries cannot read newly written account, fork or shared-key
+rows directly. To roll back, restore a portable backup to a fresh directory.
+
+New peers negotiate binary payments, exact inventory updates and reuse of
+pending payments and public keys. A legacy peer automatically selects the
+original TLS application protocol. For several signed payments, repeat
+`--input` with `submit` to share a handshake. See the
+[transport rules](spec/OPEN_POW.md#negotiated-relay) and
+[带宽与存储实测](https://github.com/RunlaiDeng/rldcoin/blob/main/docs/RELAY_BENCHMARK.md).
 
 The normal download stays non-monetary. A separate, explicitly pinned
 release can be built once a start time and independently checked network ID

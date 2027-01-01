@@ -8,12 +8,13 @@ transactions, peer lists and unreceived data are outside this format.
 
 ## Deployment
 
-Stop the process. Keep a separate copy before upgrading. Old JSON bodies
-and the new format can coexist. Every new body is protected immediately.
-Run `repack` on a stopped unpruned ledger to upgrade existing rows and
-persist any local corrections. First it verifies the complete fork tree.
-It scans at most 256 blocks and their fork records per transaction,
-ending a batch when the combined input reaches 4 MiB. Re-run after
+Stop the process. Keep a separate copy before upgrading. Old JSON bodies,
+standalone protected bodies and local key references can coexist. Every
+new body is protected immediately. Run `repack` on a stopped unpruned
+ledger to convert eligible rows and persist any local corrections. First it
+verifies the complete fork tree. It scans at most 256 blocks and their
+fork records per transaction, ending a batch when the combined input
+reaches 4 MiB. Re-run after
 interruption. Do not downgrade a migrated database. Redb can reserve
 sparse space beyond actual page allocation.
 
@@ -36,7 +37,10 @@ Use a filesystem supporting hard links, a new destination and an existing
 parent directory. Reserve space for a second database during recovery.
 A crash may leave a hidden partial file. Never activate it. Repeat with a
 fresh path. The JSON report counts all blocks read, legacy JSON bodies and
-frames that needed correction as `archive.blocks`, `legacy` and `corrected`.
+blocks that needed correction as `archive.blocks`, `legacy` and `corrected`.
+A corrected shared key can cause multiple blocks read before repair to
+count as corrected. Conversion of intact protected rows changes neither
+the legacy nor the correction count.
 The `packed_forks` count includes JSON and RLDFK001 records converted to
 RLDFK002. The `packed_accounts` count measures JSON account snapshots
 converted to compact binary in resumable batches of up to 1,024 rows.
@@ -44,9 +48,18 @@ These derived rows retain all reversible account changes and use a
 row-specific checksum. See the [record layout](../docs/HISTORY.zh-CN.md).
 New records can coexist with the original JSON rows. Downgrading requires
 a pre-upgrade copy, or a portable backup on a compatible network.
+The first transaction writing references moves the unchanged network ID
+from `meta-1/network` to `meta-1/network-ref-1`. Older binaries require
+the former key and reject the migrated database with `missing network`
+even if the latest block has no references. Opening redb for writing can
+update its internal allocation metadata on close. Compare portable backup
+bytes and audited state when checking for history changes. For rollback,
+export a portable backup with the current binary and restore it with the
+older binary in a fresh directory.
 
 Recovery from the database requires a cleanly readable redb catalog,
-metadata and complete body table. The count in `meta-1/archive_body_count_v1`
+metadata, complete body table and all referenced key rows in the same
+`ledger.redb`. The count in `meta-1/archive_body_count_v1`
 is updated in the same transaction as each unpruned block. Old stores use
 the fork count minus genesis until upgraded. Recovery rebuilds account
 state, best heights and fork transitions by full validation. It clears any
@@ -100,10 +113,48 @@ Reject unknown tags and redundant tagged bodies. The network and candidate
 height determine which signatures are valid.
 The outer parity and portable backup formats are unchanged.
 
+### Local public key references RLDREF01
+
+Only the local database uses this payload. Within each compact block,
+consider the first definition of each distinct ML-DSA key. When the
+corresponding payment nonce exceeds one, replace that raw key with a
+reference. Keep suite tags, block-local key indices and all signatures.
+First-spend keys and the small SLH-DSA keys stay inline. Blocks with no
+references retain the standalone format.
+
+The body payload contains, in order,
+
+- Magic `RLDREF01` and a one-byte count from 1 through 64.
+- One descriptor per removed key in ascending offset order. Each is the
+  zero-based byte offset (u32) of the raw key in the **original** compact
+  block followed by the 32-byte sender address.
+- The original compact block with only the referenced raw keys removed.
+
+In the same redb transaction, store one independently protected raw public
+key per `(segment, sender)` in `segment-keys-v1`. The segment is
+`floor((height - 1) / 1024)` as a u64. The sender is the binary address.
+All branches in a segment can reuse this row. No key depends on an earlier
+block, the selected branch or an external file. Pruning removes the keys of
+a segment only once all block heights in it have been pruned.
+
+Read the body and its key rows from one snapshot. Reject missing or
+uncorrectable keys, overlaps, out-of-range offsets and expansion beyond
+819,200 bytes. Reinsert each raw key at the indicated position. Decode the
+standalone compact block and require the descriptors to match its key
+positions, key sizes and rederived addresses. Check the block ID and height.
+Full replay verifies each original signature and all state transitions.
+
+An ML-DSA-65 reference replaces 1,952 bytes with 36 bytes, plus a nine-byte
+header per referencing block. Actual savings depend on repeats, protection
+and database allocation. A key used just once in a segment can cost extra
+space. Losing a key beyond the repair limit affects every referring block
+in that segment. Keep a separate portable backup to cover this failure.
+
 ### Local protection RLDXOR01
 
-Each database body is magic, payload length L (u32), compact payload,
-then a digest and XOR parity page for each stripe. Compute
+Each protected frame is magic, payload length L (u32), payload,
+then a digest and XOR parity page for each stripe. The payload can be a
+standalone compact block, a local reference body or a raw key. Compute
 
 - S = ceil(L / (32 × 8192)) stripes.
 - P = min(L, max(16, ceil(L / (32 × S)))) bytes per logical page.
@@ -113,7 +164,7 @@ stripe order store SHA-256 of magic, L (u32), stripe index (u32) and its
 unpadded pages in order, then P parity bytes. XOR the pages in each stripe
 with zero padding on the final short page. The decoder tries up to 32
 candidate page positions and requires the original digest. A parity-only
-error can be regenerated. These pages are logical slices within one block,
+error can be regenerated. These pages are logical slices within one frame,
 independent of disk sector and redb page sizes.
 
 One damaged data page per stripe is recoverable with intact framing, digest
@@ -126,7 +177,9 @@ Run a full audit or repack periodically to check all history.
 
 The 80-byte header contains magic, network, selected tip ID and block count
 (u64, excludes genesis). Each record is a u32 byte length followed by a
-protected frame. Sort strictly by ascending (height, block ID) across all
+protected standalone compact frame (`RLDCP001` or `RLDCP002`). Export
+resolves all local key references, so a compatible older node can still
+restore the file. Sort strictly by ascending (height, block ID) across all
 branches. Append SHA-256 of the header followed by all raw block IDs in
 that order. The footer tolerates correction of damaged payload bytes.
 Reject truncation, extra data, missing parents, invalid work, signatures or
